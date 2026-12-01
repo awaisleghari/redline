@@ -79,24 +79,41 @@ export interface PdfDependencies {
   check: (input: { staticRedline: Uint8Array; pdf: Uint8Array }) => Promise<CheckReport>;
 }
 
+export interface PdfResult {
+  /** The PDF. Present whenever the converter returned one. */
+  file?: Uint8Array;
+  /** The comparison of the PDF with the static redline (or why no PDF came back). */
+  report: CheckReport;
+  /** The PDF also matched the static redline in that comparison, in full. */
+  matched: boolean;
+}
+
+/** A PDF file begins with these characters. */
+const isPdf = (bytes: Uint8Array): boolean => bytes.length >= 5 && String.fromCharCode(...bytes.subarray(0, 5)) === '%PDF-';
+
 /**
- * Make the PDF of a static redline that the Checker has already passed, have
- * the Checker compare the PDF with it, and release the PDF only on a pass.
+ * Make the PDF of a static redline that the Checker has already passed.
+ *
+ * The PDF is a conversion of a checked file, and it is offered whenever the converter returns one (owner's
+ * decision, 2026-12-01: a redline must not be refused merely for being converted to PDF). The Checker still
+ * compares the PDF with the redline; the result is reported beside the PDF and does not hold it back. The two Word
+ * files are different: they reach the user only on a complete pass (`review`, above).
  */
-export async function runPdf(staticRedline: Uint8Array, deps: PdfDependencies): Promise<Reviewed> {
+export async function runPdf(staticRedline: Uint8Array, deps: PdfDependencies): Promise<PdfResult> {
   let pdf: Uint8Array;
   try {
     pdf = await deps.convert(staticRedline);
   } catch (error) {
-    return { report: checkerUnavailable('pdf', `The PDF could not be made. (${reason(error)})`) };
+    return { report: checkerUnavailable('pdf', `The PDF could not be made. (${reason(error)})`), matched: false };
   }
+  if (!isPdf(pdf)) return { report: checkerUnavailable('pdf', 'The PDF could not be made. (The converter did not return a PDF.)'), matched: false };
   let report: CheckReport;
   try {
     report = await deps.check({ staticRedline, pdf });
   } catch (error) {
-    report = checkerUnavailable('pdf', `The check could not be run, so the PDF was withheld. (${reason(error)})`);
+    report = checkerUnavailable('pdf', `The PDF could not be compared with the redline. (${reason(error)})`);
   }
-  return review('pdf', pdf, report);
+  return { file: pdf, report, matched: review('pdf', pdf, report).file !== undefined };
 }
 
 export async function runComparison(original: Uint8Array, modified: Uint8Array, details: ComparisonDetails, deps: FlowDependencies): Promise<FlowResult> {

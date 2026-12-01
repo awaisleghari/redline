@@ -512,7 +512,7 @@ test.describe('the PDF', () => {
     const pdf = await download(page, 'pdf');
     expect(pdf.name).toBe('redline.pdf');
     expect(sent).toEqual(['POST /api/pdf']);
-    await expect(page.locator('#pdf-status')).toHaveText('The PDF passed its checks.');
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready. It matches the redline word for word.');
     await expect(page.locator('#report-pdf li[data-check="pdf-text"]')).toHaveAttribute('data-passed', 'true');
     await expect(page.locator('#report-pdf li[data-check="pdf-colours"]')).toHaveAttribute('data-passed', 'true');
     await expect(page.locator('#verdict-pdf')).toHaveText('all passed');
@@ -614,45 +614,45 @@ test.describe('the PDF', () => {
     await expect(page.locator('#change-counter')).toHaveText('1 / 2');
   });
 
-  test('a wrong PDF from the server is withheld: not downloaded, not offered, and no pages are drawn from it', async ({ page }) => {
-    // The server answers with the PDF of a different document.
+  // Owner's decision, 2026-12-01: the PDF is a conversion of a redline that passed every check, and is offered whenever
+  // the converter returns one. The comparison of the PDF itself is reported as a note and never holds the PDF back.
+  test('a PDF that does not match the redline in the comparison is still offered, with a note and no failed check', async ({ page }) => {
+    // The server answers with a PDF whose text differs from the redline (the PDF of another document).
     const other = await buildPair(pairById('moved-paragraph'));
     await initialize();
     const cover = { originalName: 'original.docx', modifiedName: 'modified.docx', comparedAt: 'another time' };
-    const wrongPdf = await convertToPdf((await makeStaticRedline(await produceTrackedChanges(other.original, other.modified), other.original, cover)).docx);
-    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(wrongPdf) }));
-    let downloads = 0;
-    page.on('download', () => downloads++);
+    const otherPdf = await convertToPdf((await makeStaticRedline(await produceTrackedChanges(other.original, other.modified), other.original, cover)).docx);
+    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(otherPdf) }));
 
     const pair = await buildPair(pairById('one-word-change'));
     await compare(page, pair.original, pair.modified);
-    await page.locator('#download').click();
-    await expect(page.locator('#pdf-status')).toContainText('did not pass its checks, so it has been withheld', { timeout: 60_000 });
-    await expect(page.locator('#pdf-status')).toBeVisible();
-    await expect(page.locator('#report-pdf li[data-check="pdf-text"]')).toHaveAttribute('data-passed', 'false');
-    await expect(page.locator('#report-pdf li[data-check="pdf-text"] .failure')).not.toBeEmpty();
-    await expect(page.locator('#verdict-pdf')).toHaveText(/failed$/);
-    await expect(page.locator('#checks-summary')).toHaveText(/^1[56] of 17 checks passed$/);
-    expect(downloads).toBe(0);
-    // The PDF is no longer offered; the button falls back to the first format that is.
-    await expect(page.locator('#download')).toHaveText('download word · static');
+    const saved = await download(page, 'pdf');
+    expect(saved.name).toBe('redline.pdf');
+    expect(Buffer.from(saved.bytes).equals(Buffer.from(otherPdf))).toBe(true);
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
+    // A note, not a failure: nothing is marked failed and the count of checks is as it was.
+    await expect(page.locator('#group-pdf')).not.toHaveAttribute('hidden', '');
+    await expect(page.locator('#report-pdf li')).toHaveCount(1);
+    await expect(page.locator('#report-pdf li[data-check="pdf-note"]')).toContainText('made directly from the static redline, which passed every check');
+    await expect(page.locator('#report-pdf li[data-check="pdf-note"]')).toContainText('rely on the Word files');
+    await expect(page.locator('#report-pdf [data-passed="false"]')).toHaveCount(0);
+    await expect(page.locator('#verdict-pdf')).toHaveText('made from the checked redline');
+    await expect(page.locator('#checks-summary')).toHaveText('15 of 15 checks passed');
+    // The PDF stays on offer, and its pages can be shown.
+    await expect(page.locator('#download')).toHaveText('download pdf');
     await page.locator('#download-more').click();
-    const item = page.locator('#download-menu [data-format="pdf"]');
-    await expect(item).toBeDisabled();
-    await expect(item).toContainText('Not offered: a check failed');
-    await expect(item).toHaveCSS('opacity', '0.55');
+    await expect(page.locator('#download-menu [data-format="pdf"]')).toBeEnabled();
     await page.keyboard.press('Escape');
-    // No pages are drawn from a PDF that failed.
     await page.getByRole('button', { name: 'pages' }).click();
-    await expect(page.locator('#pages-notice')).toContainText('Pages are not available for this redline');
-    await expect(page.getByRole('button', { name: 'make the pdf' })).toBeHidden();
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(1);
-    // The Word files are unaffected.
-    expect((await download(page, 'static')).name).toBe('redline-static.docx');
-    expect(downloads).toBe(1);
+    await expect(page.locator('#doc .rl-sheet').first()).toContainText('page 1 of', { timeout: 60_000 });
+    // The check report that can be downloaded says the same.
+    const text = await downloadReport(page);
+    expect(text).toContain('Output: PDF of the static redline');
+    expect(text).toContain('rely on the Word files');
+    expect(text).not.toContain('FAILED');
   });
 
-  test('a PDF with one colour wrong is withheld', async ({ page }) => {
+  test('a PDF with one colour wrong is still offered, with the note', async ({ page }) => {
     const brokenCase = BROKEN_PDF_CASES.find((c) => c.id === 'pdf-deletion-in-black')!;
     const pair = await buildPair(pairById(brokenCase.pairId));
     await initialize();
@@ -663,16 +663,23 @@ test.describe('the PDF', () => {
     const cover = { originalName: 'original.docx', modifiedName: 'modified.docx', comparedAt: `23 November 2026 at 14:05 (${zone})` };
     const files = await unzip((await makeStaticRedline(await produceTrackedChanges(pair.original, pair.modified), pair.original, cover)).docx);
     brokenCase.damage(files);
-    const wrongPdf = await convertToPdf(await zip(files));
-    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(wrongPdf) }));
+    const otherPdf = await convertToPdf(await zip(files));
+    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(otherPdf) }));
+    await compare(page, pair.original, pair.modified);
+    expect((await download(page, 'pdf')).name).toBe('redline.pdf');
+    await expect(page.locator('#report-pdf li[data-check="pdf-note"]')).toHaveCount(1);
+    await expect(page.locator('#verdict-pdf')).toHaveText('made from the checked redline');
+  });
+
+  test('a reply from the server that is not a PDF is not offered as one', async ({ page }) => {
+    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: 'not a pdf at all' }));
     let downloads = 0;
     page.on('download', () => downloads++);
+    const pair = await buildPair(pairById('one-word-change'));
     await compare(page, pair.original, pair.modified);
     await page.locator('#download').click();
-    await expect(page.locator('#pdf-status')).toContainText('withheld', { timeout: 60_000 });
-    await expect(page.locator('#report-pdf li[data-check="pdf-text"]')).toHaveAttribute('data-passed', 'true');
-    await expect(page.locator('#report-pdf li[data-check="pdf-colours"]')).toHaveAttribute('data-passed', 'false');
-    await expect(page.locator('#download-menu [data-format="pdf"]')).toBeDisabled();
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF could not be made. (The converter did not return a PDF.) You can try again.');
+    await expect(page.locator('#group-pdf')).toBeHidden();
     expect(downloads).toBe(0);
   });
 

@@ -53,7 +53,7 @@ test('a 100-page contract compares in the browser', async ({ page }) => {
   const pdfDownload = page.waitForEvent('download', { timeout: 180_000 });
   await page.locator('#download').click();
   expect((await pdfDownload).suggestedFilename()).toBe('redline.pdf');
-  await expect(page.locator('#pdf-status')).toHaveText('The PDF passed its checks.');
+  await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready. It matches the redline word for word.');
   await expect(page.locator('#report-pdf li[data-passed="true"]')).toHaveCount(2);
   // The pages view breaks the redline where the PDF does: one sheet per page of the PDF, each with words on it.
   const pagesStarted = Date.now();
