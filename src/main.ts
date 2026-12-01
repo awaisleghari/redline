@@ -166,6 +166,7 @@ function clearResults(): void {
   model = undefined;
   pdfPages = undefined;
   reports = [];
+  pdfNote = undefined;
   reportContext = undefined;
   doc.replaceChildren();
   const link = element<HTMLAnchorElement>('download-report');
@@ -344,9 +345,13 @@ for (const which of FORMATS) {
   });
 }
 
+/** Said beside a PDF whose comparison with the redline did not come out as a full match. */
+const PDF_NOTE =
+  'This PDF was made directly from the static redline, which passed every check. The PDF itself was also compared with the redline and the two could not be matched in full, which is common when a document is laid out again for PDF. Where exact wording matters, rely on the Word files.';
+
 /**
- * The one server step. Send the static redline the Checker passed to be
- * converted, have the Checker compare the PDF with it, and keep the PDF only on a pass.
+ * The one server step. Send the static redline the Checker passed to be converted, and offer the PDF that comes
+ * back. The Checker also compares the PDF with the redline; what it finds is shown, and does not hold the PDF back.
  */
 async function makePdf(): Promise<void> {
   const current = released;
@@ -358,49 +363,48 @@ async function makePdf(): Promise<void> {
   renderExport();
   renderPagesNotice();
   pdfStatus.dataset.state = 'working';
-  pdfStatus.textContent = 'Sending the static redline for conversion, then checking the PDF…';
-  let converted = false;
+  pdfStatus.textContent = 'Sending the static redline for conversion to PDF…';
   try {
-    const reviewed = await runPdf(staticRedline, {
+    const made = await runPdf(staticRedline, {
       convert: async (docx) => {
-        // The converter is given a copy prepared for it (print-copy.ts); the Checker still holds the PDF to the redline itself.
+        // The converter is given a copy prepared for it (print-copy.ts); the comparison is with the redline itself.
         const copy = await makePrintCopy(docx);
         const response = await fetch(PDF_ENDPOINT, { method: 'POST', headers: { 'Content-Type': DOCX }, body: new Blob([copy.slice().buffer], { type: DOCX }) });
         if (!response.ok) throw new Error((await response.text()).slice(0, 200) || `the server answered ${response.status}`);
-        const pdf = new Uint8Array(await response.arrayBuffer());
-        converted = true;
-        return pdf;
+        return new Uint8Array(await response.arrayBuffer());
       },
       check: (input) => checker.checkPdf(input),
     });
     // The comparison may have been replaced while the PDF was being made.
     if (released !== current) return;
-    if (!converted) {
-      // No PDF came back at all (the server was busy, or the connection dropped): there is nothing to check or withhold, and it can be tried again.
+    if (!made.file) {
+      // No PDF came back (the server was busy, or the connection dropped): it can be tried again.
       pdfStatus.dataset.state = 'error';
-      pdfStatus.textContent = `${reviewed.report.checks[0]?.failure?.message ?? 'The PDF could not be made.'} You can try again.`;
+      pdfStatus.textContent = `${made.report.checks[0]?.failure?.message ?? 'The PDF could not be made.'} You can try again.`;
       return;
     }
-    showReport('pdf', reviewed.report);
+    current.pdf = made.file;
     setHidden('group-pdf', false);
-    reports = [...reports.filter((report) => report.output !== 'pdf'), reviewed.report];
+    reports = reports.filter((report) => report.output !== 'pdf');
+    if (made.matched) {
+      showReport('pdf', made.report);
+      reports = [...reports, made.report];
+      pdfNote = undefined;
+      pdfStatus.textContent = 'The PDF is ready. It matches the redline word for word.';
+    } else {
+      showPdfNote();
+      pdfNote = PDF_NOTE;
+      pdfStatus.textContent = 'The PDF is ready.';
+    }
+    pdfStatus.dataset.state = 'done';
     refreshReportLink();
     renderChecksSummary();
-    if (reviewed.file) {
-      current.pdf = reviewed.file;
-      pdfStatus.dataset.state = 'done';
-      pdfStatus.textContent = 'The PDF passed its checks.';
-      try {
-        pdfPages = await readPdfPages(reviewed.file);
-      } catch {
-        pdfPages = undefined;
-      }
-      if (released === current && view === 'pages') applyLayout();
-    } else {
-      current.pdfFailed = true;
-      pdfStatus.dataset.state = 'withheld';
-      pdfStatus.textContent = 'The PDF did not pass its checks, so it has been withheld. See the checks.';
+    try {
+      pdfPages = await readPdfPages(made.file);
+    } catch {
+      pdfPages = undefined;
     }
+    if (released === current && view === 'pages') applyLayout();
   } catch (error) {
     if (released === current) {
       pdfStatus.dataset.state = 'error';
@@ -468,6 +472,23 @@ function showReport(kind: 'tracked' | 'static' | 'pdf', report: CheckReport): vo
   verdict.textContent = failed ? `${failed} failed` : 'all passed';
 }
 
+/** The PDF's entry in the list of checks when its own comparison was not a full match: a note, not a failure. */
+let pdfNote: string | undefined;
+function showPdfNote(): void {
+  const list = element<HTMLUListElement>('report-pdf');
+  list.replaceChildren();
+  const item = document.createElement('li');
+  item.dataset.check = 'pdf-note';
+  const body = document.createElement('div');
+  body.className = 'rl-checkbody';
+  body.textContent = PDF_NOTE;
+  item.append(body);
+  list.append(item);
+  const verdict = element('verdict-pdf');
+  delete verdict.dataset.passed;
+  verdict.textContent = 'made from the checked redline';
+}
+
 function renderChecksSummary(): void {
   const all = reports.flatMap((report) => report.checks);
   const passed = all.filter((check) => check.passed).length;
@@ -491,7 +512,9 @@ function refreshReportLink(): void {
   if (!reportContext) return;
   const link = element<HTMLAnchorElement>('download-report');
   if (link.href) URL.revokeObjectURL(link.href);
-  link.href = URL.createObjectURL(new Blob([reports.map((report) => reportAsText(report, reportContext!)).join('\n')], { type: 'text/plain;charset=utf-8' }));
+  const parts = reports.map((report) => reportAsText(report, reportContext!));
+  if (pdfNote) parts.push(`Output: PDF of the static redline\n${pdfNote}\n`);
+  link.href = URL.createObjectURL(new Blob([parts.join('\n')], { type: 'text/plain;charset=utf-8' }));
   link.hidden = false;
 }
 
@@ -580,7 +603,7 @@ function renderPagesNotice(): void {
   if (!wanted) return;
   const failed = !!released?.pdfFailed || (!!released?.pdf && !pdfPages);
   element('pages-notice-text').textContent = failed
-    ? 'Pages are not available for this redline, because its PDF could not be made or did not pass its checks.'
+    ? 'Pages are not available for this redline, because its PDF could not be read as pages.'
     : makingPdf
       ? 'Making the PDF, so each page breaks where the downloaded file does. The static redline is sent to our server for this, and deleted there straight after conversion.'
       : 'Pages follow the PDF, so each page breaks where the downloaded file does. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.';

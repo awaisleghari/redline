@@ -121,7 +121,7 @@ describe('PDF flow', () => {
   const convert = async (): Promise<Uint8Array> => bytes('%PDF-');
   const pass = async (): Promise<CheckReport> => report('pdf');
 
-  it('releases the PDF when both of its checks pass, giving the Checker the redline and the PDF', async () => {
+  it('offers the PDF and says it matched when both comparisons pass, giving the Checker the redline and the PDF', async () => {
     let seen: unknown;
     const result = await runPdf(bytes('static'), {
       convert,
@@ -131,16 +131,36 @@ describe('PDF flow', () => {
       },
     });
     expect(result.file).toEqual(bytes('%PDF-'));
+    expect(result.matched).toBe(true);
     expect(seen).toEqual({ staticRedline: bytes('static'), pdf: bytes('%PDF-') });
   });
 
-  it.each(CHECKS_FOR.pdf)('withholds the PDF when its %s check fails', async (id) => {
+  // Owner's decision, 2026-12-01: the PDF is a conversion of a redline the Checker has passed, and is not refused
+  // because the comparison of the PDF itself did not match. The result of the comparison is still reported.
+  it.each(CHECKS_FOR.pdf)('still offers the PDF when its %s comparison fails, and says it did not match', async (id) => {
     const result = await runPdf(bytes('static'), { convert, check: async () => report('pdf', [id]) });
+    expect(result.file).toEqual(bytes('%PDF-'));
+    expect(result.matched).toBe(false);
     expect(result.report.passed).toBe(false);
-    expect(result.file).toBeUndefined();
   });
 
-  it('withholds the PDF when the server fails, the Checker crashes, or the report is not a complete PDF report', async () => {
+  it('never says a PDF matched unless the report is a complete, passing PDF report', async () => {
+    const crashed = await runPdf(bytes('static'), {
+      convert,
+      check: async () => {
+        throw new Error('worker died');
+      },
+    });
+    expect(crashed.file).toEqual(bytes('%PDF-'));
+    expect(crashed.matched).toBe(false);
+    expect((await runPdf(bytes('static'), { convert, check: async () => report('static-redline') })).matched).toBe(false);
+    expect((await runPdf(bytes('static'), { convert, check: async () => ({ output: 'pdf', passed: true, checks: [] }) })).matched).toBe(false);
+    const partial = report('pdf');
+    partial.checks = partial.checks.slice(0, 1);
+    expect((await runPdf(bytes('static'), { convert, check: async () => partial })).matched).toBe(false);
+  });
+
+  it('offers nothing when the server fails or returns something that is not a PDF', async () => {
     const serverDown = await runPdf(bytes('static'), {
       convert: async () => {
         throw new Error('The document could not be converted to PDF.');
@@ -148,20 +168,11 @@ describe('PDF flow', () => {
       check: pass,
     });
     expect(serverDown.file).toBeUndefined();
+    expect(serverDown.matched).toBe(false);
     expect(serverDown.report.checks[0]!.failure!.message).toContain('The PDF could not be made');
 
-    const crashed = await runPdf(bytes('static'), {
-      convert,
-      check: async () => {
-        throw new Error('worker died');
-      },
-    });
-    expect(crashed.file).toBeUndefined();
-
-    expect((await runPdf(bytes('static'), { convert, check: async () => report('static-redline') })).file).toBeUndefined();
-    expect((await runPdf(bytes('static'), { convert, check: async () => ({ output: 'pdf', passed: true, checks: [] }) })).file).toBeUndefined();
-    const partial = report('pdf');
-    partial.checks = partial.checks.slice(0, 1);
-    expect((await runPdf(bytes('static'), { convert, check: async () => partial })).file).toBeUndefined();
+    const notPdf = await runPdf(bytes('static'), { convert: async () => bytes('<html>busy</html>'), check: pass });
+    expect(notPdf.file).toBeUndefined();
+    expect(notPdf.matched).toBe(false);
   });
 });
