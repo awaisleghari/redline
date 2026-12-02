@@ -3,17 +3,17 @@
  * The Checker's own Web Worker, separate from the one that produces outputs.
  * It receives the two uploads and an output as raw bytes and returns a report.
  */
-import { checkPdf, checkStaticRedline, checkTrackedChanges } from './index';
+import { checkPdf, checkPdfComplete, checkStaticRedline, checkTrackedChanges } from './index';
 import type { CheckRequest, CheckResponse, PdfCheckRequest } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
 
 self.addEventListener('message', async (event: MessageEvent<CheckRequest | PdfCheckRequest>) => {
   const request = event.data;
-  if (request.type === 'check-pdf') {
+  if (request.type === 'check-pdf' || request.type === 'check-pdf-complete') {
     let reply: CheckResponse;
     try {
-      reply = { type: 'checked', id: request.id, report: await checkPdf({ staticRedline: new Uint8Array(request.staticRedline), pdf: new Uint8Array(request.pdf) }) };
+      reply = { type: 'checked', id: request.id, report: await (request.type === 'check-pdf' ? checkPdf : checkPdfComplete)({ staticRedline: new Uint8Array(request.staticRedline), pdf: new Uint8Array(request.pdf) }) };
     } catch (error) {
       reply = { type: 'check-crashed', id: request.id, message: error instanceof Error ? error.message : String(error) };
     }

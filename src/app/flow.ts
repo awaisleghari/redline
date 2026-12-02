@@ -75,16 +75,16 @@ function review(kind: OutputKind, file: Uint8Array, report: CheckReport): Review
 export interface PdfDependencies {
   /** The one server step: send the static redline for conversion and receive the PDF. */
   convert: (staticRedline: Uint8Array) => Promise<Uint8Array>;
-  /** The Checker: compare the PDF with the static redline it was made from. */
+  /** The Checker: is all of the static redline's text in the PDF made from it? */
   check: (input: { staticRedline: Uint8Array; pdf: Uint8Array }) => Promise<CheckReport>;
 }
 
 export interface PdfResult {
   /** The PDF. Present whenever the converter returned one. */
   file?: Uint8Array;
-  /** The comparison of the PDF with the static redline (or why no PDF came back). */
+  /** The Checker's report on the PDF (or why no PDF came back). */
   report: CheckReport;
-  /** The PDF also matched the static redline in that comparison, in full. */
+  /** The PDF passed that check in full (the page's check: all of the redline's text is in it). */
   matched: boolean;
 }
 
@@ -95,9 +95,10 @@ const isPdf = (bytes: Uint8Array): boolean => bytes.length >= 5 && String.fromCh
  * Make the PDF of a static redline that the Checker has already passed.
  *
  * The PDF is a conversion of a checked file, and it is offered whenever the converter returns one (owner's
- * decision, 2026-12-01: a redline must not be refused merely for being converted to PDF). The Checker still
- * compares the PDF with the redline; the result is reported beside the PDF and does not hold it back. The two Word
- * files are different: they reach the user only on a complete pass (`review`, above).
+ * decision, 2026-12-01: a redline must not be refused merely for being converted to PDF). The Checker checks
+ * that all of the redline's text is in the PDF (owner's decision, 2026-12-02); the result is shown beside the PDF
+ * and does not hold it back. The two Word files are different: they reach the user only on a complete pass
+ * (`review`, above).
  */
 export async function runPdf(staticRedline: Uint8Array, deps: PdfDependencies): Promise<PdfResult> {
   let pdf: Uint8Array;
@@ -113,7 +114,9 @@ export async function runPdf(staticRedline: Uint8Array, deps: PdfDependencies): 
   } catch (error) {
     report = checkerUnavailable('pdf', `The PDF could not be compared with the redline. (${reason(error)})`);
   }
-  return { file: pdf, report, matched: review('pdf', pdf, report).file !== undefined };
+  // "Matched" only on an explicit, complete pass: a PDF report, at least one check, every check passed.
+  const matched = report.output === 'pdf' && report.passed === true && report.checks.length > 0 && report.checks.every((c) => c.passed === true);
+  return { file: pdf, report, matched };
 }
 
 export async function runComparison(original: Uint8Array, modified: Uint8Array, details: ComparisonDetails, deps: FlowDependencies): Promise<FlowResult> {

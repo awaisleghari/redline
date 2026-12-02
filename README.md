@@ -86,8 +86,10 @@ runs the type check and all five.
 ## The PDF converter
 
 Making the PDF is the one step that happens on a server. `pdf-container/` holds
-a small image (Ubuntu, LibreOffice, fonts) that turns a static redline into a
-PDF and keeps nothing. To use it locally:
+a small image (Ubuntu, OnlyOffice's converter, LibreOffice, fonts) that turns a
+static redline into a PDF and keeps nothing. OnlyOffice's converter does the
+work; LibreOffice is installed beside it and takes over if the container is
+started with `CONVERTER=libreoffice`. To use it locally:
 
 ```bash
 npm run build:pdf-image

@@ -6,7 +6,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { initialize } from 'docxodus/core';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { checkPdf } from '../../src/checker';
+import { checkPdfComplete } from '../../src/checker';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { buildPair, pairById } from '../fixtures/pairs';
@@ -68,14 +68,14 @@ describe('the site, as Cloudflare serves it', () => {
 });
 
 describe('the PDF route, through the Worker to the converter', () => {
-  it('turns a static redline into a PDF that passes check 9, and the reply cannot be cached', async () => {
+  it('turns a static redline into a PDF that holds all of its text, and the reply cannot be cached', async () => {
     for (const id of ['several-changes', 'footnote-change', 'numbered-list-change']) {
       const docx = await staticRedline(id);
       const reply = await askForPdf(docx);
       expect(reply.status, id).toBe(200);
       expect(reply.headers.get('Content-Type')).toBe('application/pdf');
       expect(reply.headers.get('Cache-Control')).toBe('no-store');
-      const report = await checkPdf({ staticRedline: docx, pdf: new Uint8Array(await reply.arrayBuffer()) });
+      const report = await checkPdfComplete({ staticRedline: docx, pdf: new Uint8Array(await reply.arrayBuffer()) });
       expect(report.checks.filter((check) => !check.passed), id).toEqual([]);
       expect(report.passed, id).toBe(true);
     }
@@ -113,7 +113,7 @@ describe('the converter keeps nothing and says nothing, as seen through the Work
       expect(counts, line).not.toBeNull();
       conversions += Number(counts![1]);
       expect(Number(counts![2]), 'files held').toBe(0);
-      expect(Number(counts![3]), 'LibreOffice processes').toBe(0);
+      expect(Number(counts![3]), 'converter processes').toBe(0);
     }
     // 3 good + 1 unconvertible + 4 at once reached a converter; the refusals before that never did.
     expect(conversions).toBe(8);

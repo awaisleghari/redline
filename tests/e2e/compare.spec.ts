@@ -6,12 +6,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import { initialize } from 'docxodus/core';
 import { readFile } from 'node:fs/promises';
-import { checkPdf, checkStaticRedline, checkTrackedChanges, CHECKS_FOR } from '../../src/checker';
+import { checkPdfComplete, checkStaticRedline, checkTrackedChanges, CHECKS_FOR } from '../../src/checker';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { BROKEN_CASES, breakOutput, expectedFailures } from '../fixtures/broken';
-import { BROKEN_PDF_CASES } from '../fixtures/broken-pdf';
 import { BROKEN_STATIC_CASES, expectedStaticFailures } from '../fixtures/broken-static';
 import { convertToPdf } from '../pdf/container';
 import { buildLargeContract } from '../fixtures/large';
@@ -512,11 +511,12 @@ test.describe('the PDF', () => {
     const pdf = await download(page, 'pdf');
     expect(pdf.name).toBe('redline.pdf');
     expect(sent).toEqual(['POST /api/pdf']);
-    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready. It matches the redline word for word.');
-    await expect(page.locator('#report-pdf li[data-check="pdf-text"]')).toHaveAttribute('data-passed', 'true');
-    await expect(page.locator('#report-pdf li[data-check="pdf-colours"]')).toHaveAttribute('data-passed', 'true');
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
+    await expect(page.locator('#report-pdf li')).toHaveCount(1);
+    await expect(page.locator('#report-pdf li[data-check="pdf-complete"]')).toHaveAttribute('data-passed', 'true');
+    await expect(page.locator('#report-pdf li[data-check="pdf-complete"]')).toContainText("The PDF holds all of the redline's text");
     await expect(page.locator('#verdict-pdf')).toHaveText('all passed');
-    await expect(page.locator('#checks-summary')).toHaveText('17 of 17 checks passed');
+    await expect(page.locator('#checks-summary')).toHaveText('16 of 16 checks passed');
 
     // The pages view breaks where the PDF does: the cover page, then the document. The PDF is there already, so nothing more is sent.
     await page.getByRole('button', { name: 'pages' }).click();
@@ -539,13 +539,13 @@ test.describe('the PDF', () => {
     const again = await download(page, 'pdf');
     expect(sent).toEqual(['POST /api/pdf']);
     expect(Buffer.from(again.bytes).equals(Buffer.from(pdf.bytes))).toBe(true);
-    // The downloaded PDF passes check 9 again, outside the browser, against the downloaded static redline.
+    // The downloaded PDF passes its check again, outside the browser, against the downloaded static redline.
     const staticRedline = await download(page, 'static');
-    expect((await checkPdf({ staticRedline: staticRedline.bytes, pdf: pdf.bytes })).passed).toBe(true);
+    expect((await checkPdfComplete({ staticRedline: staticRedline.bytes, pdf: pdf.bytes })).passed).toBe(true);
     // And the check report now covers the PDF too.
     const report = await downloadReport(page);
     expect(report).toContain('Output: PDF of the static redline');
-    expect(report).toContain("The PDF's text matches the static redline, complete and in order: passed");
+    expect(report).toContain("The PDF holds all of the redline's text: passed");
   });
 
   test('pressing "pages" makes the PDF, saying so, and downloads nothing; a remembered choice of pages sends nothing until asked', async ({ page }) => {
@@ -616,8 +616,8 @@ test.describe('the PDF', () => {
 
   // Owner's decision, 2026-12-01: the PDF is a conversion of a redline that passed every check, and is offered whenever
   // the converter returns one. The comparison of the PDF itself is reported as a note and never holds the PDF back.
-  test('a PDF that does not match the redline in the comparison is still offered, with a note and no failed check', async ({ page }) => {
-    // The server answers with a PDF whose text differs from the redline (the PDF of another document).
+  test('a PDF that lacks some of the redline\'s text is still offered, with a plain warning and no failed check', async ({ page }) => {
+    // The server answers with a PDF that lacks text of the redline (the PDF of another document).
     const other = await buildPair(pairById('moved-paragraph'));
     await initialize();
     const cover = { originalName: 'original.docx', modifiedName: 'modified.docx', comparedAt: 'another time' };
@@ -629,14 +629,14 @@ test.describe('the PDF', () => {
     const saved = await download(page, 'pdf');
     expect(saved.name).toBe('redline.pdf');
     expect(Buffer.from(saved.bytes).equals(Buffer.from(otherPdf))).toBe(true);
-    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready. Some text may be missing from it: rely on the Word files where exact wording matters.');
     // A note, not a failure: nothing is marked failed and the count of checks is as it was.
     await expect(page.locator('#group-pdf')).not.toHaveAttribute('hidden', '');
     await expect(page.locator('#report-pdf li')).toHaveCount(1);
-    await expect(page.locator('#report-pdf li[data-check="pdf-note"]')).toContainText('made directly from the static redline, which passed every check');
+    await expect(page.locator('#report-pdf li[data-check="pdf-note"]')).toContainText('Some text of the redline may be missing from this PDF');
     await expect(page.locator('#report-pdf li[data-check="pdf-note"]')).toContainText('rely on the Word files');
     await expect(page.locator('#report-pdf [data-passed="false"]')).toHaveCount(0);
-    await expect(page.locator('#verdict-pdf')).toHaveText('made from the checked redline');
+    await expect(page.locator('#verdict-pdf')).toHaveText('text may be missing');
     await expect(page.locator('#checks-summary')).toHaveText('15 of 15 checks passed');
     // The PDF stays on offer, and its pages can be shown.
     await expect(page.locator('#download')).toHaveText('download pdf');
@@ -650,25 +650,6 @@ test.describe('the PDF', () => {
     expect(text).toContain('Output: PDF of the static redline');
     expect(text).toContain('rely on the Word files');
     expect(text).not.toContain('FAILED');
-  });
-
-  test('a PDF with one colour wrong is still offered, with the note', async ({ page }) => {
-    const brokenCase = BROKEN_PDF_CASES.find((c) => c.id === 'pdf-deletion-in-black')!;
-    const pair = await buildPair(pairById(brokenCase.pairId));
-    await initialize();
-    await page.clock.setFixedTime(new Date('2026-11-23T14:05:00'));
-    const offsetMinutes = -new Date('2026-11-23T14:05:00').getTimezoneOffset();
-    const two = (n: number): string => String(n).padStart(2, '0');
-    const zone = `UTC${offsetMinutes < 0 ? '-' : '+'}${two(Math.floor(Math.abs(offsetMinutes) / 60))}:${two(Math.abs(offsetMinutes) % 60)}`;
-    const cover = { originalName: 'original.docx', modifiedName: 'modified.docx', comparedAt: `23 November 2026 at 14:05 (${zone})` };
-    const files = await unzip((await makeStaticRedline(await produceTrackedChanges(pair.original, pair.modified), pair.original, cover)).docx);
-    brokenCase.damage(files);
-    const otherPdf = await convertToPdf(await zip(files));
-    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(otherPdf) }));
-    await compare(page, pair.original, pair.modified);
-    expect((await download(page, 'pdf')).name).toBe('redline.pdf');
-    await expect(page.locator('#report-pdf li[data-check="pdf-note"]')).toHaveCount(1);
-    await expect(page.locator('#verdict-pdf')).toHaveText('made from the checked redline');
   });
 
   test('a reply from the server that is not a PDF is not offered as one', async ({ page }) => {

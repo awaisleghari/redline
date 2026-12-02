@@ -5,8 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { initialize } from 'docxodus/core';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { checkPdf, CHECKS_FOR } from '../../src/checker';
-import { readPdf } from '../../src/checker/pdf';
+import { checkPdf, checkPdfComplete, CHECKS_FOR } from '../../src/checker';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
 import { makePrintCopy } from '../../src/producer/print-copy';
@@ -273,12 +272,52 @@ print("done")`;
   });
 });
 
+describe("the check the page runs: all of the redline's text is in the PDF", () => {
+  const everyDocument: { id: string; build: () => Promise<{ original: Uint8Array; modified: Uint8Array }> }[] = [...ALL_PAIR_SPECS.map((spec) => ({ id: spec.id, build: () => buildPair(spec) })), ...PDF_DOCUMENT_PAIRS.map((spec) => ({ id: spec.id, build: spec.build }))];
+  it.each(everyDocument)('passes on $id (LibreOffice)', async ({ build }) => {
+    const pair = await build();
+    const redline = await staticRedline(pair.original, pair.modified);
+    const report = await checkPdfComplete({ staticRedline: redline, pdf: await convertToPdf(redline) });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.passed).toBe(true);
+  });
+
+  // What it is for: text that did not reach the PDF. What it does not see is declared too.
+  const caught = ['pdf-dropped-word', 'pdf-changed-digit', 'pdf-dropped-paragraph', 'pdf-deleted-text-missing', 'pdf-text-hidden', 'pdf-footnote-altered', 'pdf-endnote-altered', 'pdf-text-box-altered', 'pdf-table-cell-altered'];
+  it.each(BROKEN_PDF_CASES.filter((c) => caught.includes(c.id)))('fails on $id ($description)', async (brokenCase) => {
+    const pair = await (pdfDocumentById(brokenCase.pairId)?.build() ?? buildPair(pairById(brokenCase.pairId)));
+    const genuine = await staticRedline(pair.original, pair.modified);
+    const files = await unzip(genuine);
+    brokenCase.damage(files);
+    const report = await checkPdfComplete({ staticRedline: genuine, pdf: await convertToPdf(await zip(files)) });
+    expect(report.passed).toBe(false);
+    expect(report.checks[0]!.failure?.message).toBe("The PDF does not hold all of the redline's text.");
+  });
+
+  it('does not see order, colour or added text (declared: it finds lost text, it does not prove a PDF right)', async () => {
+    for (const id of ['pdf-swapped-paragraphs', 'pdf-deletion-in-black', 'pdf-extra-word']) {
+      const brokenCase = BROKEN_PDF_CASES.find((c) => c.id === id)!;
+      const pair = await buildPair(pairById(brokenCase.pairId));
+      const genuine = await staticRedline(pair.original, pair.modified);
+      const files = await unzip(genuine);
+      brokenCase.damage(files);
+      expect((await checkPdfComplete({ staticRedline: genuine, pdf: await convertToPdf(await zip(files)) })).passed).toBe(true);
+    }
+  });
+
+  it('a file that is not a PDF fails', async () => {
+    const pair = await buildPair(pairById('one-word-change'));
+    const redline = await staticRedline(pair.original, pair.modified);
+    expect((await checkPdfComplete({ staticRedline: redline, pdf: new TextEncoder().encode('not a pdf') })).passed).toBe(false);
+  });
+});
+
 describe("the other converter (OnlyOffice's), chosen by one setting", () => {
   const name = 'redline-pdf-onlyoffice-test';
   const url = 'http://127.0.0.1:8793';
   const post = (docx: Uint8Array): Promise<Response> => fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx.slice().buffer]) });
 
-  it('converts every generated pair and the 100-page contract to a PDF holding the redline\'s words, and leaves no file, process or log', async () => {
+  it('converts every generated pair, every PDF test document and the 100-page contract to a PDF holding all of the redline\'s text, and leaves no file, process or log', async () => {
     startExtraContainer(name, 8793, { CONVERTER: 'onlyoffice' });
     try {
       for (let attempt = 0; attempt < 60; attempt++) {
@@ -288,7 +327,12 @@ describe("the other converter (OnlyOffice's), chosen by one setting", () => {
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
-      const documents = [...(await Promise.all(ALL_PAIR_SPECS.map((spec) => buildPair(spec)))), await buildLargeContract()];
+      const documents = [
+        ...(await Promise.all(ALL_PAIR_SPECS.map(async (spec) => ({ id: spec.id, ...(await buildPair(spec)) })))),
+        ...(await Promise.all(PDF_DOCUMENT_PAIRS.map(async (spec) => ({ id: spec.id, ...(await spec.build()) })))),
+        { id: 'the 100-page contract', ...(await buildLargeContract()) },
+      ];
+      const failures: string[] = [];
       for (const pair of documents) {
         const redline = await staticRedline(pair.original, pair.modified);
         const reply = await post(await makePrintCopy(redline));
@@ -296,19 +340,15 @@ describe("the other converter (OnlyOffice's), chosen by one setting", () => {
         const pdf = new Uint8Array(await reply.arrayBuffer());
         expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe('%PDF-');
         expect(new TextDecoder('latin1').decode(pdf)).toContain('ONLYOFFICE');
-        // Every letter and digit of the redline's main text is printed (counted without regard to order).
-        const printed = new Map<string, number>();
-        for (const char of (await readPdf(pdf)).chars) printed.set(char.c.toLowerCase(), (printed.get(char.c.toLowerCase()) ?? 0) + 1);
-        const xml = new TextDecoder().decode((await unzip(redline)).get('word/document.xml')!);
-        const wanted = new Map<string, number>();
-        for (const [, text] of xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)) {
-          for (const c of text!.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").normalize('NFKC').toLowerCase()) {
-            if (/[\p{L}\p{N}]/u.test(c)) wanted.set(c, (wanted.get(c) ?? 0) + 1);
-          }
-        }
-        const lacking = [...wanted].filter(([c, n]) => (printed.get(c) ?? 0) < n).map(([c, n]) => `${c}: ${n - (printed.get(c) ?? 0)}`);
-        expect(lacking).toEqual([]);
+        // The check the page runs: all of the redline's text is in the PDF.
+        const report = await checkPdfComplete({ staticRedline: redline, pdf });
+        expect(report.checks.map((c) => c.id)).toEqual(['pdf-complete']);
+        if (!report.passed) failures.push(`${pair.id}: ${report.checks[0]!.failure?.found ?? report.checks[0]!.failure?.message}`);
       }
+      // One known fault of OnlyOffice's converter, found by this very check and left standing: a sharp s set in
+      // capitals ("Hauptstraße") is printed as one S ("HAUPTSTRASE"). German is outside the product's languages
+      // (English and French; owner's decision, 2 December 2026). Everything else must hold all of its text.
+      expect(failures).toEqual(['special-characters: 1 fewer: "s" 1 time']);
       expect((await post(new TextEncoder().encode('PK not a document'))).status).toBe(422);
       expect(await (await fetch(`${url}/state`)).text()).toMatch(/^conversions=\d+ files=0 office_processes=0$/);
       expect(containerScratchFiles(name)).toEqual([]);

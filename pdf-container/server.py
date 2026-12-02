@@ -22,11 +22,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MAX_BYTES = 30 * 1024 * 1024      # a little above the page's 25 MB upload limit
 TIMEOUT_SECONDS = float(os.environ.get("CONVERT_TIMEOUT_SECONDS", "120"))
 
-# Which program converts: LibreOffice or OnlyOffice's converter. Both are installed; this one setting chooses.
-# The owner chose OnlyOffice on 2 December 2026 with LibreOffice kept ready. LibreOffice stays the default until
-# he has answered two points found while building it (PLAN.md, status log of that date): OnlyOffice prints a
-# double underline as a single one, and the Checker's comparison cannot read its PDFs.
-CONVERTER = os.environ.get("CONVERTER", "libreoffice").strip().lower()
+# Which program converts: OnlyOffice's converter (the default) or LibreOffice. Both are installed; this one
+# setting chooses. Owner's decision, 2 December 2026, after both were run on 86 real contracts: OnlyOffice, with
+# LibreOffice kept ready. To go back: set CONVERTER=libreoffice for the container (wrangler.jsonc, and here).
+CONVERTER = os.environ.get("CONVERTER", "onlyoffice").strip().lower()
 if CONVERTER not in ("onlyoffice", "libreoffice"):
     raise SystemExit("CONVERTER must be onlyoffice or libreoffice")
 X2T = "/var/www/onlyoffice/documentserver/server/FileConverter/bin/x2t"

@@ -1,9 +1,8 @@
 # The PDF converter: OnlyOffice's converter (and LibreOffice, kept as an alternative) behind a tiny HTTP server.
 # It receives a static redline (.docx), returns it as a PDF, and keeps nothing.
 #
-# Which program converts is one setting, CONVERTER: "libreoffice" (the default for now) or "onlyoffice" (chosen by
-# the owner on 2 December 2026 after both were run on 86 real contracts; see server.py for what it waits on).
-# Both are installed.
+# Which program converts is one setting, CONVERTER: "onlyoffice" (the default; owner's decision of 2 December
+# 2026, after both were run on 86 real contracts) or "libreoffice". Both are installed and both are tested.
 #
 # OnlyOffice: only its converter is taken (the program x2t, the scripts that lay a Word document out, and its
 # fonts), copied out of OnlyOffice's own published image: about half a gigabyte of its 3 GB. The online editors,

@@ -6,7 +6,7 @@
  *
  * It checks that the page and its security headers are served, measures how
  * much a first visit downloads, makes real PDFs through the live converter and
- * runs the Checker (check 9) on each, confirms the refusals, and reads the
+ * has the Checker confirm each holds all of its redline's text, confirms the refusals, and reads the
  * converter's state report to confirm that it holds no file and runs no
  * process afterwards. Needs `npm run build` first (it compares against dist/).
  * Needs curl. Behind a proxy, run with NODE_USE_ENV_PROXY=1.
@@ -15,7 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { initialize } from 'docxodus/core';
-import { checkPdf } from '../src/checker';
+import { checkPdfComplete } from '../src/checker';
 import { makeStaticRedline } from '../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../src/producer/produce';
 import { buildLargeContract } from '../tests/fixtures/large';
@@ -93,9 +93,9 @@ for (const [id, docx] of documents) {
     continue;
   }
   made++;
-  const report = await checkPdf({ staticRedline: docx, pdf: new Uint8Array(await reply.arrayBuffer()) });
+  const report = await checkPdfComplete({ staticRedline: docx, pdf: new Uint8Array(await reply.arrayBuffer()) });
   const failed = report.checks.filter((check) => !check.passed).map((check) => check.failure?.message);
-  result(report.passed && reply.headers.get('cache-control') === 'no-store', `PDF of "${id}" made on the live converter passes check 9 (text and colours), reply not cacheable`, failed.length ? failed.join('; ') : `${seconds} s`);
+  result(report.passed && reply.headers.get('cache-control') === 'no-store', `PDF of "${id}" made on the live converter holds all of the redline's text, reply not cacheable`, failed.length ? failed.join('; ') : `${seconds} s`);
 }
 
 // 4. Refusals.

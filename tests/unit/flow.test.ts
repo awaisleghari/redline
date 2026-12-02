@@ -155,9 +155,12 @@ describe('PDF flow', () => {
     expect(crashed.matched).toBe(false);
     expect((await runPdf(bytes('static'), { convert, check: async () => report('static-redline') })).matched).toBe(false);
     expect((await runPdf(bytes('static'), { convert, check: async () => ({ output: 'pdf', passed: true, checks: [] }) })).matched).toBe(false);
-    const partial = report('pdf');
-    partial.checks = partial.checks.slice(0, 1);
-    expect((await runPdf(bytes('static'), { convert, check: async () => partial })).matched).toBe(false);
+    const oneFailed = report('pdf');
+    oneFailed.checks[0]!.passed = false;
+    expect((await runPdf(bytes('static'), { convert, check: async () => oneFailed })).matched).toBe(false);
+    const notPassed = report('pdf');
+    notPassed.passed = false;
+    expect((await runPdf(bytes('static'), { convert, check: async () => notPassed })).matched).toBe(false);
   });
 
   it('offers nothing when the server fails or returns something that is not a PDF', async () => {

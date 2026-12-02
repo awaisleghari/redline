@@ -345,13 +345,12 @@ for (const which of FORMATS) {
   });
 }
 
-/** Said beside a PDF whose comparison with the redline did not come out as a full match. */
-const PDF_NOTE =
-  'This PDF was made directly from the static redline, which passed every check. The PDF itself was also compared with the redline and the two could not be matched in full, which is common when a document is laid out again for PDF. Where exact wording matters, rely on the Word files.';
+/** Said beside a PDF in which the Checker did not find all of the redline's text. */
+const PDF_NOTE = 'Some text of the redline may be missing from this PDF. It was made directly from the static redline, which passed every check: where exact wording matters, rely on the Word files.';
 
 /**
  * The one server step. Send the static redline the Checker passed to be converted, and offer the PDF that comes
- * back. The Checker also compares the PDF with the redline; what it finds is shown, and does not hold the PDF back.
+ * back. The Checker checks that all of the redline's text is in the PDF; what it finds is shown, and does not hold the PDF back.
  */
 async function makePdf(): Promise<void> {
   const current = released;
@@ -373,7 +372,7 @@ async function makePdf(): Promise<void> {
         if (!response.ok) throw new Error((await response.text()).slice(0, 200) || `the server answered ${response.status}`);
         return new Uint8Array(await response.arrayBuffer());
       },
-      check: (input) => checker.checkPdf(input),
+      check: (input) => checker.checkPdfComplete(input),
     });
     // The comparison may have been replaced while the PDF was being made.
     if (released !== current) return;
@@ -390,11 +389,11 @@ async function makePdf(): Promise<void> {
       showReport('pdf', made.report);
       reports = [...reports, made.report];
       pdfNote = undefined;
-      pdfStatus.textContent = 'The PDF is ready. It matches the redline word for word.';
+      pdfStatus.textContent = 'The PDF is ready.';
     } else {
       showPdfNote();
       pdfNote = PDF_NOTE;
-      pdfStatus.textContent = 'The PDF is ready.';
+      pdfStatus.textContent = 'The PDF is ready. Some text may be missing from it: rely on the Word files where exact wording matters.';
     }
     pdfStatus.dataset.state = 'done';
     refreshReportLink();
@@ -486,7 +485,7 @@ function showPdfNote(): void {
   list.append(item);
   const verdict = element('verdict-pdf');
   delete verdict.dataset.passed;
-  verdict.textContent = 'made from the checked redline';
+  verdict.textContent = 'text may be missing';
 }
 
 function renderChecksSummary(): void {
