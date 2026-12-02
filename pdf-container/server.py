@@ -9,7 +9,10 @@ Privacy rules (PLAN.md, "PDF step and privacy"):
   - nothing is logged: no file names, no contents, no sizes, no request lines;
   - the file is never given a name derived from the request.
 """
+import io
 import os
+import posixpath
+import re
 import shutil
 import signal
 import socket
@@ -17,6 +20,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
+from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BYTES = 30 * 1024 * 1024      # a little above the page's 25 MB upload limit
@@ -35,7 +40,8 @@ OFFICE_PROCESSES = (b"soffice", b"x2t")
 # LibreOffice settings written into each request's throwaway profile: never
 # update links, and never load a linked picture or file from anywhere (a
 # document must not be able to pull a file from this machine, or from the
-# internet, into its PDF).
+# internet, into its PDF). OnlyOffice's converter is held to the same rule by
+# keep_inside(), below.
 PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
@@ -175,6 +181,71 @@ def state_detail() -> str:
     return f"before_first={before} since_first={lasting} where={where}"
 
 
+# For OnlyOffice's converter. LibreOffice is told by its settings (above) never to load a linked file. OnlyOffice's
+# converter has no such setting, and reads whatever a document's relationships point at: a picture or an imported
+# chunk whose target is a path on this machine would be read and printed in the PDF (found by the independent
+# review of 2 December 2026). So before it sees a document, every relationship is removed that could lead outside
+# the document itself: anything marked external except a hyperlink (which is only ever text to click), anything
+# that imports another file into the text, and anything whose target is not a part of this very package.
+MAX_UNPACKED = 600 * 1024 * 1024
+MAX_RELATIONSHIPS = 8 * 1024 * 1024
+RELATIONSHIP = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?Relationship\b[^>]*?(?:/>|>\s*</(?:[A-Za-z_][\w.-]*:)?Relationship\s*>)", re.S)
+ATTRIBUTE = re.compile(rb"""\b(Type|Target|TargetMode)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def unescape(value: str) -> str:
+    return value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&apos;", "'").replace("&amp;", "&")
+
+
+def within_package(relationships_part: str, target: str, parts: set) -> bool:
+    """Does this target name a part that is in the package? (A target is relative to the part the relationships belong to.)"""
+    target = target.split("#", 1)[0].split("?", 1)[0]
+    if not target or "\\" in target or ":" in target:
+        return False
+    folder = posixpath.dirname(posixpath.dirname(relationships_part))  # word/_rels/document.xml.rels -> word
+    for name in {target, unquote(target)}:
+        path = posixpath.normpath(name[1:] if name.startswith("/") else posixpath.join(folder, name))
+        if not path.startswith("../") and path != ".." and not path.startswith("/") and path in parts:
+            return True
+    return False
+
+
+def keep_inside(docx: bytes) -> bytes:
+    """The same document with every relationship removed that leads outside it. Raises if it cannot be read safely."""
+    with zipfile.ZipFile(io.BytesIO(docx)) as source:
+        entries = source.infolist()
+        if sum(entry.file_size for entry in entries) > MAX_UNPACKED:
+            raise RuntimeError("too large when unpacked")
+        parts = {entry.filename for entry in entries}
+        result = io.BytesIO()
+        with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as copy:
+            for entry in entries:
+                name = entry.filename
+                if name.startswith("/") or ".." in name.split("/") or "\\" in name:
+                    raise RuntimeError("a part is named outside the package")
+                if name.lower().endswith(".rels"):
+                    if entry.file_size > MAX_RELATIONSHIPS:
+                        raise RuntimeError("relationships too large")
+                    text = source.read(entry)
+                    if b"<!DOCTYPE" in text or b"<!ENTITY" in text:
+                        raise RuntimeError("relationships are not plain")
+
+                    def checked(match, part=name):
+                        found = {key.decode(): unescape((double or single).decode("utf-8", "replace")) for key, double, single in ATTRIBUTE.findall(match.group(0))}
+                        kind = found.get("Type", "").rsplit("/", 1)[-1].lower()
+                        if kind in ("afchunk", "subdocument", "attachedtemplate", "oleobject", "frame"):
+                            return b""
+                        if found.get("TargetMode", "").lower() == "external":
+                            return match.group(0) if kind == "hyperlink" else b""
+                        return match.group(0) if within_package(part, found.get("Target", ""), parts) else b""
+
+                    copy.writestr(entry.filename, RELATIONSHIP.sub(checked, text))
+                else:
+                    with source.open(entry) as reader, copy.open(entry.filename, "w", force_zip64=True) as writer:
+                        shutil.copyfileobj(reader, writer, 1024 * 1024)
+        return result.getvalue()
+
+
 def convert(docx: bytes) -> bytes:
     """Convert in a private temporary folder and delete it afterwards, always."""
     global ATTEMPTS, BEFORE_FIRST
@@ -187,7 +258,7 @@ def convert(docx: bytes) -> bytes:
     try:
         source = os.path.join(folder, "in.docx")
         with open(source, "wb") as handle:
-            handle.write(docx)
+            handle.write(keep_inside(docx) if CONVERTER == "onlyoffice" else docx)
         # Everything the converter writes, including its own scratch files, goes inside the folder.
         private = {"HOME": folder, "TMPDIR": folder, "TMP": folder, "TEMP": folder, "XDG_RUNTIME_DIR": folder,
                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}

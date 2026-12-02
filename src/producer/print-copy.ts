@@ -134,7 +134,9 @@ function dropRightToLeft(root: El): void {
       const flag = found.item(i) as unknown as El;
       // (Only the paragraph's and the run's own flag: a table's or a section's direction is another matter.)
       const parent = flag.parentNode as El | null;
-      if (parent && (isW(parent, 'pPr') || isW(parent, 'rPr'))) parent.removeChild(flag);
+      // (A flag that says "not right to left" is left as it is.)
+      const off = ['0', 'false', 'off'].includes(flag.getAttributeNS(W, 'val') ?? '');
+      if (parent && !off && (isW(parent, 'pPr') || isW(parent, 'rPr'))) parent.removeChild(flag);
     }
   }
 }

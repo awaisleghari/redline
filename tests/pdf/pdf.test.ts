@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { initialize } from 'docxodus/core';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { checkPdf, checkPdfComplete, CHECKS_FOR } from '../../src/checker';
+import { readPdf } from '../../src/checker/pdf';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
 import { makePrintCopy } from '../../src/producer/print-copy';
@@ -353,6 +354,71 @@ describe("the other converter (OnlyOffice's), chosen by one setting", () => {
       expect(await (await fetch(`${url}/state`)).text()).toMatch(/^conversions=\d+ files=0 office_processes=0$/);
       expect(containerScratchFiles(name)).toEqual([]);
       expect(containerOfficeProcesses(name)).toEqual([]);
+      expect(containerLog(name)).toBe('');
+    } finally {
+      removeContainer(name);
+    }
+  }, 300_000);
+});
+
+describe("OnlyOffice's converter cannot be made to print a file from the server", () => {
+  // Found by the independent review of 2 December 2026: OnlyOffice's converter reads whatever a document's
+  // relationships point at. The server removes every relationship that leads outside the document first.
+  const name = 'redline-pdf-onlyoffice-inside-test';
+  const url = 'http://127.0.0.1:8794';
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const X2T = '/var/www/onlyoffice/documentserver/server/FileConverter/bin/x2t';
+  const printedText = async (pdf: Uint8Array): Promise<string> => (await readPdf(pdf)).chars.map((char) => char.c).join('');
+
+  /** A redline that asks for a file of the server's to be brought into its text. */
+  async function crafted(relationship: string): Promise<Uint8Array> {
+    const pair = await buildPair(pairById('one-word-change'));
+    const files = await unzip(await staticRedline(pair.original, pair.modified));
+    const decoder = new TextDecoder();
+    const rels = decoder.decode(files.get('word/_rels/document.xml.rels')!).replace('</Relationships>', `${relationship}</Relationships>`);
+    const document = decoder.decode(files.get('word/document.xml')!).replace(/<w:body>/, `<w:body><w:altChunk xmlns:r="${R}" r:id="rIdOutside"/>`);
+    files.set('word/_rels/document.xml.rels', new TextEncoder().encode(rels));
+    files.set('word/document.xml', new TextEncoder().encode(document));
+    return zip(files);
+  }
+
+  it('an imported chunk that names a file on the server, three ways: printed by the converter left to itself, never through the server', async () => {
+    startExtraContainer(name, 8794, { CONVERTER: 'onlyoffice' });
+    try {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        try {
+          if ((await fetch(`${url}/health`)).ok) break;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      // (The converter's own folder for scratch files is the only place a test can put a file: the rest is read-only.)
+      execFileSync('docker', ['exec', name, 'sh', '-c', "printf 'SERVERFILE7Q confidential line' > /tmp/victim.txt"]);
+      const attacks = {
+        'external, by path': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt" TargetMode="External"/>`,
+        'internal, by path': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt"/>`,
+        'internal, climbing out of the package': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="../../../../../../../tmp/victim.txt"/>`,
+        'dressed as a picture': `<Relationship Id="rIdOutside" Type="${R}/image" Target="/tmp/victim.txt" TargetMode="External"/>`,
+      };
+      let printedWhenLeftAlone = 0;
+      for (const [how, relationship] of Object.entries(attacks)) {
+        const docx = await crafted(relationship);
+        // The converter run by hand, without the server in front of it: at least the first form must really work, or this test proves nothing.
+        const alone = execFileSync('docker', ['exec', '-i', name, 'sh', '-c', `mkdir /tmp/alone && cd /tmp/alone && cat > in.docx && ${X2T} /tmp/alone/in.docx /tmp/alone/out.pdf >/dev/null 2>&1; cat out.pdf; cd / && rm -rf /tmp/alone`], { input: docx, maxBuffer: 64 * 1024 * 1024 });
+        if ((await printedText(new Uint8Array(alone))).includes('SERVERFILE7Q')) printedWhenLeftAlone++;
+        // Through the server: converted, and nothing of the file is printed.
+        const reply = await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx.slice().buffer]) });
+        expect(reply.status, how).toBe(200);
+        const text = await printedText(new Uint8Array(await reply.arrayBuffer()));
+        expect(text, how).not.toContain('SERVERFILE7Q');
+        expect(text, how).toContain('ThisServicesAgreementismadebetween');
+      }
+      expect(printedWhenLeftAlone).toBeGreaterThanOrEqual(1);
+      // A linked web address is no way in either, and an ordinary hyperlink is still converted.
+      const link = await crafted(`<Relationship Id="rIdOutside" Type="${R}/hyperlink" Target="https://example.com/" TargetMode="External"/>`);
+      expect((await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([link.slice().buffer]) })).status).toBe(200);
+      execFileSync('docker', ['exec', name, 'rm', '/tmp/victim.txt']);
+      expect(containerScratchFiles(name)).toEqual([]);
       expect(containerLog(name)).toBe('');
     } finally {
       removeContainer(name);
