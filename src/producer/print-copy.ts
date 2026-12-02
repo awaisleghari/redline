@@ -1,12 +1,13 @@
 /**
  * Producer: the copy of the static redline that is sent to the PDF converter.
  *
- * The converter (LibreOffice) is not Word. It lays a Word file out again with its own engine, and in two known
- * ways it then prints something other than what the file holds:
+ * The converter (OnlyOffice's, or LibreOffice) is not Word. It lays a Word file out again with its own engine, and in
+ * known ways it then prints something other than what the file holds:
  *
  *   - it works out cross-references again when it opens the file, and prints "Error: Reference source not found"
  *     where it cannot follow one, in place of the clause number stored in the file;
- *   - it cuts off whatever does not fit a table row of fixed height (as Word does on screen).
+ *   - it cuts off whatever does not fit a table row of fixed height (as Word does on screen);
+ *   - it lays a line flagged right-to-left out that way, though the line is in English or French.
  *
  * So the converter is given a copy in which neither can happen: every cross-reference is replaced
  * by the text stored for it, and a row of fixed height may grow to hold its text. The copy is never offered to
@@ -121,6 +122,23 @@ function freezeSimpleFields(root: El): void {
   }
 }
 
+/**
+ * No paragraph is laid out right to left. The product is for documents in English and French (owner's decision,
+ * 2 December 2026). Some forms flag lines of English as right-to-left; a converter that obeys the flag prints the
+ * closing bracket at the end of such a line as an opening bracket at its start.
+ */
+function dropRightToLeft(root: El): void {
+  for (const name of ['bidi', 'rtl']) {
+    const found = root.getElementsByTagNameNS(W, name);
+    for (let i = found.length - 1; i >= 0; i--) {
+      const flag = found.item(i) as unknown as El;
+      // (Only the paragraph's and the run's own flag: a table's or a section's direction is another matter.)
+      const parent = flag.parentNode as El | null;
+      if (parent && (isW(parent, 'pPr') || isW(parent, 'rPr'))) parent.removeChild(flag);
+    }
+  }
+}
+
 /** A table row of fixed height may grow to hold its text. */
 function letRowsGrow(root: El): void {
   const heights = root.getElementsByTagNameNS(W, 'trHeight');
@@ -137,12 +155,13 @@ export async function makePrintCopy(staticRedline: Uint8Array): Promise<Uint8Arr
   for (const [name, bytes] of files) {
     if (!TEXT_PARTS.test(name)) continue;
     const xml = decoder.decode(bytes);
-    if (!/fldChar|fldSimple|trHeight/.test(xml)) continue;
+    if (!/fldChar|fldSimple|trHeight|<w:bidi|<w:rtl/.test(xml)) continue;
     const document = new DOMParser().parseFromString(xml, 'application/xml');
     const root = document.documentElement as unknown as El;
     freezeSimpleFields(root);
     freezeMarkedFields(root);
     letRowsGrow(root);
+    dropRightToLeft(root);
     files.set(name, encoder.encode(new XMLSerializer().serializeToString(document)));
   }
   return zip(files);

@@ -6,8 +6,10 @@ import { execFileSync } from 'node:child_process';
 import { initialize } from 'docxodus/core';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { checkPdf, CHECKS_FOR } from '../../src/checker';
+import { readPdf } from '../../src/checker/pdf';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
+import { makePrintCopy } from '../../src/producer/print-copy';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { BROKEN_PDF_CASES } from '../fixtures/broken-pdf';
 import { PDF_DOCUMENT_PAIRS, pdfDocumentById } from '../fixtures/pdf-documents';
@@ -269,6 +271,53 @@ print("done")`;
     expect(containerOfficeProcesses()).toEqual([]);
     expect(containerLog()).toBe('');
   });
+});
+
+describe("the other converter (OnlyOffice's), chosen by one setting", () => {
+  const name = 'redline-pdf-onlyoffice-test';
+  const url = 'http://127.0.0.1:8793';
+  const post = (docx: Uint8Array): Promise<Response> => fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx.slice().buffer]) });
+
+  it('converts every generated pair and the 100-page contract to a PDF holding the redline\'s words, and leaves no file, process or log', async () => {
+    startExtraContainer(name, 8793, { CONVERTER: 'onlyoffice' });
+    try {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        try {
+          if ((await fetch(`${url}/health`)).ok) break;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      const documents = [...(await Promise.all(ALL_PAIR_SPECS.map((spec) => buildPair(spec)))), await buildLargeContract()];
+      for (const pair of documents) {
+        const redline = await staticRedline(pair.original, pair.modified);
+        const reply = await post(await makePrintCopy(redline));
+        expect(reply.status).toBe(200);
+        const pdf = new Uint8Array(await reply.arrayBuffer());
+        expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe('%PDF-');
+        expect(new TextDecoder('latin1').decode(pdf)).toContain('ONLYOFFICE');
+        // Every letter and digit of the redline's main text is printed (counted without regard to order).
+        const printed = new Map<string, number>();
+        for (const char of (await readPdf(pdf)).chars) printed.set(char.c.toLowerCase(), (printed.get(char.c.toLowerCase()) ?? 0) + 1);
+        const xml = new TextDecoder().decode((await unzip(redline)).get('word/document.xml')!);
+        const wanted = new Map<string, number>();
+        for (const [, text] of xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)) {
+          for (const c of text!.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").normalize('NFKC').toLowerCase()) {
+            if (/[\p{L}\p{N}]/u.test(c)) wanted.set(c, (wanted.get(c) ?? 0) + 1);
+          }
+        }
+        const lacking = [...wanted].filter(([c, n]) => (printed.get(c) ?? 0) < n).map(([c, n]) => `${c}: ${n - (printed.get(c) ?? 0)}`);
+        expect(lacking).toEqual([]);
+      }
+      expect((await post(new TextEncoder().encode('PK not a document'))).status).toBe(422);
+      expect(await (await fetch(`${url}/state`)).text()).toMatch(/^conversions=\d+ files=0 office_processes=0$/);
+      expect(containerScratchFiles(name)).toEqual([]);
+      expect(containerOfficeProcesses(name)).toEqual([]);
+      expect(containerLog(name)).toBe('');
+    } finally {
+      removeContainer(name);
+    }
+  }, 300_000);
 });
 
 describe('a redline that shows its deletions in dark orange (the document itself uses red strikethrough)', () => {

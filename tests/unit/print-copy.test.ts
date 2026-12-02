@@ -66,6 +66,14 @@ describe('the copy sent to the PDF converter', () => {
     expect(xml).toContain('<w:trHeight w:val="500"/>');
   });
 
+  it('drops the right-to-left flag from paragraphs and runs (the product is for English and French)', async () => {
+    const xml = await copyOf(`<w:p><w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:rtl/><w:b/></w:rPr><w:t>Date: [insert day]</w:t></w:r></w:p>`);
+    expect(xml).not.toMatch(/w:bidi|w:rtl/);
+    expect(xml).toContain('<w:jc w:val="right"/>');
+    expect(xml).toContain('<w:b/>');
+    expect(shown(xml)).toBe('Date: [insert day]');
+  });
+
   it('does not touch a part that needs nothing', async () => {
     const plain = `<w:document xmlns:w="${W}"><w:body><w:p>${text('Nothing to do.')}</w:p></w:body></w:document>`;
     const copy = await makePrintCopy(await zip(new Map([['word/document.xml', encoder.encode(plain)], ['word/media/image1.png', new Uint8Array([1, 2, 3])]])));
