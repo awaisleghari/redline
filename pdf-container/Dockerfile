@@ -33,9 +33,14 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer-nogui \
       python3 tini \
-      fonts-liberation fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea fonts-dejavu-core \
+      fonts-liberation fonts-liberation2 fonts-liberation-sans-narrow fonts-crosextra-carlito fonts-crosextra-caladea fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
  && fc-cache -f
+
+# Gelasio: an open font with the measurements of Georgia (SIL Open Font License, in the folder). The page names it,
+# in the copy it sends, for serif fonts this image does not have (src/producer/print-copy.ts).
+COPY fonts/gelasio/ /usr/share/fonts/truetype/gelasio/
+RUN fc-cache -f
 
 # OnlyOffice's converter, at the paths it expects to find itself at.
 ENV OO=/var/www/onlyoffice/documentserver

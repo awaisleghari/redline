@@ -217,4 +217,21 @@ contract, viewer fidelity).
 
 ## License
 
-MIT. See `LICENSE`.
+GNU Affero General Public License, version 3 (AGPL-3.0). See `LICENSE`.
+Copyright (c) 2026 Redline contributors.
+
+The project was MIT-licensed until 2 December 2026. It moved to the AGPL when
+OnlyOffice's converter, which is under the AGPL, became the program that makes
+the PDF. The source of everything the hosted site runs is this repository,
+linked from the site's footer.
+
+Programs and fonts the PDF converter's image contains, which are not part of
+this repository's own code:
+
+- OnlyOffice's converter (`x2t`) and layout scripts, AGPL-3.0, unmodified, taken
+  from the `onlyoffice/documentserver` image. Source:
+  <https://github.com/ONLYOFFICE/core> and <https://github.com/ONLYOFFICE/sdkjs>.
+- LibreOffice, MPL-2.0, from Ubuntu's packages.
+- Fonts: Liberation, Carlito, Caladea and DejaVu from Ubuntu's packages, the
+  fonts OnlyOffice ships, and Gelasio (SIL Open Font License; the licence is in
+  `pdf-container/fonts/gelasio/OFL.txt`).

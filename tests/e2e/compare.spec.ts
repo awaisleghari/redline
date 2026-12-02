@@ -652,6 +652,26 @@ test.describe('the PDF', () => {
     expect(text).not.toContain('FAILED');
   });
 
+  test('while the PDF is being made the page says how long it usually takes and counts the seconds', async ({ page }) => {
+    // The server takes a few seconds to answer.
+    await page.route('**/api/pdf', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 3500));
+      await route.continue();
+    });
+    const pair = await buildPair(pairById('one-word-change'));
+    await compare(page, pair.original, pair.modified);
+    const downloaded = page.waitForEvent('download', { timeout: 90_000 });
+    await page.locator('#download').click();
+    await expect(page.locator('#pdf-status')).toContainText('Making the PDF. This usually takes about 6 seconds for a document this size.');
+    await expect(page.locator('#pdf-status')).toBeVisible();
+    await expect(page.locator('#pdf-elapsed')).toHaveText(/^ 2 s so far\.$/, { timeout: 10_000 });
+    // The running count is for the eye only: a screen reader is told the estimate once, not every second.
+    await expect(page.locator('#pdf-elapsed')).toHaveAttribute('aria-hidden', 'true');
+    expect((await downloaded).suggestedFilename()).toBe('redline.pdf');
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
+    await expect(page.locator('#pdf-elapsed')).toHaveCount(0);
+  });
+
   test('a reply from the server that is not a PDF is not offered as one', async ({ page }) => {
     await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: 'not a pdf at all' }));
     let downloads = 0;

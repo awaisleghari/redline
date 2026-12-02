@@ -362,7 +362,7 @@ async function makePdf(): Promise<void> {
   renderExport();
   renderPagesNotice();
   pdfStatus.dataset.state = 'working';
-  pdfStatus.textContent = 'Sending the static redline for conversion to PDF…';
+  const stopClock = startPdfClock();
   try {
     const made = await runPdf(staticRedline, {
       convert: async (docx) => {
@@ -410,12 +410,49 @@ async function makePdf(): Promise<void> {
       pdfStatus.textContent = `Something went wrong while making the PDF. (${error instanceof Error ? error.message : String(error)})`;
     }
   } finally {
+    stopClock();
     running = false;
     makingPdf = false;
     render();
     renderExport();
     renderPagesNotice();
   }
+}
+
+/**
+ * How long the PDF usually takes, in seconds, for a redline of this much text. Measured on the converter under the
+ * live server's limits (18 real contracts of 30,000 to 390,000 characters, 2 December 2026): about 4 seconds plus one
+ * for every 12,000 characters, within a third either way; two more are allowed for the journey there and back.
+ */
+function pdfEstimateSeconds(characters: number): number {
+  return Math.max(5, Math.round(6 + characters / 12_000));
+}
+
+/**
+ * While the PDF is being made: say how long it usually takes, and count the seconds. The estimate is said once
+ * (and read out once by a screen reader); the running count beside it is for the eye only. Returns how to stop.
+ */
+function startPdfClock(): () => void {
+  const estimate = pdfEstimateSeconds((doc.textContent ?? '').length);
+  const started = performance.now();
+  const said = document.createElement('span');
+  const count = document.createElement('span');
+  count.setAttribute('aria-hidden', 'true');
+  count.id = 'pdf-elapsed';
+  said.textContent = `Making the PDF. This usually takes about ${estimate} seconds for a document this size.`;
+  pdfStatus.replaceChildren(said, count);
+  let late = false;
+  const tick = (): void => {
+    const seconds = Math.floor((performance.now() - started) / 1000);
+    count.textContent = ` ${seconds} s so far.`;
+    if (!late && seconds > estimate * 1.5 + 3) {
+      late = true;
+      said.textContent = 'Making the PDF. This is taking longer than usual: the converter may be starting up after a quiet spell.';
+    }
+  };
+  tick();
+  const timer = window.setInterval(tick, 1000);
+  return () => window.clearInterval(timer);
 }
 
 downloadButton.addEventListener('click', async () => {
