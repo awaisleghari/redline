@@ -5,9 +5,11 @@
 import { execFileSync } from 'node:child_process';
 import { initialize } from 'docxodus/core';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { checkPdf, CHECKS_FOR } from '../../src/checker';
+import { checkPdf, checkPdfComplete, CHECKS_FOR } from '../../src/checker';
+import { readPdf } from '../../src/checker/pdf';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
+import { makePrintCopy } from '../../src/producer/print-copy';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { BROKEN_PDF_CASES } from '../fixtures/broken-pdf';
 import { PDF_DOCUMENT_PAIRS, pdfDocumentById } from '../fixtures/pdf-documents';
@@ -269,6 +271,159 @@ print("done")`;
     expect(containerOfficeProcesses()).toEqual([]);
     expect(containerLog()).toBe('');
   });
+});
+
+describe("the check the page runs: all of the redline's text is in the PDF", () => {
+  const everyDocument: { id: string; build: () => Promise<{ original: Uint8Array; modified: Uint8Array }> }[] = [...ALL_PAIR_SPECS.map((spec) => ({ id: spec.id, build: () => buildPair(spec) })), ...PDF_DOCUMENT_PAIRS.map((spec) => ({ id: spec.id, build: spec.build }))];
+  it.each(everyDocument)('passes on $id (LibreOffice)', async ({ build }) => {
+    const pair = await build();
+    const redline = await staticRedline(pair.original, pair.modified);
+    const report = await checkPdfComplete({ staticRedline: redline, pdf: await convertToPdf(redline) });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.passed).toBe(true);
+  });
+
+  // What it is for: text that did not reach the PDF. What it does not see is declared too.
+  const caught = ['pdf-dropped-word', 'pdf-changed-digit', 'pdf-dropped-paragraph', 'pdf-deleted-text-missing', 'pdf-text-hidden', 'pdf-footnote-altered', 'pdf-endnote-altered', 'pdf-text-box-altered', 'pdf-table-cell-altered'];
+  it.each(BROKEN_PDF_CASES.filter((c) => caught.includes(c.id)))('fails on $id ($description)', async (brokenCase) => {
+    const pair = await (pdfDocumentById(brokenCase.pairId)?.build() ?? buildPair(pairById(brokenCase.pairId)));
+    const genuine = await staticRedline(pair.original, pair.modified);
+    const files = await unzip(genuine);
+    brokenCase.damage(files);
+    const report = await checkPdfComplete({ staticRedline: genuine, pdf: await convertToPdf(await zip(files)) });
+    expect(report.passed).toBe(false);
+    expect(report.checks[0]!.failure?.message).toBe("The PDF does not hold all of the redline's text.");
+  });
+
+  it('does not see order, colour or added text (declared: it finds lost text, it does not prove a PDF right)', async () => {
+    for (const id of ['pdf-swapped-paragraphs', 'pdf-deletion-in-black', 'pdf-extra-word']) {
+      const brokenCase = BROKEN_PDF_CASES.find((c) => c.id === id)!;
+      const pair = await buildPair(pairById(brokenCase.pairId));
+      const genuine = await staticRedline(pair.original, pair.modified);
+      const files = await unzip(genuine);
+      brokenCase.damage(files);
+      expect((await checkPdfComplete({ staticRedline: genuine, pdf: await convertToPdf(await zip(files)) })).passed).toBe(true);
+    }
+  });
+
+  it('a file that is not a PDF fails', async () => {
+    const pair = await buildPair(pairById('one-word-change'));
+    const redline = await staticRedline(pair.original, pair.modified);
+    expect((await checkPdfComplete({ staticRedline: redline, pdf: new TextEncoder().encode('not a pdf') })).passed).toBe(false);
+  });
+});
+
+describe("the other converter (OnlyOffice's), chosen by one setting", () => {
+  const name = 'redline-pdf-onlyoffice-test';
+  const url = 'http://127.0.0.1:8793';
+  const post = (docx: Uint8Array): Promise<Response> => fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx.slice().buffer]) });
+
+  it('converts every generated pair, every PDF test document and the 100-page contract to a PDF holding all of the redline\'s text, and leaves no file, process or log', async () => {
+    startExtraContainer(name, 8793, { CONVERTER: 'onlyoffice' });
+    try {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        try {
+          if ((await fetch(`${url}/health`)).ok) break;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      const documents = [
+        ...(await Promise.all(ALL_PAIR_SPECS.map(async (spec) => ({ id: spec.id, ...(await buildPair(spec)) })))),
+        ...(await Promise.all(PDF_DOCUMENT_PAIRS.map(async (spec) => ({ id: spec.id, ...(await spec.build()) })))),
+        { id: 'the 100-page contract', ...(await buildLargeContract()) },
+      ];
+      const failures: string[] = [];
+      for (const pair of documents) {
+        const redline = await staticRedline(pair.original, pair.modified);
+        const reply = await post(await makePrintCopy(redline));
+        expect(reply.status).toBe(200);
+        const pdf = new Uint8Array(await reply.arrayBuffer());
+        expect(new TextDecoder().decode(pdf.subarray(0, 5))).toBe('%PDF-');
+        expect(new TextDecoder('latin1').decode(pdf)).toContain('ONLYOFFICE');
+        // The check the page runs: all of the redline's text is in the PDF.
+        const report = await checkPdfComplete({ staticRedline: redline, pdf });
+        expect(report.checks.map((c) => c.id)).toEqual(['pdf-complete']);
+        if (!report.passed) failures.push(`${pair.id}: ${report.checks[0]!.failure?.found ?? report.checks[0]!.failure?.message}`);
+      }
+      // One known fault of OnlyOffice's converter, found by this very check and left standing: a sharp s set in
+      // capitals ("Hauptstraße") is printed as one S ("HAUPTSTRASE"). German is outside the product's languages
+      // (English and French; owner's decision, 2 December 2026). Everything else must hold all of its text.
+      expect(failures).toEqual(['special-characters: 1 fewer: "s" 1 time']);
+      expect((await post(new TextEncoder().encode('PK not a document'))).status).toBe(422);
+      expect(await (await fetch(`${url}/state`)).text()).toMatch(/^conversions=\d+ files=0 office_processes=0$/);
+      expect(containerScratchFiles(name)).toEqual([]);
+      expect(containerOfficeProcesses(name)).toEqual([]);
+      expect(containerLog(name)).toBe('');
+    } finally {
+      removeContainer(name);
+    }
+  }, 300_000);
+});
+
+describe("OnlyOffice's converter cannot be made to print a file from the server", () => {
+  // Found by the independent review of 2 December 2026: OnlyOffice's converter reads whatever a document's
+  // relationships point at. The server removes every relationship that leads outside the document first.
+  const name = 'redline-pdf-onlyoffice-inside-test';
+  const url = 'http://127.0.0.1:8794';
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const X2T = '/var/www/onlyoffice/documentserver/server/FileConverter/bin/x2t';
+  const printedText = async (pdf: Uint8Array): Promise<string> => (await readPdf(pdf)).chars.map((char) => char.c).join('');
+
+  /** A redline that asks for a file of the server's to be brought into its text. */
+  async function crafted(relationship: string): Promise<Uint8Array> {
+    const pair = await buildPair(pairById('one-word-change'));
+    const files = await unzip(await staticRedline(pair.original, pair.modified));
+    const decoder = new TextDecoder();
+    const rels = decoder.decode(files.get('word/_rels/document.xml.rels')!).replace('</Relationships>', `${relationship}</Relationships>`);
+    const document = decoder.decode(files.get('word/document.xml')!).replace(/<w:body>/, `<w:body><w:altChunk xmlns:r="${R}" r:id="rIdOutside"/>`);
+    files.set('word/_rels/document.xml.rels', new TextEncoder().encode(rels));
+    files.set('word/document.xml', new TextEncoder().encode(document));
+    return zip(files);
+  }
+
+  it('an imported chunk that names a file on the server, three ways: printed by the converter left to itself, never through the server', async () => {
+    startExtraContainer(name, 8794, { CONVERTER: 'onlyoffice' });
+    try {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        try {
+          if ((await fetch(`${url}/health`)).ok) break;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+      // (The converter's own folder for scratch files is the only place a test can put a file: the rest is read-only.)
+      execFileSync('docker', ['exec', name, 'sh', '-c', "printf 'SERVERFILE7Q confidential line' > /tmp/victim.txt"]);
+      const attacks = {
+        'external, by path': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt" TargetMode="External"/>`,
+        'internal, by path': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt"/>`,
+        'internal, climbing out of the package': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="../../../../../../../tmp/victim.txt"/>`,
+        'dressed as a picture': `<Relationship Id="rIdOutside" Type="${R}/image" Target="/tmp/victim.txt" TargetMode="External"/>`,
+      };
+      let printedWhenLeftAlone = 0;
+      for (const [how, relationship] of Object.entries(attacks)) {
+        const docx = await crafted(relationship);
+        // The converter run by hand, without the server in front of it: at least the first form must really work, or this test proves nothing.
+        const alone = execFileSync('docker', ['exec', '-i', name, 'sh', '-c', `mkdir /tmp/alone && cd /tmp/alone && cat > in.docx && ${X2T} /tmp/alone/in.docx /tmp/alone/out.pdf >/dev/null 2>&1; cat out.pdf; cd / && rm -rf /tmp/alone`], { input: docx, maxBuffer: 64 * 1024 * 1024 });
+        if ((await printedText(new Uint8Array(alone))).includes('SERVERFILE7Q')) printedWhenLeftAlone++;
+        // Through the server: converted, and nothing of the file is printed.
+        const reply = await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx.slice().buffer]) });
+        expect(reply.status, how).toBe(200);
+        const text = await printedText(new Uint8Array(await reply.arrayBuffer()));
+        expect(text, how).not.toContain('SERVERFILE7Q');
+        expect(text, how).toContain('ThisServicesAgreementismadebetween');
+      }
+      expect(printedWhenLeftAlone).toBeGreaterThanOrEqual(1);
+      // A linked web address is no way in either, and an ordinary hyperlink is still converted.
+      const link = await crafted(`<Relationship Id="rIdOutside" Type="${R}/hyperlink" Target="https://example.com/" TargetMode="External"/>`);
+      expect((await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([link.slice().buffer]) })).status).toBe(200);
+      execFileSync('docker', ['exec', name, 'rm', '/tmp/victim.txt']);
+      expect(containerScratchFiles(name)).toEqual([]);
+      expect(containerLog(name)).toBe('');
+    } finally {
+      removeContainer(name);
+    }
+  }, 300_000);
 });
 
 describe('a redline that shows its deletions in dark orange (the document itself uses red strikethrough)', () => {

@@ -9,7 +9,10 @@ Privacy rules (PLAN.md, "PDF step and privacy"):
   - nothing is logged: no file names, no contents, no sizes, no request lines;
   - the file is never given a name derived from the request.
 """
+import io
 import os
+import posixpath
+import re
 import shutil
 import signal
 import socket
@@ -17,15 +20,28 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
+from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BYTES = 30 * 1024 * 1024      # a little above the page's 25 MB upload limit
 TIMEOUT_SECONDS = float(os.environ.get("CONVERT_TIMEOUT_SECONDS", "120"))
 
+# Which program converts: OnlyOffice's converter (the default) or LibreOffice. Both are installed; this one
+# setting chooses. Owner's decision, 2 December 2026, after both were run on 86 real contracts: OnlyOffice, with
+# LibreOffice kept ready. To go back: set CONVERTER=libreoffice for the container (wrangler.jsonc, and here).
+CONVERTER = os.environ.get("CONVERTER", "onlyoffice").strip().lower()
+if CONVERTER not in ("onlyoffice", "libreoffice"):
+    raise SystemExit("CONVERTER must be onlyoffice or libreoffice")
+X2T = "/var/www/onlyoffice/documentserver/server/FileConverter/bin/x2t"
+# The names the converting programs run under, for the count in GET /state.
+OFFICE_PROCESSES = (b"soffice", b"x2t")
+
 # LibreOffice settings written into each request's throwaway profile: never
 # update links, and never load a linked picture or file from anywhere (a
 # document must not be able to pull a file from this machine, or from the
-# internet, into its PDF).
+# internet, into its PDF). OnlyOffice's converter is held to the same rule by
+# keep_inside(), below.
 PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
@@ -37,7 +53,7 @@ PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
 </oor:items>
 """
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-# LibreOffice is heavy; convert at most two documents at a time.
+# Converting is heavy; convert at most two documents at a time.
 SLOTS = threading.BoundedSemaphore(2)
 
 # For GET /state: every folder this account can write to, found by looking (not
@@ -133,8 +149,8 @@ def state() -> str:
     Three numbers and nothing else: how many conversions this copy of the
     converter has attempted since it started, how many files or folders it is
     holding that were not there when it started (or whose content has changed
-    since; shared memory counts too), and how many LibreOffice
-    processes are running. Between conversions the last two must be 0. No name,
+    since; shared memory counts too), and how many converter
+    processes (OnlyOffice's or LibreOffice's) are running. Between conversions the last two must be 0. No name,
     size or content of anything is reported.
     """
     office = 0
@@ -142,7 +158,8 @@ def state() -> str:
         if entry.isdigit():
             try:
                 with open(f"/proc/{entry}/cmdline", "rb") as handle:
-                    office += b"soffice" in handle.read()
+                    command = handle.read()
+                    office += any(name in command for name in OFFICE_PROCESSES)
             except OSError:
                 pass
     files = len(held()) + max(0, shared_memory() - BASELINE_MEMORY)
@@ -164,6 +181,71 @@ def state_detail() -> str:
     return f"before_first={before} since_first={lasting} where={where}"
 
 
+# For OnlyOffice's converter. LibreOffice is told by its settings (above) never to load a linked file. OnlyOffice's
+# converter has no such setting, and reads whatever a document's relationships point at: a picture or an imported
+# chunk whose target is a path on this machine would be read and printed in the PDF (found by the independent
+# review of 2 December 2026). So before it sees a document, every relationship is removed that could lead outside
+# the document itself: anything marked external except a hyperlink (which is only ever text to click), anything
+# that imports another file into the text, and anything whose target is not a part of this very package.
+MAX_UNPACKED = 600 * 1024 * 1024
+MAX_RELATIONSHIPS = 8 * 1024 * 1024
+RELATIONSHIP = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?Relationship\b[^>]*?(?:/>|>\s*</(?:[A-Za-z_][\w.-]*:)?Relationship\s*>)", re.S)
+ATTRIBUTE = re.compile(rb"""\b(Type|Target|TargetMode)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def unescape(value: str) -> str:
+    return value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&apos;", "'").replace("&amp;", "&")
+
+
+def within_package(relationships_part: str, target: str, parts: set) -> bool:
+    """Does this target name a part that is in the package? (A target is relative to the part the relationships belong to.)"""
+    target = target.split("#", 1)[0].split("?", 1)[0]
+    if not target or "\\" in target or ":" in target:
+        return False
+    folder = posixpath.dirname(posixpath.dirname(relationships_part))  # word/_rels/document.xml.rels -> word
+    for name in {target, unquote(target)}:
+        path = posixpath.normpath(name[1:] if name.startswith("/") else posixpath.join(folder, name))
+        if not path.startswith("../") and path != ".." and not path.startswith("/") and path in parts:
+            return True
+    return False
+
+
+def keep_inside(docx: bytes) -> bytes:
+    """The same document with every relationship removed that leads outside it. Raises if it cannot be read safely."""
+    with zipfile.ZipFile(io.BytesIO(docx)) as source:
+        entries = source.infolist()
+        if sum(entry.file_size for entry in entries) > MAX_UNPACKED:
+            raise RuntimeError("too large when unpacked")
+        parts = {entry.filename for entry in entries}
+        result = io.BytesIO()
+        with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as copy:
+            for entry in entries:
+                name = entry.filename
+                if name.startswith("/") or ".." in name.split("/") or "\\" in name:
+                    raise RuntimeError("a part is named outside the package")
+                if name.lower().endswith(".rels"):
+                    if entry.file_size > MAX_RELATIONSHIPS:
+                        raise RuntimeError("relationships too large")
+                    text = source.read(entry)
+                    if b"<!DOCTYPE" in text or b"<!ENTITY" in text:
+                        raise RuntimeError("relationships are not plain")
+
+                    def checked(match, part=name):
+                        found = {key.decode(): unescape((double or single).decode("utf-8", "replace")) for key, double, single in ATTRIBUTE.findall(match.group(0))}
+                        kind = found.get("Type", "").rsplit("/", 1)[-1].lower()
+                        if kind in ("afchunk", "subdocument", "attachedtemplate", "oleobject", "frame"):
+                            return b""
+                        if found.get("TargetMode", "").lower() == "external":
+                            return match.group(0) if kind == "hyperlink" else b""
+                        return match.group(0) if within_package(part, found.get("Target", ""), parts) else b""
+
+                    copy.writestr(entry.filename, RELATIONSHIP.sub(checked, text))
+                else:
+                    with source.open(entry) as reader, copy.open(entry.filename, "w", force_zip64=True) as writer:
+                        shutil.copyfileobj(reader, writer, 1024 * 1024)
+        return result.getvalue()
+
+
 def convert(docx: bytes) -> bytes:
     """Convert in a private temporary folder and delete it afterwards, always."""
     global ATTEMPTS, BEFORE_FIRST
@@ -176,12 +258,17 @@ def convert(docx: bytes) -> bytes:
     try:
         source = os.path.join(folder, "in.docx")
         with open(source, "wb") as handle:
-            handle.write(docx)
-        os.makedirs(os.path.join(folder, "profile", "user"))
-        with open(os.path.join(folder, "profile", "user", "registrymodifications.xcu"), "w", encoding="utf-8") as handle:
-            handle.write(PROFILE_SETTINGS)
-        process = subprocess.Popen(
-            [
+            handle.write(keep_inside(docx) if CONVERTER == "onlyoffice" else docx)
+        # Everything the converter writes, including its own scratch files, goes inside the folder.
+        private = {"HOME": folder, "TMPDIR": folder, "TMP": folder, "TEMP": folder, "XDG_RUNTIME_DIR": folder,
+                   "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
+        if CONVERTER == "onlyoffice":
+            command = [X2T, source, os.path.join(folder, "in.pdf")]
+        else:
+            os.makedirs(os.path.join(folder, "profile", "user"))
+            with open(os.path.join(folder, "profile", "user", "registrymodifications.xcu"), "w", encoding="utf-8") as handle:
+                handle.write(PROFILE_SETTINGS)
+            command = [
                 "soffice",
                 "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nofirststartwizard",
                 # A profile of its own inside the temporary folder: nothing is remembered between requests.
@@ -191,12 +278,12 @@ def convert(docx: bytes) -> bytes:
                 "--convert-to", "pdf:writer_pdf_Export",
                 "--outdir", folder,
                 source,
-            ],
+            ]
+        process = subprocess.Popen(
+            command,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             cwd=folder,
-            # Everything LibreOffice writes, including its own scratch files, goes inside the folder.
-            env={"HOME": folder, "TMPDIR": folder, "TMP": folder, "TEMP": folder, "XDG_RUNTIME_DIR": folder,
-                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"},
+            env=private,
             # Its own process group, so that every process it starts can be stopped with it.
             start_new_session=True,
         )
@@ -208,7 +295,7 @@ def convert(docx: bytes) -> bytes:
             raise RuntimeError("no PDF produced")
         return pdf
     finally:
-        # Stop LibreOffice and everything it started before deleting, so nothing can write the folder back.
+        # Stop the converter and everything it started before deleting, so nothing can write the folder back.
         if process is not None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)

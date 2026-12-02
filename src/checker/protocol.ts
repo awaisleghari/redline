@@ -14,7 +14,8 @@ export interface CheckRequest {
 }
 
 export interface PdfCheckRequest {
-  type: 'check-pdf';
+  /** 'check-pdf': the word-for-word comparison. 'check-pdf-complete': is all of the redline's text in the PDF? */
+  type: 'check-pdf' | 'check-pdf-complete';
   id: number;
   staticRedline: ArrayBuffer;
   pdf: ArrayBuffer;

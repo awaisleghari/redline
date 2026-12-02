@@ -11,14 +11,14 @@ import { compareStories } from './compare-text';
 import { completenessFailure, coverageNote, unreadText } from './completeness';
 import { NS } from '../common/namespaces';
 import type { XmlElement } from './xml';
-import { DELETED_COLOUR, INSERTED_COLOUR, usesDeletionLook, usesInsertionLook, type ChangeColours } from './formatting';
+import { DELETED_COLOUR, FORMAT, INSERTED_COLOUR, usesDeletionLook, usesInsertionLook, type ChangeColours } from './formatting';
 import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, formatMarksFailure, formattingFailure, leftoverTrackedChanges, numberingFailure, oldNumberFailure, otherFormsFailure } from './detail-checks';
 import { alignLayoutNotes, type Aligned } from './layout-notes';
 import { DocxPackage, PackageError } from './package';
 import { PdfError, readPdf } from './pdf';
 import { comparePdf, type PdfCheckResult } from './pdf-check';
-import { CHECK_TITLES, CHECKS_FOR, type CheckFailure, type CheckId, type CheckReport, type CheckResult, type OutputKind } from './report';
-import { readStories, type Story, type StoryReading } from './stories';
+import { CHECK_TITLES, CHECKS_FOR, PDF_COMPLETE, type CheckFailure, type CheckId, type CheckReport, type CheckResult, type OutputKind } from './report';
+import { CHAR, readStories, type Story, type StoryReading } from './stories';
 import { structureProblems } from './structure';
 
 export type { CheckFailure, CheckId, CheckReport, CheckResult, OutputKind } from './report';
@@ -185,6 +185,64 @@ export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
     verdict('pdf-colours', result.colours ?? (result.text ? { message: 'This could not be checked because the text does not match (see the text check).' } : undefined)),
   ];
   return finish('pdf', checks);
+}
+
+/** The letters, digits and brackets of a text, each with how often it occurs (capitals and compatibility forms folded together). */
+function inventory(text: Iterable<string>, into = new Map<string, number>()): Map<string, number> {
+  for (const piece of text) {
+    // (A sharp s set in capitals is printed "SS" by one converter and as the capital sharp s by the other.)
+    for (const c of piece.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss')) {
+      if (/[\p{L}\p{N}\[\](){}]/u.test(c)) into.set(c, (into.get(c) ?? 0) + 1);
+    }
+  }
+  return into;
+}
+
+/**
+ * Is all of the static redline's text in the PDF? Every letter, digit and bracket of the redline's main text,
+ * notes and text boxes must be printed at least as often as the redline holds it. Order, position, colour and
+ * marks are not looked at (the word-for-word comparison, `checkPdf`, does that, for PDFs it can read), and text
+ * lost in one place can be hidden by the same characters printed elsewhere: this finds lost text, it does not
+ * prove a PDF right. Headers and footers are left out of what is required (a section may print none), and so is
+ * text the redline marks as hidden, which is not printed.
+ */
+export async function checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
+  let failure: CheckFailure | undefined;
+  let note: string | undefined;
+  try {
+    const redline = await DocxPackage.open(input.staticRedline);
+    const pdf = await readPdf(input.pdf);
+    const wanted = new Map<string, number>();
+    for (const story of readStories(redline, 'all', 'static').stories) {
+      if (story.kind === 'header' || story.kind === 'footer') continue;
+      for (const paragraph of story.details) {
+        const shown = [...paragraph.text].filter((_, i) => {
+          const code = paragraph.meta.charCodeAt(i);
+          return (code & CHAR.isText) !== 0 && (code & FORMAT.hidden) === 0;
+        });
+        inventory(shown, wanted);
+      }
+    }
+    const printed = inventory(pdf.chars.map((char) => char.c));
+    const short = [...wanted].map(([c, n]) => [c, n - (printed.get(c) ?? 0)] as const).filter(([, n]) => n > 0);
+    const total = [...wanted.values()].reduce((sum, n) => sum + n, 0);
+    if (short.length > 0) {
+      const lacking = short.reduce((sum, [, n]) => sum + n, 0);
+      failure = {
+        message: "The PDF does not hold all of the redline's text.",
+        expected: `${total} letters, digits and brackets`,
+        found: `${lacking} fewer: ${short
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 8)
+          .map(([c, n]) => `"${c}" ${n} time${n === 1 ? '' : 's'}`)
+          .join(', ')}`,
+      };
+    } else note = `${total} letters, digits and brackets accounted for on ${pdf.pages} page${pdf.pages === 1 ? '' : 's'}.`;
+  } catch (error) {
+    failure = { message: error instanceof PdfError ? error.message : describe(error) };
+  }
+  const check = verdict(PDF_COMPLETE, failure, note);
+  return { output: 'pdf', passed: check.passed, checks: [check] };
 }
 
 export interface StaticCheckInput extends CheckInput {

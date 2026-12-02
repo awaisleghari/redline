@@ -22,7 +22,11 @@ function docker(args: string[], allowFailure = false): string {
   return run.stdout;
 }
 
-export async function startContainer(): Promise<void> {
+/**
+ * `converter`: which program the container converts with (its CONVERTER setting); left out, the container's own default,
+ * as on the live site.
+ */
+export async function startContainer(converter?: 'libreoffice' | 'onlyoffice'): Promise<void> {
   // Docker Hub sometimes refuses the base-image lookup for a moment ("429 Too Many Requests"); try again before giving up.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -35,7 +39,7 @@ export async function startContainer(): Promise<void> {
   }
   docker(['rm', '-f', CONTAINER_NAME], true);
   // Read-only file system with only memory-backed scratch space, and no route out to the internet from inside.
-  docker(['run', '-d', '--name', CONTAINER_NAME, '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/home/converter', '-p', `127.0.0.1:${CONTAINER_PORT}:8080`, 'redline-pdf']);
+  docker(['run', '-d', '--name', CONTAINER_NAME, '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/home/converter', ...(converter ? ['-e', `CONVERTER=${converter}`] : []), '-p', `127.0.0.1:${CONTAINER_PORT}:8080`, 'redline-pdf']);
   for (let attempt = 0; attempt < 60; attempt++) {
     try {
       if ((await fetch(`http://127.0.0.1:${CONTAINER_PORT}/health`)).ok) return;
@@ -88,9 +92,11 @@ export async function convertToPdf(docx: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-// Vitest global setup and teardown.
+// Vitest global setup and teardown. The PDF tests' main container converts with LibreOffice: most of them prove
+// the word-for-word comparison (check 9), which reads LibreOffice's PDFs. OnlyOffice has its own tests, which start
+// a second container with that setting.
 export async function setup(): Promise<void> {
-  await startContainer();
+  await startContainer('libreoffice');
 }
 export function teardown(): void {
   stopContainer();

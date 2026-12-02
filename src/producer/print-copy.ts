@@ -1,12 +1,14 @@
 /**
  * Producer: the copy of the static redline that is sent to the PDF converter.
  *
- * The converter (LibreOffice) is not Word. It lays a Word file out again with its own engine, and in two known
- * ways it then prints something other than what the file holds:
+ * The converter (OnlyOffice's, or LibreOffice) is not Word. It lays a Word file out again with its own engine, and in
+ * known ways it then prints something other than what the file holds:
  *
  *   - it works out cross-references again when it opens the file, and prints "Error: Reference source not found"
  *     where it cannot follow one, in place of the clause number stored in the file;
- *   - it cuts off whatever does not fit a table row of fixed height (as Word does on screen).
+ *   - it cuts off whatever does not fit a table row of fixed height (as Word does on screen);
+ *   - it lays a line flagged right-to-left out that way, though the line is in English or French;
+ *   - it sets text in a much wider font where it does not have the font the document asks for.
  *
  * So the converter is given a copy in which neither can happen: every cross-reference is replaced
  * by the text stored for it, and a row of fixed height may grow to hold its text. The copy is never offered to
@@ -121,6 +123,25 @@ function freezeSimpleFields(root: El): void {
   }
 }
 
+/**
+ * No paragraph is laid out right to left. The product is for documents in English and French (owner's decision,
+ * 2 December 2026). Some forms flag lines of English as right-to-left; a converter that obeys the flag prints the
+ * closing bracket at the end of such a line as an opening bracket at its start.
+ */
+function dropRightToLeft(root: El): void {
+  for (const name of ['bidi', 'rtl']) {
+    const found = root.getElementsByTagNameNS(W, name);
+    for (let i = found.length - 1; i >= 0; i--) {
+      const flag = found.item(i) as unknown as El;
+      // (Only the paragraph's and the run's own flag: a table's or a section's direction is another matter.)
+      const parent = flag.parentNode as El | null;
+      // (A flag that says "not right to left" is left as it is.)
+      const off = ['0', 'false', 'off'].includes(flag.getAttributeNS(W, 'val') ?? '');
+      if (parent && !off && (isW(parent, 'pPr') || isW(parent, 'rPr'))) parent.removeChild(flag);
+    }
+  }
+}
+
 /** A table row of fixed height may grow to hold its text. */
 function letRowsGrow(root: El): void {
   const heights = root.getElementsByTagNameNS(W, 'trHeight');
@@ -130,19 +151,61 @@ function letRowsGrow(root: El): void {
   }
 }
 
+/**
+ * Fonts the converter has, named for the fonts it has not (owner's decision, 2 December 2026: open fonts only, with
+ * look-alikes named by us). Left to itself the converter replaces a font it lacks with whatever it judges nearest,
+ * and for several common ones that is a much wider face: a form set in Lucida Bright came out at 66 pages for 39.
+ * Each stand-in is an open font installed in the converter's image (pdf-container/Dockerfile) with measurements
+ * close to the font it stands for. A font not listed here is left to the converter.
+ */
+const SERIF = 'Gelasio';
+const SANS = 'Liberation Sans';
+const MONO = 'Liberation Mono';
+const STAND_INS: Record<string, string> = {
+  // Metric twins.
+  arial: SANS, helvetica: SANS, 'times new roman': 'Liberation Serif', times: 'Liberation Serif', 'courier new': MONO, courier: MONO,
+  calibri: 'Carlito', cambria: 'Caladea', georgia: SERIF,
+  // Serif faces of about Georgia's width.
+  'lucida bright': SERIF, 'lucida fax': SERIF, 'goudy old style': SERIF, garamond: SERIF, 'book antiqua': SERIF, 'palatino linotype': SERIF, palatino: SERIF,
+  century: SERIF, 'century schoolbook': SERIF, 'bookman old style': SERIF, constantia: SERIF, 'baskerville old face': SERIF, perpetua: SERIF, sylfaen: SERIF,
+  // Sans-serif faces.
+  'lucida sans': SANS, 'lucida sans unicode': SANS, 'lucida grande': SANS, verdana: SANS, tahoma: SANS, 'segoe ui': SANS, 'trebuchet ms': SANS,
+  'century gothic': SANS, 'gill sans mt': SANS, 'gill sans': SANS, 'franklin gothic book': SANS, 'franklin gothic medium': SANS, candara: SANS, corbel: SANS,
+  'microsoft sans serif': SANS, 'arial narrow': 'Liberation Sans Narrow', 'arial unicode ms': SANS, aptos: SANS,
+  // Fixed width.
+  consolas: MONO, 'lucida console': MONO, 'lucida sans typewriter': MONO,
+};
+const FONT_PARTS = /^word\/(document|header\d*|footer\d*|footnotes|endnotes|styles|numbering)\.xml$|^word\/theme\/[^/]+\.xml$/;
+/** The font named in a run's settings (w:ascii and its kin) or in the theme (a:latin and its kin). */
+const FONT_NAME = /(\b(?:w:ascii|w:hAnsi|w:cs|w:eastAsia)="|<a:(?:latin|ea|cs)\b[^>]*?\btypeface=")([^"]+)(")/g;
+
+function nameFontsTheConverterHas(xml: string): string {
+  return xml.replace(FONT_NAME, (whole, before: string, name: string, after: string) => {
+    const standIn = STAND_INS[name.trim().toLowerCase()];
+    return standIn ? `${before}${standIn}${after}` : whole;
+  });
+}
+
 export async function makePrintCopy(staticRedline: Uint8Array): Promise<Uint8Array> {
   const files = await unzip(staticRedline);
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   for (const [name, bytes] of files) {
+    if (!FONT_PARTS.test(name)) continue;
+    const before = decoder.decode(bytes);
+    const after = nameFontsTheConverterHas(before);
+    if (after !== before) files.set(name, encoder.encode(after));
+  }
+  for (const [name, bytes] of files) {
     if (!TEXT_PARTS.test(name)) continue;
     const xml = decoder.decode(bytes);
-    if (!/fldChar|fldSimple|trHeight/.test(xml)) continue;
+    if (!/fldChar|fldSimple|trHeight|<w:bidi|<w:rtl/.test(xml)) continue;
     const document = new DOMParser().parseFromString(xml, 'application/xml');
     const root = document.documentElement as unknown as El;
     freezeSimpleFields(root);
     freezeMarkedFields(root);
     letRowsGrow(root);
+    dropRightToLeft(root);
     files.set(name, encoder.encode(new XMLSerializer().serializeToString(document)));
   }
   return zip(files);

@@ -13,7 +13,8 @@ export type CheckId =
   | 'completeness'
   | 'structure'
   | 'pdf-text'
-  | 'pdf-colours';
+  | 'pdf-colours'
+  | 'pdf-complete';
 
 export type OutputKind = 'tracked-changes' | 'static-redline' | 'pdf';
 
@@ -23,6 +24,13 @@ export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
   'static-redline': ['static-new', 'static-old', 'no-tracked-changes', 'cover-page', 'formatting', 'format-marks', 'numbering', 'completeness', 'structure'],
   pdf: ['pdf-text', 'pdf-colours'],
 };
+
+/**
+ * The one check the page runs on a PDF (owner's decision, 2 December 2026): is all of the redline's text in it?
+ * It does not hold the PDF back. The two checks above (the word-for-word comparison, check 9) read the structure
+ * LibreOffice writes into its PDFs and cannot read OnlyOffice's; they remain for the day LibreOffice is used again.
+ */
+export const PDF_COMPLETE: CheckId = 'pdf-complete';
 
 export const OUTPUT_NAME: Record<OutputKind, string> = {
   'tracked-changes': 'Word file with tracked changes',
@@ -73,6 +81,7 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   structure: 'The Word file is structurally sound',
   'pdf-text': "The PDF's text matches the static redline, complete and in order",
   'pdf-colours': 'Inserted, deleted and moved text is in the right colours, struck through or underlined, in the PDF',
+  'pdf-complete': "The PDF holds all of the redline's text",
 };
 
 /** Render a report as the short text file a user can keep with the redline. */

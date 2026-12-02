@@ -49,8 +49,18 @@ export class CheckerClient {
     });
   }
 
+  /** The word-for-word comparison of a PDF with its redline (reads the structure LibreOffice writes). */
   checkPdf(input: PdfCheckInput): Promise<CheckReport> {
-    const request: PdfCheckRequest = { type: 'check-pdf', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
+    return this.sendPdf('check-pdf', input);
+  }
+
+  /** Is all of the redline's text in the PDF? */
+  checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
+    return this.sendPdf('check-pdf-complete', input);
+  }
+
+  private sendPdf(type: PdfCheckRequest['type'], input: PdfCheckInput): Promise<CheckReport> {
+    const request: PdfCheckRequest = { type, id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
     return new Promise<CheckReport>((resolve, reject) => {
       this.pending.set(request.id, { resolve, reject });
       this.worker.postMessage(request, [request.staticRedline, request.pdf]);

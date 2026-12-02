@@ -22,6 +22,8 @@ export class PdfConverter extends Container {
   /** Shut the converter down after a short idle spell (its disk goes with it); it starts again on demand. */
   sleepAfter = '5m';
   enableInternet = false;
+  // Which program converts is the container's own default (OnlyOffice's converter; see pdf-container/). To use
+  // LibreOffice, which is installed beside it, add here:  envVars = { CONVERTER: 'libreoffice' };
 
   /** The converter's three counts, or "asleep" when it is not running. Asking never starts it or keeps it awake. */
   async converterState(detail = false): Promise<string> {
