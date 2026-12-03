@@ -114,6 +114,25 @@ test('the workspace opens empty, with create disabled until both files are added
   expect(errors).toEqual([]);
 });
 
+test('while the redline is created the button and the creating screen count the seconds down', async ({ page }) => {
+  const pair = await buildPair(PAIR_SPECS[0]!);
+  await page.goto('/app');
+  await chooseFiles(page, pair.original, pair.modified);
+  // The page's clock is held, so the creating screen stays up until it is moved on.
+  await page.clock.install();
+  await page.locator('#create').click();
+  await expect(page.locator('#create-label')).toHaveText('creating redline · 3s');
+  await expect(page.locator('#create-countdown')).toHaveText('about 3 seconds left');
+  // For the eye only: a screen reader is told once that the documents are being compared, not every second.
+  await expect(page.locator('#create-countdown')).toHaveAttribute('aria-hidden', 'true');
+  // (The comparison itself is not held by the page's clock, so only the first reading is certain here; counting down
+  // to "almost done" is proven on the PDF's countdown, which shares the arithmetic.)
+  await page.clock.runFor(2000);
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
+  await expect(page.locator('#create-countdown')).toHaveText('');
+  await expect(page.locator('#create-label')).toHaveText('create redline');
+});
+
 test('the creating screen is shown while the redline is made', async ({ page }) => {
   const pair = await buildPair(PAIR_SPECS[0]!);
   await page.goto('/app');
@@ -121,7 +140,7 @@ test('the creating screen is shown while the redline is made', async ({ page }) 
   await page.locator('#create').click();
   await expect(page.getByRole('status').filter({ hasText: 'Comparing two documents in your browser' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'creating redline' })).toBeVisible();
-  await expect(page.locator('#create-label')).toHaveText('creating redline');
+  await expect(page.locator('#create-label')).toHaveText(/^creating redline( · (\d+s|almost done))?$/);
   await expect(page.locator('#create-hint')).toBeHidden();
   await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
   await expect(page.locator('#loading')).toBeHidden();
@@ -652,7 +671,7 @@ test.describe('the PDF', () => {
     expect(text).not.toContain('FAILED');
   });
 
-  test('while the PDF is being made the page says how long it usually takes and counts the seconds', async ({ page }) => {
+  test('while the PDF is being prepared the button counts the seconds down, and the line under it gives the estimate once', async ({ page }) => {
     // The server takes a few seconds to answer.
     await page.route('**/api/pdf', async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 3500));
@@ -662,14 +681,36 @@ test.describe('the PDF', () => {
     await compare(page, pair.original, pair.modified);
     const downloaded = page.waitForEvent('download', { timeout: 90_000 });
     await page.locator('#download').click();
-    await expect(page.locator('#pdf-status')).toContainText('Making the PDF. This usually takes about 6 seconds for a document this size.');
+    await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF: about 6 seconds.');
     await expect(page.locator('#pdf-status')).toBeVisible();
-    await expect(page.locator('#pdf-elapsed')).toHaveText(/^ 2 s so far\.$/, { timeout: 10_000 });
-    // The running count is for the eye only: a screen reader is told the estimate once, not every second.
-    await expect(page.locator('#pdf-elapsed')).toHaveAttribute('aria-hidden', 'true');
+    await expect(page.locator('#download-label')).toHaveText('preparing pdf · 6s');
+    await expect(page.locator('#download-label')).toHaveText('preparing pdf · 4s', { timeout: 10_000 });
+    // The estimate is announced once; the line itself does not change every second.
+    await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF: about 6 seconds.');
     expect((await downloaded).suggestedFilename()).toBe('redline.pdf');
     await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
-    await expect(page.locator('#pdf-elapsed')).toHaveCount(0);
+    await expect(page.locator('#download-label')).toHaveText('download pdf');
+  });
+
+  test('a PDF that takes longer than the estimate: the button says "almost done", then the page says the converter may be starting up', async ({ page }) => {
+    await page.clock.install();
+    let release: () => void = () => {};
+    await page.route('**/api/pdf', async (route) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      await route.continue();
+    });
+    const pair = await buildPair(pairById('one-word-change'));
+    await compare(page, pair.original, pair.modified);
+    await page.locator('#download').click();
+    await expect(page.locator('#download-label')).toHaveText('preparing pdf · 6s');
+    await page.clock.runFor(7000);
+    await expect(page.locator('#download-label')).toHaveText('preparing pdf · almost done');
+    await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF: about 6 seconds.');
+    await page.clock.runFor(7000);
+    await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF. This is taking longer than usual: the converter may be starting up after a quiet spell.');
+    release();
+    await page.clock.runFor(1000);
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.', { timeout: 60_000 });
   });
 
   test('a reply from the server that is not a PDF is not offered as one', async ({ page }) => {

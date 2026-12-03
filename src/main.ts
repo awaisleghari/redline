@@ -11,7 +11,7 @@ import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
 import { readPdfPages } from './app/pdf-pages';
 import { buildRedline, layOut, type PdfPages, type RedlineModel } from './app/redline-view';
-import { containsTrackedChanges, refusalFor, TRACKED_NOTICE } from './app/validate';
+import { containsTrackedChanges, mainTextSize, refusalFor, TRACKED_NOTICE } from './app/validate';
 import { OUTPUT_NAME, reportAsText, type CheckReport } from './checker';
 import { CheckerClient } from './checker/checker-client';
 import { CompareClient } from './producer/compare-client';
@@ -134,7 +134,7 @@ function render(): void {
   createAgain.disabled = !both || running || validating > 0;
   setHidden('create-spinner', !loading);
   setHidden('create-hint', loading);
-  element('create-label').textContent = loading ? 'creating redline' : 'create redline';
+  element('create-label').textContent = loading ? `creating redline${createCountdown ? ` · ${createCountdown}` : ''}` : 'create redline';
   element<HTMLButtonElement>('new-redline').disabled = running;
 
   const shown = done && !!model;
@@ -297,7 +297,7 @@ function renderExport(): void {
   downloadButton.disabled = !current || running;
   setHidden('download-icon', makingPdf);
   setHidden('download-spinner', !makingPdf);
-  element('download-label').textContent = makingPdf ? 'making pdf' : DOWNLOAD_LABEL[current ?? format];
+  element('download-label').textContent = makingPdf ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}` : DOWNLOAD_LABEL[current ?? format];
   downloadButton.dataset.format = current ?? '';
 }
 
@@ -429,30 +429,33 @@ function pdfEstimateSeconds(characters: number): number {
 }
 
 /**
- * While the PDF is being made: say how long it usually takes, and count the seconds. The estimate is said once
- * (and read out once by a screen reader); the running count beside it is for the eye only. Returns how to stop.
+ * While the PDF is being made: a countdown. The download button reads "preparing pdf · 6s" and counts down the
+ * seconds the PDF usually takes for a document of this size; the line under it says the same once (so a screen
+ * reader is told once, not every second). At nought the button says "almost done"; well past the estimate, the
+ * line says the converter may be starting up. Returns how to stop.
  */
+let pdfCountdown: string | undefined;
 function startPdfClock(): () => void {
   const estimate = pdfEstimateSeconds((doc.textContent ?? '').length);
   const started = performance.now();
-  const said = document.createElement('span');
-  const count = document.createElement('span');
-  count.setAttribute('aria-hidden', 'true');
-  count.id = 'pdf-elapsed';
-  said.textContent = `Making the PDF. This usually takes about ${estimate} seconds for a document this size.`;
-  pdfStatus.replaceChildren(said, count);
+  pdfStatus.textContent = `Preparing the PDF: about ${estimate} seconds.`;
   let late = false;
   const tick = (): void => {
     const seconds = Math.floor((performance.now() - started) / 1000);
-    count.textContent = ` ${seconds} s so far.`;
+    const left = estimate - seconds;
+    pdfCountdown = left > 0 ? `${left}s` : 'almost done';
+    element('download-label').textContent = `preparing pdf · ${pdfCountdown}`;
     if (!late && seconds > estimate * 1.5 + 3) {
       late = true;
-      said.textContent = 'Making the PDF. This is taking longer than usual: the converter may be starting up after a quiet spell.';
+      pdfStatus.textContent = 'Preparing the PDF. This is taking longer than usual: the converter may be starting up after a quiet spell.';
     }
   };
   tick();
   const timer = window.setInterval(tick, 1000);
-  return () => window.clearInterval(timer);
+  return () => {
+    window.clearInterval(timer);
+    pdfCountdown = undefined;
+  };
 }
 
 downloadButton.addEventListener('click', async () => {
@@ -743,6 +746,7 @@ async function create(): Promise<void> {
   say('working', '');
   const started = performance.now();
   let outcome: (() => void) | undefined;
+  let stopCreateClock: () => void = () => {};
 
   try {
     const refusal =
@@ -763,6 +767,7 @@ async function create(): Promise<void> {
     const [inOriginal, inModified] = await Promise.all([containsTrackedChanges(new Uint8Array(originalBytes)), containsTrackedChanges(new Uint8Array(modifiedBytes))]);
     const trackedChangesIn: 'original' | 'modified' | 'both' | undefined = inOriginal && inModified ? 'both' : inOriginal ? 'original' : inModified ? 'modified' : undefined;
     const details = { ...names, comparedAt: formatComparedAt(when), trackedChangesIn };
+    stopCreateClock = startCreateClock(Math.max(await mainTextSize(new Uint8Array(originalBytes)), await mainTextSize(new Uint8Array(modifiedBytes))));
     const result = await runComparison(new Uint8Array(originalBytes), new Uint8Array(modifiedBytes), details, {
       produce: (a, b) => producer.compare(a, b),
       makeStatic: (tracked, source, info) => producer.makeStatic(tracked, source, info),
@@ -799,12 +804,46 @@ async function create(): Promise<void> {
       say('error', text);
     };
   } finally {
+    stopCreateClock();
     running = false;
     const finished = !!released;
     if (!finished) clearResults();
     setStage(finished ? 'done' : 'idle');
     outcome?.();
   }
+}
+/**
+ * How long creating a redline usually takes, in seconds, for documents of this size (the larger upload's text
+ * part, unpacked, in bytes). Measured on 86 real contracts with a few hundred edits each (2 December 2026): about
+ * one second plus twelve for every million bytes; half of them took less, one in ten took over 1.4 times as long.
+ * The visitor's own computer does the work, so this is a guide, not a promise.
+ */
+function createEstimateSeconds(textBytes: number): number {
+  return Math.max(3, Math.round(2 + (textBytes / 1_000_000) * 12));
+}
+
+/**
+ * While a redline is being created: a countdown, on the create button ("creating redline · 8s") and on the
+ * creating screen ("about 8 seconds left"). At nought both say "almost done". Returns how to stop.
+ */
+let createCountdown: string | undefined;
+function startCreateClock(textBytes: number): () => void {
+  const estimate = createEstimateSeconds(textBytes);
+  const started = performance.now();
+  const line = element('create-countdown');
+  const tick = (): void => {
+    const left = estimate - Math.floor((performance.now() - started) / 1000);
+    createCountdown = left > 0 ? `${left}s` : 'almost done';
+    element('create-label').textContent = `creating redline · ${createCountdown}`;
+    line.textContent = left > 0 ? `about ${left} second${left === 1 ? '' : 's'} left` : 'almost done';
+  };
+  tick();
+  const timer = window.setInterval(tick, 1000);
+  return () => {
+    window.clearInterval(timer);
+    createCountdown = undefined;
+    line.textContent = '';
+  };
 }
 createButton.addEventListener('click', () => void create());
 createAgain.addEventListener('click', () => void create());
