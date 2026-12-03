@@ -42,6 +42,12 @@ export async function containsTrackedChanges(docx: Uint8Array): Promise<boolean>
   return false;
 }
 
+/** How much main text a Word file holds: the size of its text part, unpacked, in bytes (0 if it has none). */
+export async function mainTextSize(docx: Uint8Array): Promise<number> {
+  for (const [part, bytes] of await unzip(docx)) if (part === 'word/document.xml') return bytes.length;
+  return 0;
+}
+
 /** What the page says when one or both uploads came with tracked changes. */
 export const TRACKED_NOTICE = {
   original: 'The original already contained tracked changes. It was compared as if they had all been accepted.',
