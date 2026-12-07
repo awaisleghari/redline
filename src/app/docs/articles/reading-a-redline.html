@@ -19,8 +19,11 @@ icon: eye
 <p>The arrows at the top of the redline jump to the previous or next change, and the counter shows where you are, for example <code>3 / 10</code>. The current change is outlined so it is easy to find.</p>
 
 <h2 id="rd-view">Choosing how it looks</h2>
+<p>The redline is shown as the pages of the document itself: its own fonts, sizes, spacing, tables, headers, footers and footnotes, with the cover page first. Each page is labelled underneath, for example <code>page 4 of 25</code>.</p>
 <ul>
-  <li><b>continuous</b> shows the document as one long page. It is the easiest way to read on a screen.</li>
-  <li><b>pages</b> shows Word-style pages, so you can find "page 4" when someone refers to it.</li>
-  <li>The moon and sun switch between a dark page and a soft light page. The rest of redline stays dark.</li>
+  <li><b>all pages</b> shows the whole document.</li>
+  <li><b>changed pages</b> shows the cover page and only the pages that have a change marked on them. A line between pages tells you what was passed over, for example "Pages 5 to 11 have no marked changes". A change in a header or footer is shown on the first page it appears on, not on every page. A change that shows nothing on the page (a paragraph split in two, or two joined, with no word changed) marks no page, though the summary still counts it. The arrows still step through every change.</li>
+  <li>The sun shows the pages as they are, on white. The moon shows the same pages dark, with their colours inverted, which is easier on the eyes at night. The rest of redline stays dark either way.</li>
 </ul>
+<p>The pages are laid out by your browser, and the PDF's pages by the converter. They agree closely, but a page can break a few lines earlier or later, so a page number in the viewer can differ from the PDF's, by a page or two, or by a few pages towards the end of a long document. When someone cites a page, go by the PDF or the Word file.</p>
+<p>If your computer does not have a font the document uses, <code>redline</code> fetches an open look-alike with the same letter widths from its own site, so lines and pages still break where they should. Only the font file is fetched. Nothing about your document is sent.</p>

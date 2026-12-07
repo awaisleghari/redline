@@ -25,12 +25,22 @@ export interface RenderRequest {
   docx: ArrayBuffer;
 }
 
-export type ProducerRequest = CompareRequest | StaticRequest | RenderRequest;
+export interface ChangedPagesRequest {
+  type: 'changed-pages';
+  id: number;
+  /** The PDF of the static redline. */
+  pdf: ArrayBuffer;
+  /** The static redline itself (the Word file): where its page margins are tells a header's or footer's mark from the main text's. */
+  staticRedline: ArrayBuffer;
+}
+
+export type ProducerRequest = CompareRequest | StaticRequest | RenderRequest | ChangedPagesRequest;
 
 export type ProducerResponse =
   | { type: 'compared'; id: number; trackedChanges: ArrayBuffer; engineMs: number }
   | { type: 'static-made'; id: number; staticRedline: ArrayBuffer; counts: { insertions: number; deletions: number; moves: number; formattingChanges: number } }
   | { type: 'rendered'; id: number; html: string }
+  | { type: 'changed-pages-made'; id: number; pdf: ArrayBuffer; kept: number[]; total: number }
   | { type: 'failed'; id: number; message: string };
 
 /** Author name given to the engine; each kind of change is then relabelled (see label-authors.ts). */

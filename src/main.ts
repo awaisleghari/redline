@@ -6,11 +6,10 @@
  * page offers for download, and shows in the viewer, only files it was handed.
  */
 import { makePrintCopy } from './producer/print-copy';
-import { ProducerError, runComparison, runPdf, type FlowResult } from './app/flow';
+import { ProducerError, runChangedPages, runComparison, runPdf, type FlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
-import { readPdfPages } from './app/pdf-pages';
-import { buildRedline, layOut, type PdfPages, type RedlineModel } from './app/redline-view';
+import { buildRedline, clear, contentOf, fit, layOut, showPages, type PagesView, type RedlineModel } from './app/redline-view';
 import { containsTrackedChanges, mainTextSize, refusalFor, TRACKED_NOTICE } from './app/validate';
 import { OUTPUT_NAME, reportAsText, type CheckReport } from './checker';
 import { CheckerClient } from './checker/checker-client';
@@ -25,10 +24,10 @@ function element<T extends HTMLElement>(id: string): T {
 const setHidden = (id: string, hidden: boolean): void => void document.getElementById(id)!.toggleAttribute('hidden', hidden);
 
 type Role = 'original' | 'modified';
-type Format = 'pdf' | 'static' | 'tracked';
+type Format = 'pdf' | 'pdf-changed' | 'static' | 'tracked';
 type Stage = 'idle' | 'loading' | 'done';
 const ROLES = ['original', 'modified'] as const;
-const FORMATS = ['pdf', 'static', 'tracked'] as const;
+const FORMATS = ['pdf', 'pdf-changed', 'static', 'tracked'] as const;
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_ENDPOINT = '/api/pdf';
 /** The creating screen stays up at least this long, so it does not just flash. */
@@ -64,10 +63,21 @@ interface Released {
   pdf?: Uint8Array;
   /** The PDF was asked for and was withheld, or could not be made. */
   pdfFailed: boolean;
+  /** The changed-pages PDF: the cover page of the PDF and the pages on which a change is marked. Here only if the Checker passed it. */
+  changedPages?: Uint8Array;
+  /**
+   * Why the changed-pages PDF is not on offer: a check on it failed, no page has a change marked on it, or the
+   * PDF it would be cut from may be missing text (a change in missing text marks no page, so its page would be left out).
+   */
+  changedPagesOff?: 'withheld' | 'none' | 'unsure';
+  /** The redline holds at least one change (as counted on a static redline the Checker passed). */
+  hasChanges: boolean;
 }
 let released: Released | undefined;
 let model: RedlineModel | undefined;
-let pdfPages: PdfPages | undefined;
+/** The redline laid out as pages in the viewer, and which of them are shown. */
+let pages: PagesView | undefined;
+let pagesShown: 'all' | 'changed' = 'all';
 
 // ---------- small things remembered between visits ----------
 
@@ -87,8 +97,8 @@ function remember(key: string, value: string): void {
   }
 }
 let format = recall('redline.format', FORMATS, 'pdf');
-let view = recall('redline.view', ['continuous', 'pages'] as const, 'continuous');
-let paper = recall('redline.page', ['dark', 'light'] as const, 'dark');
+// The page is the document's own, white, unless the reader asks for a dark one.
+let paper = recall('redline.paper', ['dark', 'light'] as const, 'light');
 
 // ---------- status, stages and the bitmap band ----------
 
@@ -164,17 +174,19 @@ function setStage(next: Stage): void {
 function clearResults(): void {
   released = undefined;
   model = undefined;
-  pdfPages = undefined;
+  pages = undefined;
+  pagesShown = 'all';
   reports = [];
   pdfNote = undefined;
   reportContext = undefined;
-  doc.replaceChildren();
+  clear(doc);
   const link = element<HTMLAnchorElement>('download-report');
   if (link.href) URL.revokeObjectURL(link.href);
   link.removeAttribute('href');
   link.hidden = true;
-  for (const kind of ['static', 'tracked', 'pdf']) element(`report-${kind}`).replaceChildren();
+  for (const kind of ['static', 'tracked', 'pdf', 'changed']) element(`report-${kind}`).replaceChildren();
   setHidden('group-pdf', true);
+  setHidden('group-changed', true);
   setHidden('tracked-notice', true);
   pdfStatus.textContent = '';
   pdfStatus.dataset.state = '';
@@ -271,7 +283,7 @@ function save(data: Uint8Array | string, type: string, name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-const DOWNLOAD_LABEL: Record<Format, string> = { pdf: 'download pdf', static: 'download word · static', tracked: 'download word · tracked' };
+const DOWNLOAD_LABEL: Record<Format, string> = { pdf: 'download pdf', 'pdf-changed': 'download pdf · changed pages', static: 'download word · static', tracked: 'download word · tracked' };
 const menuItem = (which: Format): HTMLButtonElement => menu.querySelector<HTMLButtonElement>(`[data-format="${which}"]`)!;
 
 /** A format whose checks failed is not offered. The PDF is made from the static redline, so it needs that one's checks too. */
@@ -279,12 +291,23 @@ function blocked(which: Format): boolean {
   if (!released) return true;
   if (which === 'tracked') return !released.tracked;
   if (which === 'static') return !released.staticRedline;
+  if (which === 'pdf-changed') return !released.staticRedline || released.pdfFailed || !released.hasChanges || released.changedPagesOff !== undefined;
   return !released.staticRedline || released.pdfFailed;
+}
+/** Why a format is not offered, in a few words. */
+function whyBlocked(which: Format): string {
+  if (which === 'pdf-changed' && released?.staticRedline && !released.pdfFailed) {
+    if (!released.hasChanges) return 'Not offered: the redline has no changes';
+    if (released.changedPagesOff === 'none') return 'Not offered: no page has a change marked on it';
+    if (released.changedPagesOff === 'unsure') return 'Not offered: text may be missing from the PDF';
+  }
+  return 'Not offered: a check failed';
 }
 /** The format the main button downloads: the remembered one, or the first that is offered. */
 const offered = (): Format | undefined => (!blocked(format) ? format : FORMATS.find((which) => !blocked(which)));
 
 let makingPdf = false;
+let cuttingPages = false;
 function renderExport(): void {
   const current = offered();
   for (const which of FORMATS) {
@@ -292,12 +315,12 @@ function renderExport(): void {
     const sub = item.querySelector<HTMLElement>('.rl-itemsub')!;
     item.disabled = blocked(which);
     item.setAttribute('aria-checked', String(which === current));
-    sub.textContent = blocked(which) ? 'Not offered: a check failed' : sub.dataset.sub!;
+    sub.textContent = blocked(which) ? whyBlocked(which) : sub.dataset.sub!;
   }
   downloadButton.disabled = !current || running;
-  setHidden('download-icon', makingPdf);
-  setHidden('download-spinner', !makingPdf);
-  element('download-label').textContent = makingPdf ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}` : DOWNLOAD_LABEL[current ?? format];
+  setHidden('download-icon', makingPdf || cuttingPages);
+  setHidden('download-spinner', !(makingPdf || cuttingPages));
+  element('download-label').textContent = makingPdf ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}` : cuttingPages ? 'preparing changed pages' : DOWNLOAD_LABEL[current ?? format];
   downloadButton.dataset.format = current ?? '';
 }
 
@@ -360,7 +383,6 @@ async function makePdf(): Promise<void> {
   makingPdf = true;
   render();
   renderExport();
-  renderPagesNotice();
   pdfStatus.dataset.state = 'working';
   const stopClock = startPdfClock();
   try {
@@ -393,17 +415,13 @@ async function makePdf(): Promise<void> {
     } else {
       showPdfNote();
       pdfNote = PDF_NOTE;
+      // The changed-pages PDF is cut by the marks the PDF shows. Where text may be missing, so may a mark: it is not offered.
+      current.changedPagesOff = 'unsure';
       pdfStatus.textContent = 'The PDF is ready. Some text may be missing from it: rely on the Word files where exact wording matters.';
     }
     pdfStatus.dataset.state = 'done';
     refreshReportLink();
     renderChecksSummary();
-    try {
-      pdfPages = await readPdfPages(made.file);
-    } catch {
-      pdfPages = undefined;
-    }
-    if (released === current && view === 'pages') applyLayout();
   } catch (error) {
     if (released === current) {
       pdfStatus.dataset.state = 'error';
@@ -415,7 +433,58 @@ async function makePdf(): Promise<void> {
     makingPdf = false;
     render();
     renderExport();
-    renderPagesNotice();
+  }
+}
+
+/**
+ * The changed-pages PDF: the cover page of the PDF and the pages on which a change is marked, cut from the PDF here
+ * in the browser (nothing more is sent anywhere). It is offered only if the Checker, reading both PDFs for itself,
+ * finds every page with a marked change in it and every page of it true to the PDF.
+ */
+async function makeChangedPages(): Promise<void> {
+  const current = released;
+  if (!current?.staticRedline || !current.pdf || running || current.changedPages || current.changedPagesOff) return;
+  const [staticRedline, pdf] = [current.staticRedline, current.pdf];
+  running = true;
+  cuttingPages = true;
+  render();
+  renderExport();
+  pdfStatus.dataset.state = 'working';
+  pdfStatus.textContent = 'Preparing the PDF of the changed pages.';
+  try {
+    const made = await runChangedPages(staticRedline, pdf, { cut: (file, redline) => producer.changedPages(file, redline), check: (input) => checker.checkChangedPages(input) });
+    if (released !== current) return;
+    if (made.none) {
+      current.changedPagesOff = 'none';
+      pdfStatus.dataset.state = 'note';
+      pdfStatus.textContent = 'No page of the PDF has a change marked on it, so there is no changed-pages PDF to make. The full PDF is still offered.';
+      return;
+    }
+    reports = [...reports.filter((report) => report.output !== 'changed-pages-pdf'), made.report];
+    showReport('changed', made.report);
+    setHidden('group-changed', false);
+    refreshReportLink();
+    renderChecksSummary();
+    if (made.file && made.pages) {
+      current.changedPages = made.file;
+      pdfStatus.dataset.state = 'done';
+      pdfStatus.textContent = `The PDF of the changed pages is ready: ${made.pages.kept} of the PDF's ${made.pages.total} pages.`;
+    } else {
+      current.changedPagesOff = 'withheld';
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = 'The PDF of the changed pages was withheld, because a check on it failed (see the checks). The full PDF is still offered.';
+      setChecksOpen(true);
+    }
+  } catch (error) {
+    if (released === current) {
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = `Something went wrong while making the PDF of the changed pages. (${error instanceof Error ? error.message : String(error)})`;
+    }
+  } finally {
+    running = false;
+    cuttingPages = false;
+    render();
+    renderExport();
   }
 }
 
@@ -436,7 +505,7 @@ function pdfEstimateSeconds(characters: number): number {
  */
 let pdfCountdown: string | undefined;
 function startPdfClock(): () => void {
-  const estimate = pdfEstimateSeconds((doc.textContent ?? '').length);
+  const estimate = pdfEstimateSeconds(model?.characters ?? 0);
   const started = performance.now();
   pdfStatus.textContent = `Preparing the PDF: about ${estimate} seconds.`;
   let late = false;
@@ -467,6 +536,17 @@ downloadButton.addEventListener('click', async () => {
   else if (which === 'pdf') {
     if (!current.pdf) await makePdf();
     if (released === current && current.pdf) save(current.pdf, 'application/pdf', 'redline.pdf');
+  } else if (which === 'pdf-changed') {
+    // It is cut from the full PDF, which is made first if it has not been.
+    if (!current.pdf) await makePdf();
+    if (released === current && current.pdf && current.changedPagesOff === 'unsure') {
+      pdfStatus.dataset.state = 'note';
+      pdfStatus.textContent = 'The PDF of the changed pages is not offered, because some text may be missing from the PDF: the page of a change in that text could then be left out. The full PDF and the Word files are still offered.';
+      renderExport();
+      return;
+    }
+    if (released === current && current.pdf && !current.changedPages) await makeChangedPages();
+    if (released === current && current.changedPages) save(current.changedPages, 'application/pdf', 'redline-changed-pages.pdf');
   }
 });
 
@@ -479,7 +559,7 @@ const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" role="img" aria-l
 let reports: CheckReport[] = [];
 let reportContext: { originalName: string; modifiedName: string; when: Date } | undefined;
 
-function showReport(kind: 'tracked' | 'static' | 'pdf', report: CheckReport): void {
+function showReport(kind: 'tracked' | 'static' | 'pdf' | 'changed', report: CheckReport): void {
   const list = element<HTMLUListElement>(`report-${kind}`);
   list.replaceChildren();
   for (const check of report.checks) {
@@ -565,9 +645,11 @@ let positions: number[] | undefined;
 /** True while the viewer is scrolling because an arrow was pressed, not because the reader scrolled. */
 let steering = false;
 let steeringTimer = 0;
+/** Where that scrolling is headed. */
+let steeringTo = 0;
 
 const pageScrolls = (): boolean => viewer.scrollHeight <= viewer.clientHeight + 1;
-const stopElements = (n: number): HTMLElement[] => Array.from(doc.querySelectorAll<HTMLElement>(`[data-chg="${n}"]`));
+const stopElements = (n: number): HTMLElement[] => Array.from(contentOf(doc).querySelectorAll<HTMLElement>(`[data-chg="${n}"]`)).filter((part) => !part.closest('[hidden]'));
 
 function renderCounter(): void {
   const total = model?.stops ?? 0;
@@ -577,7 +659,7 @@ function renderCounter(): void {
 }
 
 function renderRing(): void {
-  for (const old of Array.from(doc.querySelectorAll('.rl-cur'))) old.classList.remove('rl-cur');
+  for (const old of Array.from(contentOf(doc).querySelectorAll('.rl-cur'))) old.classList.remove('rl-cur');
   if (ringed) for (const part of stopElements(stopNow)) part.classList.add('rl-cur');
 }
 
@@ -593,13 +675,18 @@ function step(by: number): void {
   const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   steering = true;
   window.clearTimeout(steeringTimer);
-  steeringTimer = window.setTimeout(() => (steering = false), 1200);
+  steeringTimer = window.setTimeout(() => (steering = false), 2000);
   if (pageScrolls()) {
-    window.scrollTo({ top: Math.max(0, first.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3), behavior: smooth ? 'smooth' : 'auto' });
+    const top = first.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3;
+    steeringTo = Math.max(0, Math.min(top, document.documentElement.scrollHeight - window.innerHeight));
+    window.scrollTo({ top: steeringTo, behavior: smooth ? 'smooth' : 'auto' });
   } else {
     const top = first.getBoundingClientRect().top - viewer.getBoundingClientRect().top + viewer.scrollTop - viewer.clientHeight / 3;
-    viewer.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
+    steeringTo = Math.max(0, Math.min(top, viewer.scrollHeight - viewer.clientHeight));
+    viewer.scrollTo({ top: steeringTo, behavior: smooth ? 'smooth' : 'auto' });
   }
+  // Already there: nothing will scroll, so nothing will say that it has stopped.
+  if (Math.abs((pageScrolls() ? window.scrollY : viewer.scrollTop) - steeringTo) < 1) steering = false;
 }
 element('prev-change').addEventListener('click', () => step(-1));
 element('next-change').addEventListener('click', () => step(1));
@@ -633,72 +720,61 @@ function onScroll(): void {
 }
 viewer.addEventListener('scroll', onScroll, { passive: true });
 window.addEventListener('scroll', onScroll, { passive: true });
-for (const target of [viewer, window]) target.addEventListener('scrollend', () => (steering = false));
+// The arrow's scrolling is over when it has arrived. (A scroll that was already under way when the arrow was pressed
+// also ends, and says so; that is not the arrow's.)
+for (const target of [viewer, window]) {
+  target.addEventListener('scrollend', () => {
+    if (Math.abs((pageScrolls() ? window.scrollY : viewer.scrollTop) - steeringTo) < 2) steering = false;
+  });
+}
 new ResizeObserver(() => (positions = undefined)).observe(doc);
 
-function renderPagesNotice(): void {
-  const wanted = view === 'pages' && !!model && !pdfPages;
-  setHidden('pages-notice', !wanted);
-  if (!wanted) return;
-  const failed = !!released?.pdfFailed || (!!released?.pdf && !pdfPages);
-  element('pages-notice-text').textContent = failed
-    ? 'Pages are not available for this redline, because its PDF could not be read as pages.'
-    : makingPdf
-      ? 'Making the PDF, so each page breaks where the downloaded file does. The static redline is sent to our server for this, and deleted there straight after conversion.'
-      : 'Pages follow the PDF, so each page breaks where the downloaded file does. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.';
-  setHidden('pages-make', failed);
-  element<HTMLButtonElement>('pages-make').disabled = running;
-}
-element('pages-make').addEventListener('click', () => void makePdf());
-
-function applyLayout(): void {
-  element('view-continuous').setAttribute('aria-pressed', String(view === 'continuous'));
-  element('view-pages').setAttribute('aria-pressed', String(view === 'pages'));
+/** Which pages are shown, and on what paper. */
+function applyView(): void {
+  const some = !!pages?.changed.length;
+  if (!some) pagesShown = 'all';
+  element('pages-all').setAttribute('aria-pressed', String(pagesShown === 'all'));
+  element('pages-changed').setAttribute('aria-pressed', String(pagesShown === 'changed'));
+  element<HTMLButtonElement>('pages-changed').disabled = !some;
+  // The cover page comes with the changed pages; it is not counted as one of them.
+  element('pages-changed-label').textContent = pages && some ? `changed pages · ${pages.changed.length} of ${pages.pages}` : 'changed pages';
   element('page-dark').setAttribute('aria-pressed', String(paper === 'dark'));
   element('page-light').setAttribute('aria-pressed', String(paper === 'light'));
-  doc.classList.toggle('rl-light', paper === 'light');
-  renderPagesNotice();
-  if (!model) return;
-  layOut(doc, model, view === 'pages' ? pdfPages : undefined);
+  doc.classList.toggle('rl-dark', paper === 'dark');
+  if (!pages) return;
+  showPages(doc, pages, pagesShown);
   positions = undefined;
   renderRing();
 }
-for (const [id, value] of [['view-continuous', 'continuous'], ['view-pages', 'pages']] as const) {
+for (const [id, value] of [['pages-all', 'all'], ['pages-changed', 'changed']] as const) {
   element(id).addEventListener('click', () => {
-    view = value;
-    remember('redline.view', value);
-    applyLayout();
-    // Pressing "pages" is a request for the PDF, which sets the page breaks (owner's decision, 2026-11-25): the static
-    // redline is sent for conversion at once. A remembered choice of pages does not send anything by itself: after a
-    // new comparison the notice and its button are shown, and the PDF is made when the user presses one of them.
-    if (value === 'pages' && released?.staticRedline && !released.pdf && !released.pdfFailed) void makePdf();
+    if (pagesShown === value) return;
+    // The change the reader is at stays where it is on the screen, as far as the pages allow.
+    const anchor = stopElements(stopNow)[0];
+    const before = anchor?.getBoundingClientRect().top;
+    pagesShown = value;
+    applyView();
+    const after = anchor?.getBoundingClientRect().top;
+    if (before !== undefined && after !== undefined && anchor?.isConnected) {
+      if (pageScrolls()) window.scrollBy(0, after - before);
+      else viewer.scrollTop += after - before;
+    } else viewer.scrollTop = 0;
   });
 }
 for (const [id, value] of [['page-dark', 'dark'], ['page-light', 'light']] as const) {
   element(id).addEventListener('click', () => {
     paper = value;
-    remember('redline.page', value);
-    doc.classList.toggle('rl-light', value === 'light');
-    element('page-dark').setAttribute('aria-pressed', String(value === 'dark'));
-    element('page-light').setAttribute('aria-pressed', String(value === 'light'));
+    remember('redline.paper', value);
+    applyView();
   });
 }
-
-/** The document's own layout rules, kept in one style element that each comparison replaces. */
-function setDocumentCss(css: string): void {
-  let style = document.getElementById('redline-document-style');
-  if (!style) {
-    style = document.createElement('style');
-    style.id = 'redline-document-style';
-    document.head.append(style);
-  }
-  style.textContent = css;
-}
+// Pages are shown at their real size, and shrink to fit a viewer narrower than a page.
+new ResizeObserver(() => fit(doc)).observe(viewer);
 
 // ---------- showing a finished comparison ----------
 
 async function show(result: FlowResult, names: { originalName: string; modifiedName: string }, when: Date): Promise<void> {
-  released = { tracked: result.tracked.file, staticRedline: result.staticRedline.file, pdfFailed: false };
+  released = { tracked: result.tracked.file, staticRedline: result.staticRedline.file, pdfFailed: false, hasChanges: !!result.counts && Object.values(result.counts).some((count) => count > 0) };
   showReport('tracked', result.tracked.report);
   showReport('static', result.staticRedline.report);
   reports = [result.staticRedline.report, result.tracked.report];
@@ -722,9 +798,20 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
   if (result.staticRedline.file) {
     try {
       model = buildRedline(await producer.renderHtml(result.staticRedline.file));
-      setDocumentCss(model.css);
+      // The page layout measures real text, so the viewer must take up room while it runs; it stays out of sight until the redline is shown.
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      viewer.hidden = false;
+      viewer.classList.add('is-measuring');
+      try {
+        pages = await layOut(doc, model);
+      } finally {
+        viewer.classList.remove('is-measuring');
+        viewer.hidden = true;
+      }
     } catch {
       model = undefined;
+      pages = undefined;
+      clear(doc);
       element('withheld-title').textContent = 'redline not shown';
       viewerMessage.textContent = 'The redline passed its checks but could not be displayed here. You can still download it.';
     }
@@ -781,7 +868,8 @@ async function create(): Promise<void> {
       element('tracked-notice-text').textContent = trackedChangesIn ? TRACKED_NOTICE[trackedChangesIn] : '';
       setHidden('tracked-notice', !trackedChangesIn);
       setHidden('section-changes', !result.counts);
-      applyLayout();
+      applyView();
+      fit(doc);
       renderCounter();
       renderExport();
       viewer.scrollTop = 0;
@@ -860,5 +948,5 @@ document.addEventListener('keydown', (event) => {
 
 render();
 renderExport();
-applyLayout();
+applyView();
 restartBand();

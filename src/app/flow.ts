@@ -119,6 +119,54 @@ export async function runPdf(staticRedline: Uint8Array, deps: PdfDependencies): 
   return { file: pdf, report, matched };
 }
 
+export interface ChangedPagesDependencies {
+  /** The Producer: cut the cover page and the pages on which a change is marked out of the PDF. Done in the browser. */
+  cut: (pdf: Uint8Array, staticRedline: Uint8Array) => Promise<{ pdf: Uint8Array; kept: number[]; total: number }>;
+  /** The Checker: is every page with a marked change in the file, and is every page of the file a true page of the PDF? */
+  check: (input: { staticRedline: Uint8Array; pdf: Uint8Array; changedPages: Uint8Array }) => Promise<CheckReport>;
+}
+
+export interface ChangedPagesResult extends Reviewed {
+  /**
+   * Set when the Checker passed the file and it holds the cover page alone: no page of the PDF has a change marked
+   * on it. There is then nothing worth downloading, and `file` is absent.
+   */
+  none?: true;
+  /** How many pages the released file holds, and how many the full PDF has. */
+  pages?: { kept: number; total: number };
+}
+
+/**
+ * Make the changed-pages PDF from the PDF of the static redline: its cover page and the pages on which a change is
+ * marked. Nothing is sent anywhere for this.
+ *
+ * Unlike the PDF itself, this file is held back unless the Checker passes it in full. Leaving a page out is the
+ * whole point of the file, so a page left out wrongly would be a changed page the reader never sees: the file
+ * reaches the user only when the Checker has found every page with a marked change in it (`review`, above). The
+ * full PDF stays on offer either way.
+ */
+export async function runChangedPages(staticRedline: Uint8Array, pdf: Uint8Array, deps: ChangedPagesDependencies): Promise<ChangedPagesResult> {
+  const kind = 'changed-pages-pdf';
+  let made: { pdf: Uint8Array; kept: number[]; total: number };
+  try {
+    made = await deps.cut(pdf, staticRedline);
+  } catch (error) {
+    return { report: checkerUnavailable(kind, `The changed-pages PDF could not be made. (${reason(error)})`) };
+  }
+  if (!isPdf(made.pdf)) return { report: checkerUnavailable(kind, 'The changed-pages PDF could not be made. (What was made is not a PDF.)') };
+  let report: CheckReport;
+  try {
+    report = await deps.check({ staticRedline, pdf, changedPages: made.pdf });
+  } catch (error) {
+    report = checkerUnavailable(kind, `The check could not be run, so the output was withheld. (${reason(error)})`);
+  }
+  const reviewed = review(kind, made.pdf, report);
+  if (!reviewed.file) return reviewed;
+  // (The file's first page says what it holds, and the Checker has confirmed that it says so truly.)
+  if (made.kept.length <= 1) return { report: reviewed.report, none: true };
+  return { ...reviewed, pages: { kept: made.kept.length, total: made.total } };
+}
+
 export async function runComparison(original: Uint8Array, modified: Uint8Array, details: ComparisonDetails, deps: FlowDependencies): Promise<FlowResult> {
   let produced: { trackedChanges: Uint8Array; engineMs: number };
   try {

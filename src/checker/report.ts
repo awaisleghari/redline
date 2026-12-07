@@ -14,15 +14,18 @@ export type CheckId =
   | 'structure'
   | 'pdf-text'
   | 'pdf-colours'
-  | 'pdf-complete';
+  | 'pdf-complete'
+  | 'changed-pages-kept'
+  | 'changed-pages-true';
 
-export type OutputKind = 'tracked-changes' | 'static-redline' | 'pdf';
+export type OutputKind = 'tracked-changes' | 'static-redline' | 'pdf' | 'changed-pages-pdf';
 
 /** The checks run on each kind of output, in the order they are reported. */
 export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
   'tracked-changes': ['accept-all', 'reject-all', 'formatting', 'numbering', 'completeness', 'structure'],
   'static-redline': ['static-new', 'static-old', 'no-tracked-changes', 'cover-page', 'formatting', 'format-marks', 'numbering', 'completeness', 'structure'],
   pdf: ['pdf-text', 'pdf-colours'],
+  'changed-pages-pdf': ['changed-pages-kept', 'changed-pages-true'],
 };
 
 /**
@@ -36,6 +39,7 @@ export const OUTPUT_NAME: Record<OutputKind, string> = {
   'tracked-changes': 'Word file with tracked changes',
   'static-redline': 'Word file with the static redline',
   pdf: 'PDF of the static redline',
+  'changed-pages-pdf': 'PDF of the changed pages only',
 };
 
 export interface CheckFailure {
@@ -82,6 +86,8 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   'pdf-text': "The PDF's text matches the static redline, complete and in order",
   'pdf-colours': 'Inserted, deleted and moved text is in the right colours, struck through or underlined, in the PDF',
   'pdf-complete': "The PDF holds all of the redline's text",
+  'changed-pages-kept': 'Every page of the PDF on which a change is marked is in the changed-pages PDF (for a change in a header or footer: the first page it appears on)',
+  'changed-pages-true': 'Every page of the changed-pages PDF is a page of the PDF, unaltered and in order, and its first page says truly which pages it holds',
 };
 
 /** Render a report as the short text file a user can keep with the redline. */

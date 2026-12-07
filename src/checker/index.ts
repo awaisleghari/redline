@@ -15,6 +15,7 @@ import { DELETED_COLOUR, FORMAT, INSERTED_COLOUR, usesDeletionLook, usesInsertio
 import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, formatMarksFailure, formattingFailure, leftoverTrackedChanges, numberingFailure, oldNumberFailure, otherFormsFailure } from './detail-checks';
 import { alignLayoutNotes, type Aligned } from './layout-notes';
 import { DocxPackage, PackageError } from './package';
+import { compareChangedPages, marginsOf } from './changed-pages';
 import { PdfError, readPdf } from './pdf';
 import { comparePdf, type PdfCheckResult } from './pdf-check';
 import { CHECK_TITLES, CHECKS_FOR, PDF_COMPLETE, type CheckFailure, type CheckId, type CheckReport, type CheckResult, type OutputKind } from './report';
@@ -161,6 +162,18 @@ export interface PdfCheckInput {
   pdf: Uint8Array;
 }
 
+/**
+ * Which colours this redline shows insertions and deletions in, read from its own legend (the redline itself was
+ * checked against the uploads on that point).
+ */
+function coloursInLegend(reading: StoryReading): ChangeColours {
+  const legendHas = (line: string): boolean => reading.stories.some((story) => story.key === 'body' && story.paragraphs.slice(0, 30).includes(line));
+  return {
+    inserted: legendHas(INSERTED_LEGEND.alternative) ? INSERTED_COLOUR.alternative : INSERTED_COLOUR.standard,
+    deleted: legendHas(DELETED_LEGEND.alternative) ? DELETED_COLOUR.alternative : DELETED_COLOUR.standard,
+  };
+}
+
 /** Check a PDF against the static redline it was made from (check 9 of PLAN.md). */
 export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
   const failBoth = (message: string): CheckReport => ({ output: 'pdf', passed: false, checks: CHECKS_FOR.pdf.map((id) => fail(id, { message })) });
@@ -168,13 +181,8 @@ export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
   try {
     const redline = await DocxPackage.open(input.staticRedline);
     const pdf = await readPdf(input.pdf);
-    // Which colour this redline shows insertions in is read from its own legend (the redline itself was checked against the uploads on that point).
     const standard = readStories(redline, 'all', 'static');
-    const legendHas = (line: string): boolean => standard.stories.some((story) => story.key === 'body' && story.paragraphs.slice(0, 30).includes(line));
-    const colours: ChangeColours = {
-      inserted: legendHas(INSERTED_LEGEND.alternative) ? INSERTED_COLOUR.alternative : INSERTED_COLOUR.standard,
-      deleted: legendHas(DELETED_LEGEND.alternative) ? DELETED_COLOUR.alternative : DELETED_COLOUR.standard,
-    };
+    const colours = coloursInLegend(standard);
     result = comparePdf(colours.inserted !== INSERTED_COLOUR.standard || colours.deleted !== DELETED_COLOUR.standard ? readStories(redline, 'all', 'static', colours) : standard, pdf);
   } catch (error) {
     return failBoth(error instanceof PdfError ? error.message : describe(error));
@@ -243,6 +251,37 @@ export async function checkPdfComplete(input: PdfCheckInput): Promise<CheckRepor
   }
   const check = verdict(PDF_COMPLETE, failure, note);
   return { output: 'pdf', passed: check.passed, checks: [check] };
+}
+
+export interface ChangedPagesCheckInput extends PdfCheckInput {
+  /** The changed-pages PDF to be checked: said to hold the cover page of `pdf` and every page of it on which a change is marked. */
+  changedPages: Uint8Array;
+}
+
+/**
+ * Check the changed-pages PDF against the PDF it was cut from: every page on which a change is marked is in it,
+ * and every page of it is a page of that PDF, unaltered and in order (see changed-pages.ts).
+ */
+export async function checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
+  const ids = CHECKS_FOR['changed-pages-pdf'];
+  let result: ReturnType<typeof compareChangedPages>;
+  try {
+    const redline = await DocxPackage.open(input.staticRedline);
+    const colours = coloursInLegend(readStories(redline, 'all', 'static'));
+    const margins = marginsOf(redline.xml(redline.mainDocumentPart()));
+    const full = await readPdf(input.pdf);
+    let extract: Awaited<ReturnType<typeof readPdf>>;
+    try {
+      extract = await readPdf(input.changedPages);
+    } catch (error) {
+      throw new PdfError(error instanceof PdfError ? error.message.replace(/^The (file|PDF)/, 'The changed-pages PDF') : 'The changed-pages PDF could not be read.');
+    }
+    result = compareChangedPages(full, extract, colours, margins);
+  } catch (error) {
+    const failure = { message: error instanceof PdfError ? error.message : describe(error) };
+    return { output: 'changed-pages-pdf', passed: false, checks: ids.map((id) => fail(id, failure)) };
+  }
+  return finish('changed-pages-pdf', [verdict('changed-pages-kept', result.kept, result.kept ? undefined : result.note), verdict('changed-pages-true', result.faithful)]);
 }
 
 export interface StaticCheckInput extends CheckInput {

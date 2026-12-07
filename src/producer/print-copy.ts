@@ -16,6 +16,7 @@
  * passed (not with this copy), so a mistake made here withholds the PDF like any other wrong PDF.
  */
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
+import { standInFor } from '../common/font-stand-ins';
 import { NS } from '../common/namespaces';
 import { unzip, zip } from '../common/zip';
 
@@ -152,36 +153,17 @@ function letRowsGrow(root: El): void {
 }
 
 /**
- * Fonts the converter has, named for the fonts it has not (owner's decision, 2 December 2026: open fonts only, with
- * look-alikes named by us). Left to itself the converter replaces a font it lacks with whatever it judges nearest,
- * and for several common ones that is a much wider face: a form set in Lucida Bright came out at 66 pages for 39.
- * Each stand-in is an open font installed in the converter's image (pdf-container/Dockerfile) with measurements
- * close to the font it stands for. A font not listed here is left to the converter.
+ * Fonts the converter has, named for the fonts it has not (src/common/font-stand-ins.ts). Left to itself the
+ * converter replaces a font it lacks with whatever it judges nearest, and for several common ones that is a much
+ * wider face: a form set in Lucida Bright came out at 66 pages for 39. A font with no stand-in is left to the converter.
  */
-const SERIF = 'Gelasio';
-const SANS = 'Liberation Sans';
-const MONO = 'Liberation Mono';
-const STAND_INS: Record<string, string> = {
-  // Metric twins.
-  arial: SANS, helvetica: SANS, 'times new roman': 'Liberation Serif', times: 'Liberation Serif', 'courier new': MONO, courier: MONO,
-  calibri: 'Carlito', cambria: 'Caladea', georgia: SERIF,
-  // Serif faces of about Georgia's width.
-  'lucida bright': SERIF, 'lucida fax': SERIF, 'goudy old style': SERIF, garamond: SERIF, 'book antiqua': SERIF, 'palatino linotype': SERIF, palatino: SERIF,
-  century: SERIF, 'century schoolbook': SERIF, 'bookman old style': SERIF, constantia: SERIF, 'baskerville old face': SERIF, perpetua: SERIF, sylfaen: SERIF,
-  // Sans-serif faces.
-  'lucida sans': SANS, 'lucida sans unicode': SANS, 'lucida grande': SANS, verdana: SANS, tahoma: SANS, 'segoe ui': SANS, 'trebuchet ms': SANS,
-  'century gothic': SANS, 'gill sans mt': SANS, 'gill sans': SANS, 'franklin gothic book': SANS, 'franklin gothic medium': SANS, candara: SANS, corbel: SANS,
-  'microsoft sans serif': SANS, 'arial narrow': 'Liberation Sans Narrow', 'arial unicode ms': SANS, aptos: SANS,
-  // Fixed width.
-  consolas: MONO, 'lucida console': MONO, 'lucida sans typewriter': MONO,
-};
 const FONT_PARTS = /^word\/(document|header\d*|footer\d*|footnotes|endnotes|styles|numbering)\.xml$|^word\/theme\/[^/]+\.xml$/;
 /** The font named in a run's settings (w:ascii and its kin) or in the theme (a:latin and its kin). */
 const FONT_NAME = /(\b(?:w:ascii|w:hAnsi|w:cs|w:eastAsia)="|<a:(?:latin|ea|cs)\b[^>]*?\btypeface=")([^"]+)(")/g;
 
 function nameFontsTheConverterHas(xml: string): string {
   return xml.replace(FONT_NAME, (whole, before: string, name: string, after: string) => {
-    const standIn = STAND_INS[name.trim().toLowerCase()];
+    const standIn = standInFor(name);
     return standIn ? `${before}${standIn}${after}` : whole;
   });
 }

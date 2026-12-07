@@ -2,16 +2,18 @@
 section: get started
 label: downloads
 title: Downloads
-intro: You get one download button and three ways to take the file with you. By default it makes a PDF, though if you click the small arrow beside it and pick a Word format instead, <code>redline</code> will remember that choice next time.
+intro: You get one download button and four ways to take the file with you. By default it makes a PDF, though if you click the small arrow beside it and pick a Word format instead, <code>redline</code> will remember that choice next time.
 order: 4
 icon: download
 -->
-<h2 id="dl-formats">The three formats</h2>
+<h2 id="dl-formats">The four formats</h2>
 <div class="doc-formats">
   <div><span class="doc-tag doc-tag-pdf" aria-hidden="true">PDF</span><span><b>pdf</b><br><span class="doc-muted">A flat PDF of the redline, best when you are emailing a draft around or printing it out and do not want anyone's local Word settings messing with the layout.</span><br><br><span class="doc-muted">Making a PDF is the only point where a file leaves your computer. <code>redline</code> sends the static redline to its server to render the pages, then deletes it as soon as the PDF comes back.</span></span></div>
+  <div><span class="doc-tag doc-tag-pdf" aria-hidden="true">PDF</span><span><b>pdf · changed pages</b><br><span class="doc-muted">The same PDF with the quiet pages taken out: the cover page, then only the pages that have a change marked on them. Handy when a hundred-page agreement has moved in three places. The cover page gains one line saying which pages of how many the file holds, so nobody mistakes it for the whole document.</span><br><br><span class="doc-muted">It is cut from the full PDF inside your browser, so nothing more is sent anywhere. Before it is offered, <code>redline</code> checks that no page with a marked change was left out.</span><br><br><span class="doc-muted">Two things to know. A change in a header or footer is printed on every page, so it would drag every page in: the file keeps the first page it appears on, and the cover page says so. And a page counts when a mark is drawn on it, so a change that draws nothing will not bring its page along: a paragraph split in two or two paragraphs joined with no word changed, a picture added with no words, an empty line or an empty table row. The cover page still counts those changes, and the full PDF always has everything.</span></span></div>
   <div><span class="doc-tag doc-tag-static" aria-hidden="true">DOC</span><span><b>word · static redline</b><br><span class="doc-muted">A <code>.docx</code> where the insertions and deletions are painted onto the text with normal formatting rather than live revision tracking. This is the one to grab if you want to type comments or rewrite a clause right next to the edits without Word stacking tracked changes inside tracked changes until the margin balloons turn into modern art.</span></span></div>
   <div><span class="doc-tag doc-tag-tracked" aria-hidden="true">DOC</span><span><b>word · tracked changes</b><br><span class="doc-muted">A standard <code>.docx</code> with real Word revision markup. Open it in Word and use Accept or Reject to work through the changes properly.</span></span></div>
 </div>
 
 <h2 id="dl-offered">Why an option might be greyed out</h2>
 <p>Before <code>redline</code> lets you download any file, it checks the output against both of your original documents. If something does not match up, that format stays greyed out in the menu so you do not end up sending out a corrupted file. You can see what tripped it in <a href="/docs/the-checks">the checks</a>.</p>
+<p>The changed-pages PDF is also greyed out when there is nothing to put in it: the two documents are the same, or no page has a change marked on it. And it is not offered when the full PDF comes back with a note that some text may be missing from it: a change in missing text would mark no page, so its page could be left out without anyone noticing.</p>

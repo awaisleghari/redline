@@ -4,14 +4,17 @@
  */
 import { execFileSync } from 'node:child_process';
 import { initialize } from 'docxodus/core';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { checkPdf, checkPdfComplete, CHECKS_FOR } from '../../src/checker';
+import { rgb } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { checkChangedPages, checkPdf, checkPdfComplete, CHECKS_FOR } from '../../src/checker';
 import { readPdf } from '../../src/checker/pdf';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
+import { makeChangedPagesPdf, pageList } from '../../src/producer/changed-pages';
 import { makePrintCopy } from '../../src/producer/print-copy';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { BROKEN_PDF_CASES } from '../fixtures/broken-pdf';
+import { extractOf, lineFor, pageObjectsIn } from '../fixtures/changed-pages';
 import { PDF_DOCUMENT_PAIRS, pdfDocumentById } from '../fixtures/pdf-documents';
 import { buildLargeContract } from '../fixtures/large';
 import { ALL_PAIR_SPECS, CHECK_ONLY_PAIRS, buildDocx, buildPair, pairById } from '../fixtures/pairs';
@@ -359,6 +362,141 @@ describe("the other converter (OnlyOffice's), chosen by one setting", () => {
       removeContainer(name);
     }
   }, 300_000);
+});
+
+describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
+  const name = 'redline-pdf-onlyoffice-pages-test';
+  const url = 'http://127.0.0.1:8795';
+  const viaOnlyOffice = async (docx: Uint8Array): Promise<Uint8Array> => {
+    const reply = await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([(await makePrintCopy(docx)).slice().buffer]) });
+    if (!reply.ok) throw new Error(`conversion failed with status ${reply.status}`);
+    return new Uint8Array(await reply.arrayBuffer());
+  };
+  const converters: { converter: string; convert: (docx: Uint8Array) => Promise<Uint8Array> }[] = [
+    { converter: 'OnlyOffice (the live site\'s)', convert: viaOnlyOffice },
+    { converter: 'LibreOffice', convert: convertToPdf },
+  ];
+  // A contract of some twelve pages with three changes: near the start, in the middle and at the very end.
+  const clause = (n: number, days = 'thirty'): string => `Clause ${n}. The Supplier shall deliver the services described in schedule ${n} within ${days} Business Days of the request, and the Customer shall pay for them within ${days} days of the invoice for schedule ${n}.`;
+  const contract = (changed: number[]) => buildDocx({ blocks: Array.from({ length: 300 }, (_, i) => ({ kind: 'p' as const, text: clause(i + 1, changed.includes(i + 1) ? 'sixty' : 'thirty') })) });
+  /** The pages after the cover on which some text is printed in the colour of an insertion, a deletion or a move: found here from the text, not from the lines. */
+  const pagesWithChangedText = async (pdf: Uint8Array): Promise<number[]> => [...new Set((await readPdf(pdf)).chars.filter((char) => char.page > 1 && ['0000FF', 'FF0000', '008000'].includes(char.color)).map((char) => char.page))].sort((a, b) => a - b);
+
+  beforeAll(async () => {
+    startExtraContainer(name, 8795, { CONVERTER: 'onlyoffice' });
+    for (let attempt = 0; attempt < 60; attempt++) {
+      try {
+        if ((await fetch(`${url}/health`)).ok) return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+  }, 60_000);
+  afterAll(() => removeContainer(name));
+
+  it.each(converters)('$converter: three changes in a long contract give the cover page and the three pages they are on; a changed page left out, or a page altered, is refused', async ({ convert }) => {
+    const redline = await staticRedline(await contract([]), await contract([4, 150, 300]));
+    const pdf = await convert(redline);
+    const made = await makeChangedPagesPdf(pdf, redline);
+    const changed = await pagesWithChangedText(pdf);
+    expect(changed.length).toBe(3);
+    expect(made.total).toBeGreaterThan(10);
+    expect(made.kept).toEqual([1, ...changed]);
+    expect(changed[0]).toBe(2);
+    expect(changed[2]).toBe(made.total);
+    expect(await pageObjectsIn(made.pdf)).toBe(4);
+    // Each kept page holds its changed clause, whole and in the PDF's own words; the pages between are not there.
+    const cut = await readPdf(made.pdf);
+    const text = (page: number): string => cut.chars.filter((char) => char.page === page).map((char) => char.c).join('');
+    expect(cut.pages).toBe(4);
+    expect(text(1)).toContain(`Changedpagesonly:thisfileholdspages${pageList(made.kept).replace(/ /g, '')}ofthe${made.total}pagesofthefullredline.`);
+    expect(text(2)).toContain('Clause4.');
+    expect(text(3)).toContain('Clause150.');
+    expect(text(4)).toContain('Clause300.');
+    expect(made.pdf.length).toBeLessThan(pdf.length);
+    const report = await checkChangedPages({ staticRedline: redline, pdf, changedPages: made.pdf });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.passed).toBe(true);
+    expect(report.checks[0]!.note).toBe(`Holds pages ${pageList(made.kept)} of the PDF's ${made.total}: the cover page and all 3 pages on which a change is marked.`);
+
+    // The page with the middle change left out, by hand, with a first page that says truly what the file holds.
+    const without = [1, changed[0]!, changed[2]!];
+    const lacking = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, without, { text: lineFor(pageList(without), made.total), y: 300 }) });
+    expect(lacking.passed).toBe(false);
+    expect(lacking.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['changed-pages-kept']);
+    expect(lacking.checks[0]!.failure?.message).toBe(`Page ${changed[1]} of the PDF holds a marked change and is not in the changed-pages PDF.`);
+    // An unchanged page in its place.
+    const swapped = [1, changed[0]!, changed[1]! + 1, changed[2]!];
+    const wrongPage = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, swapped, { text: lineFor(pageList(swapped), made.total), y: 300 }) });
+    expect(wrongPage.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['changed-pages-kept']);
+    // The genuine file with one word painted out.
+    const altered = await extractOf(pdf, made.kept, { text: lineFor(pageList(made.kept), made.total), y: 300 }, (doc) => doc.getPage(2).drawRectangle({ x: 60, y: 400, width: 200, height: 14, color: rgb(1, 1, 1) }));
+    const alteredReport = await checkChangedPages({ staticRedline: redline, pdf, changedPages: altered });
+    expect(alteredReport.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(CHECKS_FOR['changed-pages-pdf']);
+    expect(alteredReport.checks[1]!.failure?.message).toMatch(/is not a page of the PDF/);
+  }, 120_000);
+
+  it.each(converters)('$converter: a header and a footer that change on every page keep the first page; the change in the text keeps its own', async ({ convert }) => {
+    const withFurniture = async (changed: number[], draft: number, year: number): Promise<Uint8Array> =>
+      buildDocx({ blocks: Array.from({ length: 300 }, (_, i) => ({ kind: 'p' as const, text: clause(i + 1, changed.includes(i + 1) ? 'sixty' : 'thirty') })), header: `Draft ${draft} - Confidential`, footer: `Alpha Holdings Limited ${year}` });
+    const redline = await staticRedline(await withFurniture([], 1, 2025), await withFurniture([150], 2, 2026));
+    const pdf = await convert(redline);
+    const reading = await readPdf(pdf);
+    // Every page after the cover prints the changed header and footer: text in the colours of a change on each.
+    expect(await pagesWithChangedText(pdf)).toEqual(Array.from({ length: reading.pages - 1 }, (_, i) => i + 2));
+    // (The margins are 72 points: the header's line stands above them, the footer's below, the text between.)
+    const inText = [...new Set(reading.chars.filter((char) => char.page > 1 && char.color !== '000000' && char.y > 72 && char.y < 770).map((char) => char.page))];
+    expect(inText.length).toBeGreaterThanOrEqual(1);
+    expect(inText[0]).toBeGreaterThan(3);
+    const made = await makeChangedPagesPdf(pdf, redline);
+    expect(made.kept).toEqual([1, 2, ...inText]);
+    const cut = await readPdf(made.pdf);
+    expect(cut.chars.filter((char) => char.page === 1).map((char) => char.c).join('')).toContain(`ofthe${made.total}pagesofthefullredline.Achangeinaheaderorfooterisshownonthefirstpageitappearson,notoneverypage.`);
+    const report = await checkChangedPages({ staticRedline: redline, pdf, changedPages: made.pdf });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(report.checks[0]!.note).toContain(`${made.total - made.kept.length} more pages repeat such a change and need not be kept.`);
+    // Without the Word file to say where the margins are, every page is kept; and that file passes as well.
+    const all = await makeChangedPagesPdf(pdf);
+    expect(all.kept.length).toBe(made.total);
+    expect((await checkChangedPages({ staticRedline: redline, pdf, changedPages: all.pdf })).passed).toBe(true);
+    // By hand: the first page of the header's change left out for a later one; and the right pages with a first page that does not say pages were left out.
+    const later = [1, 3, ...inText];
+    const wrong = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, later, { text: lineFor(pageList(later), made.total), then: 'A change in a header or footer is shown on the first page it appears on, not on every page.', y: 300 }) });
+    expect(wrong.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['changed-pages-kept']);
+    expect(wrong.checks[0]!.failure?.message).toMatch(/^Page 2 of the PDF holds a marked change and is not in the changed-pages PDF/);
+    const silent = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, made.kept, { text: lineFor(pageList(made.kept), made.total), y: 300 }) });
+    expect(silent.checks[1]!.failure?.message).toMatch(/^What the first page of the changed-pages PDF says it holds is not what it holds/);
+  }, 180_000);
+
+  it.each(converters)('$converter: for every generated pair, every PDF test document and the 100-page contract, the file is cut and the Checker passes it', async ({ convert }) => {
+    const documents = [
+      ...(await Promise.all(ALL_PAIR_SPECS.map(async (spec) => ({ id: spec.id, ...(await buildPair(spec)) })))),
+      ...(await Promise.all(PDF_DOCUMENT_PAIRS.map(async (spec) => ({ id: spec.id, ...(await spec.build()) })))),
+      { id: 'the 100-page contract', ...(await buildLargeContract()) },
+    ];
+    const failures: string[] = [];
+    let cutShorter = 0;
+    for (const pair of documents) {
+      const redline = await staticRedline(pair.original, pair.modified);
+      const pdf = await convert(redline);
+      const made = await makeChangedPagesPdf(pdf, redline);
+      const report = await checkChangedPages({ staticRedline: redline, pdf, changedPages: made.pdf });
+      for (const check of report.checks) if (!check.passed) failures.push(`${pair.id}: ${check.id}: ${check.failure?.message}`);
+      // Every page that prints text in the colour of a change is among the pages kept, unless all of that text was
+      // printed at the same place on a page before it that is kept (a header's or footer's change, shown once).
+      const coloured = (await readPdf(pdf)).chars.filter((char) => char.page > 1 && ['0000FF', 'FF0000', '008000'].includes(char.color));
+      const at = (char: (typeof coloured)[number]): string => `${char.c} ${char.color} ${char.x.toFixed(1)} ${char.y.toFixed(1)}`;
+      const missing = (await pagesWithChangedText(pdf)).filter((page) => {
+        if (made.kept.includes(page)) return false;
+        const before = new Set(coloured.filter((char) => char.page < page && made.kept.includes(char.page)).map(at));
+        return !coloured.filter((char) => char.page === page).every((char) => before.has(at(char)));
+      });
+      if (missing.length > 0) failures.push(`${pair.id}: page ${missing.join(', ')} prints changed text and was not kept`);
+      if (made.kept.length < made.total) cutShorter++;
+    }
+    expect(failures).toEqual([]);
+    expect(cutShorter).toBeGreaterThan(0);
+  }, 600_000);
 });
 
 describe("OnlyOffice's converter cannot be made to print a file from the server", () => {

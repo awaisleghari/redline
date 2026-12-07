@@ -1,8 +1,8 @@
 /**
  * The Checker's reading of a PDF: every visible character, in the order the
  * file draws it, with the colour it is drawn in and the place on the page
- * where it is drawn; and every thin straight line (the strokes of an
- * underline or a strikethrough). Uses PDF.js (Mozilla's PDF reader), which
+ * where it is drawn; every thin straight line (the strokes of an underline
+ * or a strikethrough); and every line, filled shape and picture. Uses PDF.js (Mozilla's PDF reader), which
  * the Producer does not use.
  */
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -49,10 +49,30 @@ export interface PdfRule {
   color: string;
 }
 
+/** Anything a page paints that is not text: a line, a filled shape (a rule, a border, shading), a picture. */
+export interface PdfShape {
+  page: number;
+  /** 'line': a stroked path. 'fill': a filled one. 'picture': an image. 'shading': a blend of colours. */
+  kind: 'line' | 'fill' | 'picture' | 'shading';
+  /** The box it is drawn in, in points from the left and from the bottom of the page. */
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** Its colour as upper-case RRGGBB; '?' when it is not one plain colour (a pattern, a picture, a blend). */
+  color: string;
+}
+
 export interface PdfReading {
   pages: number;
   chars: PdfChar[];
   rules: PdfRule[];
+  /** Every line, filled shape and picture, in the order the file paints them. (`rules` are the thin level ones among the lines and fills.) */
+  shapes: PdfShape[];
+  /** The width and height of each page, in points. */
+  sizes: [number, number][];
+  /** Where each page's bottom-left corner stands in the coordinates its characters and shapes are given in (0, 0 as a rule). */
+  origins: [number, number][];
 }
 
 /** A node of a PDF's own description of its structure, as PDF.js hands it over. */
@@ -156,12 +176,18 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
     throw new PdfError('The PDF could not be opened.');
   }
   const OPS = pdfjs.OPS;
+  const PICTURES = new Set<number>([OPS.paintImageXObject, OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObject, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObject, OPS.paintImageMaskXObjectGroup, OPS.paintImageMaskXObjectRepeat, OPS.paintSolidColorImageMask]);
   const chars: PdfChar[] = [];
   const rules: PdfRule[] = [];
+  const shapes: PdfShape[] = [];
+  const sizes: [number, number][] = [];
+  const origins: [number, number][] = [];
   let cells = 0;
   try {
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
       const page = await document.getPage(pageNumber);
+      sizes.push([page.view[2]! - page.view[0]!, page.view[3]! - page.view[1]!]);
+      origins.push([page.view[0]!, page.view[1]!]);
       const list = await page.getOperatorList();
       // The drawing state, as a PDF keeps it: colours, the page transform, and where the next character goes.
       let state = { colour: '000000', stroke: '000000', invisible: false, ctm: IDENTITY, lineWidth: 1, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, rise: 0, leading: 0, widthUnit: 0.001 };
@@ -257,12 +283,27 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
           const box = ArrayBuffer.isView(args[2]) || Array.isArray(args[2]) ? numbers(Array.from(args[2] as ArrayLike<unknown>)) : undefined;
           const filled = paint === OPS.fill || paint === OPS.eoFill || paint === OPS.fillStroke || paint === OPS.eoFillStroke || paint === OPS.closeFillStroke || paint === OPS.closeEOFillStroke;
           const stroked = paint === OPS.stroke || paint === OPS.closeStroke;
-          if (!box || box.length !== 4 || !(filled || stroked)) continue;
+          if (!(filled || stroked)) continue;
+          const outlined = stroked || paint === OPS.fillStroke || paint === OPS.eoFillStroke || paint === OPS.closeFillStroke || paint === OPS.closeEOFillStroke;
           const corner = (cx: number, cy: number): [number, number] => [state.ctm[0] * cx + state.ctm[2] * cy + state.ctm[4], state.ctm[1] * cx + state.ctm[3] * cy + state.ctm[5]];
+          if (!box || box.length !== 4) {
+            // A path whose place is not given is still something the page paints.
+            if (filled) shapes.push({ page: pageNumber, kind: 'fill', x1: NaN, y1: NaN, x2: NaN, y2: NaN, color: state.colour });
+            if (outlined) shapes.push({ page: pageNumber, kind: 'line', x1: NaN, y1: NaN, x2: NaN, y2: NaN, color: state.stroke });
+            continue;
+          }
           const [ax, ay] = corner(box[0]!, box[1]!);
           const [bx, by] = corner(box[2]!, box[3]!);
+          const placed = { page: pageNumber, x1: Math.min(ax, bx), y1: Math.min(ay, by), x2: Math.max(ax, bx), y2: Math.max(ay, by) };
+          if (filled) shapes.push({ ...placed, kind: 'fill', color: state.colour });
+          if (outlined) shapes.push({ ...placed, kind: 'line', color: state.stroke });
           const thickness = Math.abs(by - ay) + (stroked ? state.lineWidth * Math.hypot(state.ctm[2], state.ctm[3]) : 0);
           if (Math.abs(bx - ax) >= 1 && thickness <= 3) rules.push({ page: pageNumber, x1: Math.min(ax, bx), x2: Math.max(ax, bx), y: (ay + by) / 2, thickness, color: filled ? state.colour : state.stroke });
+        } else if (fn !== undefined && (PICTURES.has(fn) || fn === OPS.shadingFill)) {
+          // A picture is drawn in the unit square, as the page transform places it. (A blend fills whatever it is clipped to.)
+          const xs = [state.ctm[4], state.ctm[4] + state.ctm[0], state.ctm[4] + state.ctm[2], state.ctm[4] + state.ctm[0] + state.ctm[2]];
+          const ys = [state.ctm[5], state.ctm[5] + state.ctm[1], state.ctm[5] + state.ctm[3], state.ctm[5] + state.ctm[1] + state.ctm[3]];
+          shapes.push({ page: pageNumber, kind: fn === OPS.shadingFill ? 'shading' : 'picture', x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys), color: '?' });
         }
       }
       // The order a reader takes the page in. A PDF draws its text in whatever order suits the program that made
@@ -349,5 +390,5 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
   } finally {
     await task.destroy();
   }
-  return { pages: document.numPages, chars, rules };
+  return { pages: document.numPages, chars, rules, shapes, sizes, origins };
 }

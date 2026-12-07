@@ -145,6 +145,11 @@
                 <span class="rl-itemtext"><span class="rl-itemlabel">pdf</span><span class="rl-itemsub" data-sub="Static redline, ready to share">Static redline, ready to share</span></span>
                 <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
               </button>
+              <button class="rl-btn rl-item" type="button" role="menuitemradio" aria-checked="false" data-format="pdf-changed" tabindex="-1">
+                <span class="rl-tag" aria-hidden="true" style="color: #FF8E90">PDF</span>
+                <span class="rl-itemtext"><span class="rl-itemlabel">pdf · changed pages</span><span class="rl-itemsub" data-sub="Cover page and the pages with changes">Cover page and the pages with changes</span></span>
+                <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
+              </button>
               <button class="rl-btn rl-item" type="button" role="menuitemradio" aria-checked="false" data-format="static" tabindex="-1">
                 <span class="rl-tag" aria-hidden="true" style="color: #A9C1FF">DOC</span>
                 <span class="rl-itemtext"><span class="rl-itemlabel">word · static redline</span><span class="rl-itemsub" data-sub="Marked up, no tracked changes">Marked up, no tracked changes</span></span>
@@ -156,7 +161,7 @@
                 <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
               </button>
               <div class="rl-menurule"></div>
-              <p class="rl-menunote" id="pdf-note">A format is offered only when every check on it has passed. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.</p>
+              <p class="rl-menunote" id="pdf-note">A format is offered only when every check on it has passed. Making a PDF sends the static redline to our server, where it is deleted straight after conversion. The changed-pages PDF is cut from that PDF in your browser.</p>
             </div>
           </div>
           <p class="rl-sloterror" id="withheld-note" hidden></p>
@@ -183,6 +188,10 @@
             <div class="rl-checkgroup" id="group-pdf" hidden>
               <div class="rl-checkhead"><span class="rl-checktitle" id="heading-pdf">pdf</span><span class="rl-verdict" id="verdict-pdf"></span></div>
               <ul class="rl-report" id="report-pdf" aria-labelledby="heading-pdf"></ul>
+            </div>
+            <div class="rl-checkgroup" id="group-changed" hidden>
+              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-changed">pdf · changed pages</span><span class="rl-verdict" id="verdict-changed"></span></div>
+              <ul class="rl-report" id="report-changed" aria-labelledby="heading-changed"></ul>
             </div>
             <a class="rl-reportlink" id="download-report" download="redline-check-report.txt" hidden>Download the check report</a>
           </div>
@@ -211,16 +220,16 @@
               <span class="rl-ins">inserted</span><span class="rl-del">deleted</span><span class="rl-mvt">moved</span>
             </div>
             <div class="rl-vrule rl-legendrule" aria-hidden="true"></div>
-            <div class="rl-switch" role="group" aria-label="Document layout">
-              <button class="rl-btn rl-seg rl-seg-text" id="view-continuous" type="button" aria-pressed="true" title="Continuous scroll">
-                <svg width="12" height="14" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="0.75" width="9" height="12.5" rx="1.5"></rect><path d="M4 4.5h4M4 7h4M4 9.5h2.5" stroke-linecap="round"></path></svg>continuous</button>
-              <button class="rl-btn rl-seg rl-seg-text" id="view-pages" type="button" aria-pressed="false" title="Separate pages, like Word. Makes the PDF: the static redline is sent to our server, and deleted there straight after conversion.">
-                <svg width="12" height="14" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="0.75" width="9" height="5.5" rx="1"></rect><rect x="1.5" y="7.75" width="9" height="5.5" rx="1"></rect></svg>pages</button>
+            <div class="rl-switch" role="group" aria-label="Pages shown">
+              <button class="rl-btn rl-seg rl-seg-text" id="pages-all" type="button" aria-pressed="true" title="Every page of the redline">
+                <svg width="12" height="14" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="0.75" width="9" height="12.5" rx="1.5"></rect><path d="M4 4.5h4M4 7h4M4 9.5h2.5" stroke-linecap="round"></path></svg>all pages</button>
+              <button class="rl-btn rl-seg rl-seg-text" id="pages-changed" type="button" aria-pressed="false" title="Only the pages that hold a change, after the cover page">
+                <svg width="12" height="14" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="0.75" width="9" height="12.5" rx="1.5"></rect><path d="M4 5h4M4 9h4" stroke-linecap="round" stroke-width="1.6"></path></svg><span id="pages-changed-label">changed pages</span></button>
             </div>
             <div class="rl-switch" role="group" aria-label="Page colour">
-              <button class="rl-btn rl-seg rl-seg-icon" id="page-dark" type="button" aria-pressed="true" aria-label="Dark page" title="Dark page">
+              <button class="rl-btn rl-seg rl-seg-icon" id="page-dark" type="button" aria-pressed="false" aria-label="Dark page" title="Dark page">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M11.75 8.6A5 5 0 0 1 5.4 2.25a5 5 0 1 0 6.35 6.35z"></path></svg></button>
-              <button class="rl-btn rl-seg rl-seg-icon" id="page-light" type="button" aria-pressed="false" aria-label="Light page" title="Light page">
+              <button class="rl-btn rl-seg rl-seg-icon" id="page-light" type="button" aria-pressed="true" aria-label="Light page" title="Light page">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="2.6"></circle><path d="M7 1v1.4M7 11.6V13M1 7h1.4M11.6 7H13M2.75 2.75l1 1M10.25 10.25l1 1M11.25 2.75l-1 1M3.75 10.25l-1 1"></path></svg></button>
             </div>
             <div class="rl-vrule" aria-hidden="true"></div>
@@ -236,11 +245,6 @@
           <div class="rl-notice" id="tracked-notice" role="status" hidden>
             <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="#5585FF" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
             <span id="tracked-notice-text"></span>
-          </div>
-          <div class="rl-notice" id="pages-notice" hidden>
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="#5585FF" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
-            <span id="pages-notice-text"></span>
-            <button class="rl-btn rl-outline rl-noticebtn" id="pages-make" type="button">make the pdf</button>
           </div>
           <div class="rl-doc" id="doc"></div>
         </div>

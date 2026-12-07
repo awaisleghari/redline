@@ -4,6 +4,7 @@
  */
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { unzip } from '../../src/common/zip';
 import { buildLargeContract } from '../fixtures/large';
 import { readTrackedChanges } from '../helpers/tracked-changes';
 
@@ -17,18 +18,22 @@ test('a 100-page contract compares in the browser', async ({ page }) => {
   await page.locator('#original').setInputFiles({ name: 'original.docx', mimeType: DOCX_MIME, buffer: Buffer.from(contract.original) });
   await page.locator('#modified').setInputFiles({ name: 'modified.docx', mimeType: DOCX_MIME, buffer: Buffer.from(contract.modified) });
 
-  // While the worker is busy, the page's own thread keeps ticking: count 50 ms timer ticks.
+  // While the workers are busy, the page's own thread keeps ticking: count 50 ms timer ticks. The longest pause is noted
+  // twice: up to the moment the engine's work is handed back, and over the whole run (which ends with the page laying the
+  // redline out as pages, work only the page itself can do).
   await page.evaluate(() => {
-    const w = window as unknown as { ticks: number; longestGapMs: number };
-    w.ticks = 0;
+    const w = window as unknown as { longestGapMs: number; longestGapWhileComparingMs?: number };
     w.longestGapMs = 0;
     let last = performance.now();
     setInterval(() => {
       const now = performance.now();
       w.longestGapMs = Math.max(w.longestGapMs, now - last);
       last = now;
-      w.ticks++;
     }, 50);
+    const status = document.getElementById('status')!;
+    new MutationObserver(() => {
+      if (status.dataset.engineMs && w.longestGapWhileComparingMs === undefined) w.longestGapWhileComparingMs = Math.max(w.longestGapMs, performance.now() - last);
+    }).observe(status, { attributes: true });
   });
 
   const started = Date.now();
@@ -40,13 +45,31 @@ test('a 100-page contract compares in the browser', async ({ page }) => {
   await expect(page.locator('#doc').getByText('Comparison of documents')).toBeVisible({ timeout: 30_000 });
   const wallMs = Date.now() - started;
   const engineMs = Number(await page.locator('#status').getAttribute('data-engine-ms'));
-  const longestGapMs = await page.evaluate(() => (window as unknown as { longestGapMs: number }).longestGapMs);
-  console.log(`100-page contract: engine ${engineMs} ms, click-to-done (both Word files made, checked and shown) ${wallMs} ms, longest main-thread pause ${Math.round(longestGapMs)} ms`);
+  const gaps = await page.evaluate(() => {
+    const w = window as unknown as { longestGapMs: number; longestGapWhileComparingMs: number };
+    return { whole: w.longestGapMs, comparing: w.longestGapWhileComparingMs };
+  });
+  const pages = page.locator('#doc .page-box');
+  const count = await pages.count();
+  console.log(`100-page contract: engine ${engineMs} ms, click-to-done (both Word files made, checked and laid out as ${count} pages) ${wallMs} ms, longest main-thread pause ${Math.round(gaps.comparing)} ms while comparing and checking, ${Math.round(gaps.whole)} ms in all`);
 
   // Generous ceilings: this guards against a collapse in speed, not small drifts.
   expect(engineMs).toBeLessThan(30_000);
-  // The page itself never froze for long while the engine worked.
-  expect(longestGapMs).toBeLessThan(1_000);
+  // The page itself never froze for long while the engine and the Checker worked,
+  expect(gaps.comparing).toBeLessThan(1_000);
+  // and laying a hundred pages out, which the page must do itself, holds it for a few seconds at the very most.
+  expect(gaps.whole).toBeLessThan(4_000);
+
+  // The redline is on the screen as pages: about a hundred of them, each with words on it, and no word lost or repeated.
+  expect(count).toBeGreaterThan(60);
+  const sheets = await page.locator('#doc').evaluate((host) =>
+    Array.from(host.shadowRoot!.querySelectorAll('.page-box')).map((box) => {
+      const copy = box.querySelector(':scope > .page-content')!.cloneNode(true) as HTMLElement;
+      for (const marker of Array.from(copy.querySelectorAll('[data-list-marker], .footnote-ref'))) marker.remove();
+      return copy.textContent!.replace(/\s+/g, '');
+    }),
+  );
+  expect(sheets.filter((words) => words.length < 200).length).toBeLessThanOrEqual(2);
 
   // The PDF of the whole contract: converted by the server, read back and checked page by page in the browser.
   const pdfStarted = Date.now();
@@ -55,21 +78,15 @@ test('a 100-page contract compares in the browser', async ({ page }) => {
   expect((await pdfDownload).suggestedFilename()).toBe('redline.pdf');
   await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
   await expect(page.locator('#report-pdf li[data-passed="true"]')).toHaveCount(1);
-  // The pages view breaks the redline where the PDF does: one sheet per page of the PDF, each with words on it.
-  const pagesStarted = Date.now();
-  await page.locator('#view-pages').click();
-  const sheets = page.locator('#doc .rl-sheet');
-  await expect(sheets.first()).toContainText('page 1 of');
-  const count = await sheets.count();
-  console.log(`100-page contract: PDF made, checked and downloaded in ${pagesStarted - pdfStarted} ms; ${count} pages laid out in ${Date.now() - pagesStarted} ms`);
-  expect(count).toBeGreaterThan(40);
-  const lengths = await sheets.evaluateAll((all) => all.map((sheet) => sheet.textContent!.length));
-  expect(lengths.filter((length) => length < 200).length).toBeLessThanOrEqual(2);
-  // No words were lost or repeated by cutting the document into pages.
-  const paged = await page.locator('#doc').evaluate((doc) => Array.from(doc.querySelectorAll('.rl-sheet')).map((sheet) => { const copy = sheet.cloneNode(true) as HTMLElement; copy.querySelector('.rl-pagelabel')?.remove(); return copy.textContent; }).join('').replace(/\s+/g, ''));
-  await page.locator('#view-continuous').click();
-  const whole = await page.locator('#doc').evaluate((doc) => doc.textContent!.replace(/\s+/g, ''));
-  expect(paged).toBe(whole);
+  console.log(`100-page contract: PDF made, checked and downloaded in ${Date.now() - pdfStarted} ms`);
+  // The words on the pages are the words of the static redline, read here from the Word file itself.
+  await page.locator('#download-more').click();
+  await page.locator('#download-menu [data-format="static"]').click();
+  const staticPromise = page.waitForEvent('download');
+  await page.locator('#download').click();
+  const staticXml = new TextDecoder().decode((await unzip(new Uint8Array(await readFile(await (await staticPromise).path())))).get('word/document.xml')!);
+  const unescape = (text: string): string => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  expect(sheets.join('')).toBe(Array.from(staticXml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g), (match) => unescape(match[1]!)).join('').replace(/\s+/g, ''));
 
   await page.locator('#download-more').click();
   await page.locator('#download-menu [data-format="tracked"]').click();

@@ -1,15 +1,23 @@
 /**
- * The redline as the page shows it.
+ * The redline as the page shows it: as the document really looks.
  *
  * The compare engine turns the static redline (a Word file the Checker has
- * passed) into a web page. This module rebuilds that page inside ours: it keeps
- * the document's words and structure, drops everything else (scripts, links,
- * outside resources, the document's own fonts and colours), and marks each
- * change with the design's classes so it can be styled and stepped through.
+ * passed) into a web page meant to be laid out as real pages: the document's
+ * own fonts, sizes, colours and spacing, its tables, pictures, headers,
+ * footers and footnotes. This module rebuilds that page inside ours, in a
+ * part of the page that is sealed off from the rest (a shadow root): the
+ * document's styles cannot reach the site, and the site's cannot reach the
+ * document. It keeps the words, the structure and the look; it drops what a
+ * document has no business bringing (scripts, links that lead somewhere,
+ * outside resources); and it marks each change so the reader can step through
+ * them and so the pages that hold one can be told from those that do not.
+ * The engine's own page layout then flows the document onto pages.
  *
  * App code: neither Producer nor Checker. It never alters a word, and it shows
  * only a file it was handed.
  */
+import { PaginationEngine } from 'docxodus/core';
+import { fontsSettled, provideFonts } from './fonts';
 
 export type MarkKind = 'ins' | 'del' | 'mvf' | 'mvt' | 'fmt';
 
@@ -28,21 +36,18 @@ export const REDLINE_LOOK = {
 const ALLOWED_TAGS = new Set(['p', 'span', 'div', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'colgroup', 'col', 'caption', 'ul', 'ol', 'li', 'br', 'hr', 'sup', 'sub', 'a', 'b', 'strong', 'i', 'em', 'u', 's', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'img', 'header', 'footer', 'section', 'ins', 'del', 'blockquote', 'pre']);
 /** Removed with everything inside them. Any other unknown element is unwrapped: its words are kept. */
 const DROPPED_TAGS = new Set(['script', 'style', 'link', 'meta', 'title', 'head', 'iframe', 'frame', 'object', 'embed', 'form', 'input', 'button', 'select', 'textarea', 'audio', 'video', 'source', 'template', 'noscript', 'base']);
-const KEPT_ATTRIBUTES = new Set(['dir', 'colspan', 'rowspan', 'span', 'value', 'start', 'type', 'alt', 'width', 'height']);
-/** Layout the document needs. Its own fonts, sizes, colours and vertical spacing give way to the design's. */
-const ALLOWED_PROPERTIES = new Set([
-  'font-weight', 'font-style', 'font-variant-caps', 'text-transform', 'text-align', 'text-indent', 'margin-left', 'margin-right',
-  'padding-left', 'padding-right', 'padding-top', 'padding-bottom', 'display', 'width', 'min-width', 'max-width', 'vertical-align', 'white-space',
-  'float', 'clear', 'border-collapse', 'border-spacing', 'list-style-type', 'direction', 'unicode-bidi', 'table-layout', 'overflow-wrap', 'word-break',
-  'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width', 'border-top-style', 'border-right-style', 'border-bottom-style', 'border-left-style',
-]);
+/** Attributes that say how something is laid out. Everything else goes, above all whatever could run or fetch: `on…`, `href`, `src` (but a picture stored in the document), `action`. */
+const KEPT_ATTRIBUTES = new Set(['id', 'dir', 'lang', 'colspan', 'rowspan', 'span', 'value', 'start', 'type', 'alt', 'width', 'height']);
+/** In a declaration: a fetch (`url(`), old script hooks, or something that could break out of a style block. */
+const UNSAFE_VALUE = /url\(|expression\(|@import|javascript:|[<>{}]/i;
+/** A piece of the document may not pin itself to the window or follow the scrolling. */
+const UNSAFE_POSITION = /^(fixed|sticky)$/i;
 
 interface Look {
   color?: string;
   line?: string;
   style?: string;
   fill?: string;
-  bold?: boolean;
 }
 
 function hex(color: string): string | undefined {
@@ -54,36 +59,28 @@ function hex(color: string): string | undefined {
 }
 
 function lookOf(style: CSSStyleDeclaration): Look {
-  const weight = style.getPropertyValue('font-weight');
   return {
     color: hex(style.getPropertyValue('color')),
     line: style.getPropertyValue('text-decoration-line') || undefined,
     style: style.getPropertyValue('text-decoration-style') || undefined,
     fill: hex(style.getPropertyValue('background-color')),
-    bold: weight === 'bold' || Number(weight) >= 600 ? true : weight ? false : undefined,
   };
 }
 
-/** The declarations of a rule (or of an inline style) that the page keeps, as CSS text. */
-function keptDeclarations(style: CSSStyleDeclaration, isChange: boolean): string {
+/**
+ * The declarations of a rule (or of an inline style) as CSS text, exactly as the engine wrote them unless
+ * something in them is unsafe; then each declaration is looked at on its own and only the safe ones are kept.
+ */
+function safeDeclarations(style: CSSStyleDeclaration): string {
+  const whole = style.cssText;
+  if (!UNSAFE_VALUE.test(whole) && !/position\s*:\s*(fixed|sticky)/i.test(whole)) return whole;
   const out: string[] = [];
   for (let i = 0; i < style.length; i++) {
     const name = style.item(i);
     const value = style.getPropertyValue(name).trim();
-    if (!value || /url\(|expression\(|@import|[<>{}]/i.test(value)) continue;
-    if (name === 'font-size') {
-      // Only sizes relative to the surrounding text (superscripts and the like).
-      if (/^[\d.]+(em|%)$/.test(value)) out.push(`font-size: ${value}`);
-    } else if (name === 'font-weight') {
-      const bold = value === 'bold' || Number(value) >= 600;
-      out.push(bold ? 'font-weight: 500' : 'font-weight: 400');
-      if (bold && !isChange) out.push('color: var(--rl-strong)');
-    } else if (name === 'text-decoration-line') {
-      // A change's underline or strike is the design's; the document's own plain underline is kept.
-      if (!isChange && /^(underline|line-through|underline line-through)$/.test(value)) out.push(`text-decoration-line: ${value}`);
-    } else if (name === 'position') {
-      if (value === 'relative' || value === 'absolute') out.push(`position: ${value}`);
-    } else if (ALLOWED_PROPERTIES.has(name)) out.push(`${name}: ${value}`);
+    if (!value || UNSAFE_VALUE.test(value)) continue;
+    if (name === 'position' && UNSAFE_POSITION.test(value)) continue;
+    out.push(`${name}: ${value}${style.getPropertyPriority(name) ? ' !important' : ''}`);
   }
   return out.join('; ');
 }
@@ -106,42 +103,72 @@ function kindOfLook(look: Look, inserted: string, deleted: string): MarkKind | u
 }
 
 function parse(html: string): Document {
-  // The engine writes XHTML. Read it strictly; if that fails, read it as ordinary HTML.
-  const strict = new DOMParser().parseFromString(html, 'application/xhtml+xml');
-  if (!strict.querySelector('parsererror') && strict.body) return strict;
+  // Read as the engine's own page layout reads it (as HTML): the layout relies on what that reading adds, such as
+  // the body of a table. Reading it runs nothing and fetches nothing.
   return new DOMParser().parseFromString(html, 'text/html');
 }
 
-/** Only the engine's own class names are kept, so nothing in a document can borrow one of this page's. */
-const classesOf = (element: Element): string[] => (element.getAttribute('class') ?? '').split(/\s+/).filter((token) => /^(docx-[A-Za-z0-9_-]+|footnote-ref|fn-backref|footnotes|endnotes|endnote-ref|document-header|document-footer)$/.test(token));
-/** The engine's attributes that its own layout rules rely on. */
-const KEPT_DATA = new Set(['data-list-marker', 'data-docx-tab', 'data-docx-tab-width', 'data-note-run', 'data-footnote-separator']);
+/** A document's class names are kept, but none that this module gives out itself: a document cannot mark a change, or ring one. */
+const classesOf = (element: Element): string[] => (element.getAttribute('class') ?? '').split(/\s+/).filter((token) => /^[A-Za-z0-9_-]+$/.test(token) && !/^(rl-|is-)/.test(token));
 const isCover = (classes: string[]): boolean => classes.some((token) => token.startsWith('docx-RedlineCover'));
-const isHeadingClass = (classes: string[]): boolean => classes.some((token) => /^docx-(heading|title|subtitle)/i.test(token));
 
 export interface RedlineModel {
-  /** The sanitised document: one detached container, cloned for each layout. */
-  master: HTMLElement;
-  /** The document's own layout rules, scoped to the viewer. */
+  /** The document's own style rules, confined to the viewer's sealed root. */
   css: string;
+  /** The document, cleaned and marked, not yet laid out as pages. Laying it out uses it up. */
+  body: HTMLElement;
   /** How many changes can be stepped through. */
   stops: number;
+  /** The font families the document asks for, as it names them. */
+  fonts: string[];
+  /** How much text the document holds, in characters. */
+  characters: number;
+}
+
+/** The class of the element that stands for the document's `body` inside the sealed root. */
+const ROOT_CLASS = 'rl-docroot';
+
+/** One selector of the document's, confined to the document: `body` and `:root` become the root element; nothing may address the host. */
+function confine(selector: string): string | undefined {
+  const one = selector.trim();
+  // Nor may it address the viewer's own pieces (the page labels, the ring round the current change, the marks), by class or by any other handle.
+  if (!one || /:host|::part|::slotted|\bhtml\b|\.(rl|is)-|\[\s*(class|hidden|style|data-chg|data-legend)\b/i.test(one)) return undefined;
+  return one.replace(/(^|[\s>+~,(])body(?![\w-])/g, `$1.${ROOT_CLASS}`).replace(/:root/g, `.${ROOT_CLASS}`);
+}
+
+/** The families a `font-family` value names, in order, without the generic ones. */
+function familiesOf(value: string): string[] {
+  const names: string[] = [];
+  for (const part of value.match(/"[^"]*"|'[^']*'|[^,]+/g) ?? []) {
+    const name = part.trim().replace(/^["']|["']$/g, '').trim();
+    if (name && !/^(serif|sans-serif|monospace|cursive|fantasy|system-ui|inherit|initial|unset|revert|math|emoji|ui-[a-z-]+)$/i.test(name) && !/var\(/.test(name)) names.push(name);
+  }
+  return names;
 }
 
 /** Rebuild the engine's page as the viewer's document. */
 export function buildRedline(html: string): RedlineModel {
   const source = parse(html);
+  const fonts = new Set<string>();
+  const noteFonts = (style: CSSStyleDeclaration): void => {
+    const value = style.getPropertyValue('font-family');
+    if (value) for (const name of familiesOf(value)) fonts.add(name);
+  };
 
-  // 1. The engine's style rules: what each class looks like, and the layout to keep.
+  // 1. The engine's style rules: what each class looks like, and the rules themselves, confined to the document.
   const looks = new Map<string, Look>();
-  const rules: { selector: string; style: CSSStyleDeclaration; className?: string }[] = [];
+  const rules: string[] = [];
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(Array.from(source.querySelectorAll('style')).map((style) => style.textContent ?? '').join('\n'));
   for (const rule of Array.from(sheet.cssRules)) {
+    // Only plain style rules: nothing that fetches (@import, @font-face) and nothing for print.
     if (!(rule instanceof CSSStyleRule)) continue;
     const single = /^[a-z0-9]*\.([A-Za-z0-9_-]+)$/.exec(rule.selectorText.trim());
     if (single) looks.set(single[1]!, lookOf(rule.style));
-    rules.push({ selector: rule.selectorText, style: rule.style, className: single?.[1] });
+    noteFonts(rule.style);
+    const selectors = rule.selectorText.split(',').map(confine).filter((one): one is string => !!one);
+    const body = safeDeclarations(rule.style);
+    if (selectors.length && body) rules.push(`${selectors.join(', ')} { ${body} }`);
   }
 
   // 2. Which colours this redline uses: the Producer switches to its second colour when the
@@ -163,24 +190,9 @@ export function buildRedline(html: string): RedlineModel {
     if (kind) kindOfClass.set(name, kind);
   }
 
-  const css = rules
-    .map(({ selector, style, className }) => {
-      const body = keptDeclarations(style, !!className && kindOfClass.has(className) && kindOfClass.get(className) !== 'fmt');
-      if (!body) return '';
-      // Every rule is confined to what is inside a sheet: no rule may reach the sheet's siblings or the page around it.
-      const scoped = selector
-        .split(',')
-        .map((part) => part.trim().replace(/^(html|body)(?![\w-])\s*/, ''))
-        .filter((one) => one && !/^[>~+]/.test(one) && !/[~+]/.test(one) && !/\b(html|body)\b|:root|:host|\.rl-|\.is-|\.sr-only|#/.test(one))
-        .map((one) => `:where(.rl-sheet) ${one}`);
-      if (!scoped.length) return '';
-      return `${scoped.join(', ')} { ${body} }`;
-    })
-    .filter(Boolean)
-    .join('\n');
-
   // 3. The document itself, element by element.
-  const master = document.createElement('div');
+  const body = document.createElement('div');
+  body.className = ROOT_CLASS;
   const scratch = document.createElement('span');
   const copy = (node: Node, into: Node, inCover: boolean, inherited: string | undefined): void => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -191,30 +203,24 @@ export function buildRedline(html: string): RedlineModel {
     const from = node as Element;
     const tag = from.localName.toLowerCase();
     if (DROPPED_TAGS.has(tag)) return;
-    const classes = classesOf(from);
-    // The "back to the text" arrow of a footnote leads nowhere here.
-    if (tag === 'a' && classes.includes('fn-backref')) return;
     if (!ALLOWED_TAGS.has(tag)) {
       for (const child of Array.from(from.childNodes)) copy(child, into, inCover, inherited);
       return;
     }
-    const part = tag === 'header' ? 'rl-part rl-part-header' : tag === 'footer' ? 'rl-part rl-part-footer' : tag === 'section' ? 'rl-notes' : '';
-    const to = document.createElement(part ? 'div' : tag === 'ins' || tag === 'del' ? 'span' : tag);
-    const mine: string[] = part ? part.split(' ') : [];
+    const classes = classesOf(from);
+    const to = document.createElement(tag);
+    const mine: string[] = [];
     const cover = inCover || isCover(classes);
-    if (cover && tag === 'p') {
-      mine.push('rl-cover');
-      if (classes.some((token) => token.startsWith('docx-RedlineCoverTitle'))) mine.push('rl-heading');
-      if (classes.some((token) => token.startsWith('docx-RedlineCoverHeading'))) mine.push('rl-cover-heading');
-    } else if (/^h[1-6]$/.test(tag) || (tag === 'p' && isHeadingClass(classes))) mine.push('rl-heading');
+    if (cover && tag === 'p') mine.push('rl-cover');
 
-    // Inline style: the same filter as the style rules. A change may also be marked inline.
+    // Inline style: kept as the engine wrote it, unless unsafe. A change may also be marked inline.
     let look: Look = {};
     const inline = from.getAttribute('style');
     if (inline) {
       scratch.setAttribute('style', inline);
       look = lookOf(scratch.style);
-      const kept = keptDeclarations(scratch.style, false);
+      noteFonts(scratch.style);
+      const kept = safeDeclarations(scratch.style);
       if (kept) to.setAttribute('style', kept);
       scratch.removeAttribute('style');
     }
@@ -237,7 +243,8 @@ export function buildRedline(html: string): RedlineModel {
     if (!to.className) to.removeAttribute('class');
     for (const attribute of Array.from(from.attributes)) {
       const name = attribute.name.toLowerCase();
-      if (KEPT_ATTRIBUTES.has(name) || KEPT_DATA.has(name)) to.setAttribute(name, attribute.value);
+      // The engine's `data-…` notes drive its page layout; `data-chg` and `data-legend` are this module's own.
+      if (KEPT_ATTRIBUTES.has(name) || (/^data-[a-z0-9-]+$/.test(name) && name !== 'data-chg' && name !== 'data-legend' && !UNSAFE_VALUE.test(attribute.value))) to.setAttribute(name, attribute.value);
     }
     if (tag === 'img') {
       const src = from.getAttribute('src') ?? '';
@@ -248,18 +255,16 @@ export function buildRedline(html: string): RedlineModel {
     into.appendChild(to);
     for (const child of Array.from(from.childNodes)) copy(child, to, cover, color);
   };
-  for (const child of Array.from(source.body.childNodes)) copy(child, master, false, undefined);
+  for (const attribute of Array.from(source.body.attributes)) if (/^data-[a-z0-9-]+$/.test(attribute.name) && !UNSAFE_VALUE.test(attribute.value)) body.setAttribute(attribute.name, attribute.value);
+  for (const child of Array.from(source.body.childNodes)) copy(child, body, false, undefined);
 
-  // The cover page is set apart from the document by a rule under its last line.
-  const coverLines = master.querySelectorAll('p.rl-cover');
-  const lastCover = coverLines[coverLines.length - 1]?.parentElement;
-  if (lastCover && lastCover !== master) lastCover.classList.add('rl-cover-end');
-
-  return { master, css, stops: numberChanges(master) };
+  return { css: rules.join('\n'), body, stops: numberChanges(body), fonts: Array.from(fonts), characters: (body.textContent ?? '').length };
 }
 
 const BLOCKS = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote';
 const MARKS = '.rl-ins, .rl-del, .rl-mvf, .rl-mvt, .rl-fmt';
+/** A piece of the document that stands apart from its running text: one header or footer, one footnote or endnote. */
+const PARTS = '[data-hf-type], [data-footnote-id], header, footer, section';
 const kindOf = (element: Element): MarkKind => (['ins', 'del', 'mvf', 'mvt', 'fmt'] as const).find((kind) => element.classList.contains(`rl-${kind}`))!;
 
 /**
@@ -267,6 +272,9 @@ const kindOf = (element: Element): MarkKind => (['ins', 'del', 'mvf', 'mvt', 'fm
  * change is an unbroken stretch of text of one kind. A stretch runs on into the
  * next paragraph only when the whole of the earlier paragraph belongs to it. A
  * move is one change with two ends. Each marked element gets `data-chg`.
+ *
+ * The engine lists a header or a footer once for every section that shows it.
+ * A change in it is still one change: a repeat takes the numbers of the first.
  */
 function numberChanges(master: HTMLElement): number {
   interface Group { kind: MarkKind; elements: Element[]; text: string }
@@ -276,14 +284,26 @@ function numberChanges(master: HTMLElement): number {
   let lastPart: Element | null = null;
   let blockAllOneKind = false;
 
+  // Repeats of a header or footer: the same words, marks and structure as one seen before.
+  const firstOf = new Map<string, Element>();
+  const repeats = new Map<Element, Element>();
+  for (const entry of Array.from(master.querySelectorAll('[data-hf-type]'))) {
+    if (!entry.querySelector(MARKS)) continue;
+    const key = entry.innerHTML;
+    const first = firstOf.get(key);
+    if (first) repeats.set(entry, first);
+    else firstOf.set(key, entry);
+  }
+
   const walker = document.createTreeWalker(master, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement!;
     if (!node.nodeValue || parent.closest('[data-list-marker], [data-legend]')) continue;
     const mark = parent.closest(MARKS);
     const block = parent.closest(BLOCKS);
-    const part = parent.closest('.rl-part, .rl-notes');
+    const part = parent.closest(PARTS);
     if (parent.closest('.rl-cover')) continue;
+    if (part && repeats.has(part)) continue;
     const kind = mark ? kindOf(mark) : undefined;
     const newBlock = block !== lastBlock;
     if (newBlock) {
@@ -330,163 +350,186 @@ function numberChanges(master: HTMLElement): number {
     numbered.set(group, number);
     for (const element of group.elements) element.setAttribute('data-chg', String(number));
   }
+  // A repeat has the same elements in the same order as the first, so the numbers carry over one for one.
+  for (const [repeat, first] of repeats) {
+    const from = Array.from(first.querySelectorAll('*'));
+    Array.from(repeat.querySelectorAll('*')).forEach((element, index) => {
+      const number = from[index]?.getAttribute('data-chg');
+      if (number) element.setAttribute('data-chg', number);
+    });
+  }
   return count;
 }
 
-export interface PdfPages {
-  /** Width divided by height of the PDF's first page. */
-  ratio: number;
-  /** The text of each page, in order. */
-  pages: string[];
+/** The viewer's own few rules inside the sealed root. They come after the document's, and win where both speak. */
+const VIEW_CSS = `
+:host { all: initial; display: block; contain: layout style; }
+.${ROOT_CLASS} { display: block; position: relative; overflow: clip; contain: layout paint; }
+.page-staging { position: absolute !important; left: -9999px !important; top: 0 !important; visibility: hidden !important; }
+.page-container { display: flex !important; flex-direction: column !important; align-items: center !important; gap: 0 !important; padding: 0 !important; margin: 0 !important; background: transparent !important; min-height: 0 !important; }
+.page-box { flex: none; zoom: var(--rl-zoom, 1); border-radius: 2px; box-shadow: 0 1px 2px rgba(0,0,0,0.3), 0 14px 40px rgba(0,0,0,0.34) !important; }
+.page-box[hidden], .rl-pagelabel[hidden] { display: none !important; }
+.page-box a { pointer-events: none; cursor: text; }
+.rl-pagelabel { margin: 10px 0 26px; font: 400 11px/1.6 'Geist', system-ui, sans-serif; letter-spacing: 0.04em; color: #8B9099; text-align: center; user-select: none; }
+.rl-pagelabel:last-child { margin-bottom: 0; }
+.rl-gap { box-sizing: border-box; width: min(100%, 520px); margin: 2px 0 28px; padding: 9px 16px; border: 1px dashed rgba(139,144,153,0.5); border-radius: 8px; font: 400 12px/1.6 'Geist', system-ui, sans-serif; color: #8B9099; text-align: center; user-select: none; }
+.rl-cur { border-radius: 2px; background-color: rgba(255, 213, 79, 0.42) !important; box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.85); }
+:host(.rl-dark) .page-box { filter: invert(0.91) hue-rotate(180deg); }
+:host(.rl-dark) .page-box img { filter: invert(1) hue-rotate(180deg); }
+`;
+
+export interface PagesView {
+  /** How many pages the document has. */
+  pages: number;
+  /**
+   * The pages that hold a change, from 1, in order. The cover page (page 1) is not a change. A change in a header
+   * or footer is printed on every page the header or footer runs on: it makes a changed page of the first page it
+   * appears on, not of every page.
+   */
+  changed: number[];
+  /** The pages whose only changes are a header's or footer's, already shown on an earlier page. */
+  repeats: number[];
 }
 
-/** Characters as compared between the page and the PDF: no white space, ligatures and the like unfolded. */
-function squeeze(char: string): string {
-  return /\s| |­|​/.test(char) ? '' : char.normalize('NFKC').replace(/\s/g, '');
+/** The parts of a page that run from page to page. */
+const RUNNING = '.page-header, .page-footer';
+
+/**
+ * What a page's header and footer show as changed: for each that holds a mark, its wording (numbers apart, since a
+ * page number differs on every page) and each of its marks with the words it marks. Two pages with the same
+ * answer show the same header or footer change.
+ */
+function runningChanges(box: HTMLElement): string[] {
+  return Array.from(box.querySelectorAll<HTMLElement>(RUNNING)).flatMap((part) => {
+    const marks = Array.from(part.querySelectorAll<HTMLElement>(`:is(${MARKS}):not([data-legend])`));
+    if (marks.length === 0) return [];
+    const marked = marks.map((mark) => `${Array.from(mark.classList).filter((name) => name.startsWith('rl-')).sort().join('.')}:${mark.textContent ?? ''}`);
+    return [`${part.classList.contains('page-footer') ? 'footer' : 'header'}|${(part.textContent ?? '').replace(/\d+/g, '#')}|${marked.join('|')}`];
+  });
+}
+
+const pageBoxes = (root: ParentNode): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('.page-container > .page-box'));
+
+/**
+ * The paper never cuts words off. The engine divides what is taller than a page (a long paragraph, a long table
+ * row) between pages. The little it cannot divide (cells merged down a table, for one) it leaves on one page and
+ * cuts off at the foot. Such a page is made as long as its words need, so that all of them can be read, and its
+ * label says so. (Whatever is fixed to the foot of the page, the footer and the footnotes, moves down with the foot.)
+ */
+function lengthen(box: HTMLElement): boolean {
+  const content = box.querySelector<HTMLElement>(':scope > .page-content');
+  if (!content) return false;
+  const extra = content.scrollHeight - content.clientHeight;
+  if (extra <= 2) return false;
+  const foot = content.offsetTop + content.offsetHeight;
+  for (const part of Array.from(box.children) as HTMLElement[]) {
+    if (part !== content && part.style.top && part.style.top !== 'auto' && part.offsetTop >= foot - 1) part.style.top = `${part.offsetTop + extra}px`;
+  }
+  content.style.height = `${content.getBoundingClientRect().height + extra}px`;
+  box.style.height = `${box.getBoundingClientRect().height + extra}px`;
+  return true;
 }
 
 /**
- * Show the document in `container`: as one continuous sheet, or, given the text
- * of each page of its PDF, split into the same pages as the PDF.
+ * Lay the document out as pages inside `host`. The host must be part of the page and take up room
+ * (the layout measures real text), though it need not be visible. A model can be laid out once.
+ *
+ * The pages are measured in the document's own fonts, so those are seen to first (fonts.ts).
  */
-export function layOut(container: HTMLElement, model: RedlineModel, pdf?: PdfPages): void {
-  const sheet = document.createElement('article');
-  sheet.className = 'rl-sheet';
-  for (const child of Array.from(model.master.childNodes)) sheet.appendChild(child.cloneNode(true));
-  container.replaceChildren(sheet);
-  container.classList.toggle('is-paged', !!pdf);
-  if (!pdf) return;
-  container.style.setProperty('--rl-page-ratio', String(pdf.ratio));
+export async function layOut(host: HTMLElement, model: RedlineModel): Promise<PagesView> {
+  const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+  // Pages are measured at their real size.
+  host.style.removeProperty('--rl-zoom');
+  const documentRules = document.createElement('style');
+  documentRules.textContent = model.css;
+  const viewRules = document.createElement('style');
+  viewRules.textContent = VIEW_CSS;
+  root.replaceChildren(documentRules, viewRules, model.body);
 
-  // The document's running text (headers, footers and notes sit outside it: a PDF repeats or moves them).
-  const nodes: Text[] = [];
-  const nodeOf: number[] = [];
-  const offsetOf: number[] = [];
-  let stream = '';
-  const walker = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    if (node.parentElement!.closest('.rl-part, .rl-notes')) continue;
-    const text = node.data;
-    nodes.push(node);
-    for (let i = 0; i < text.length; i++) {
-      const kept = squeeze(text[i]!);
-      for (let k = 0; k < kept.length; k++) {
-        nodeOf.push(nodes.length - 1);
-        offsetOf.push(i);
-      }
-      stream += kept;
-    }
-  }
+  const staging = model.body.querySelector<HTMLElement>('#pagination-staging');
+  const container = model.body.querySelector<HTMLElement>('#pagination-container');
+  if (!staging || !container) throw new Error('the document was not prepared for pages');
+  await provideFonts(model.fonts);
+  await fontsSettled(() => void staging.offsetHeight);
+  // The viewer may have been emptied, or given another document, while the fonts were on their way.
+  if (!model.body.isConnected) throw new Error('the viewer was given another document');
+  new PaginationEngine(staging, container, { showPageNumbers: false, fragmentParagraphs: true, alignBaselinesToWord: true, commentColumnPlacement: 'outside' }).paginate();
+  // The pages now hold everything; what they were made from is no longer needed.
+  staging.remove();
 
-  // Where each page after the first begins: the first run of its text found in the document, near where it is due.
-  const PROBE = 24;
-  const CONFIRM = 72;
-  const starts: number[] = [];
-  let previous = 0;
-  let previousLength = 0;
-  pdf.pages.forEach((raw, index) => {
-    const page = Array.from(raw).map(squeeze).join('');
+  const boxes = pageBoxes(root);
+  const changed: number[] = [];
+  const repeats: number[] = [];
+  const shown = new Set<string>();
+  boxes.forEach((box, index) => {
+    box.dataset.page = String(index + 1);
     if (index > 0) {
-      const due = Math.min(stream.length, previous + previousLength);
-      const window = stream.slice(previous, Math.min(stream.length, due + 400));
-      let found = -1;
-      for (let o = 0; o + PROBE <= page.length && o < 4000 && found < 0; o++) {
-        const probe = page.slice(o, o + PROBE);
-        // Of the places the probe occurs and the page's next words follow, the one nearest to where the page is due.
-        const need = Math.min(CONFIRM, page.length - o);
-        let best = -1;
-        for (let at = window.indexOf(probe); at >= 0; at = window.indexOf(probe, at + 1)) {
-          if (window.slice(at, at + need) !== page.slice(o, o + need) && at + need <= window.length) continue;
-          if (best < 0 || Math.abs(previous + at - due) < Math.abs(previous + best - due)) best = at;
-        }
-        if (best >= 0) found = previous + best;
-      }
-      previous = found >= 0 ? found : due;
-      starts.push(previous);
+      const inText = Array.from(box.querySelectorAll<HTMLElement>(`:is(${MARKS}):not([data-legend])`)).some((mark) => !mark.closest(RUNNING));
+      const running = runningChanges(box);
+      const fresh = running.some((one) => !shown.has(one));
+      for (const one of running) shown.add(one);
+      if (inText || fresh) changed.push(index + 1);
+      else if (running.length > 0) repeats.push(index + 1);
     }
-    previousLength = page.length;
-  });
-
-  // Cut the sheet at each start, last first, so earlier positions stay valid.
-  const sheets: HTMLElement[] = [sheet];
-  for (let i = starts.length - 1; i >= 0; i--) {
-    const at = starts[i]!;
-    const next = document.createElement('article');
-    next.className = 'rl-sheet';
-    if (at < stream.length && sheet.lastChild) {
-      const range = document.createRange();
-      const node = nodes[nodeOf[at]!]!;
-      range.setStart(node, offsetOf[at]!);
-      const block = node.parentElement!.closest(BLOCKS);
-      if (block && sheet.contains(block)) {
-        // Nothing but the clause number before the cut: the whole paragraph belongs to the new page.
-        const before = document.createRange();
-        before.setStartBefore(block);
-        before.setEnd(node, offsetOf[at]!);
-        const lead = before.toString().trim();
-        if (!lead || lead === (block.querySelector('[data-list-marker]')?.textContent ?? '').trim()) range.setStartBefore(block);
-      }
-      // The table rows and tables the cut passes through, outermost first.
-      const crossed = (name: string): Element[] => {
-        const found: Element[] = [];
-        const from = range.startContainer;
-        for (let up = from.nodeType === Node.ELEMENT_NODE ? (from as Element) : from.parentElement; up && up !== sheet; up = up.parentElement) if (up.localName === name) found.unshift(up);
-        return found;
-      };
-      // Nothing of the outermost row before the cut: the page starts with that row, whole.
-      const outer = crossed('tr')[0];
-      if (outer) {
-        const before = document.createRange();
-        before.setStartBefore(outer);
-        before.setEnd(range.startContainer, range.startOffset);
-        if (!before.toString().trim()) range.setStartBefore(outer);
-      }
-      const rows = crossed('tr');
-      const tables = crossed('table');
-      const cutIn = range.startContainer;
-      range.setEndAfter(sheet.lastChild);
-      next.appendChild(range.extractContents());
-
-      // A row that runs over the page is now in two halves, as in Word. Give both halves all their columns:
-      // the second half gets empty cells for the columns before the cut, the first for those after it.
-      const halves = (name: string): Element[] => {
-        const found: Element[] = [];
-        for (let down = next.firstElementChild; down; down = down.firstElementChild) if (down.localName === name) found.push(down);
-        return found;
-      };
-      const rowHalves = halves('tr');
-      rows.forEach((first, index) => {
-        const second = rowHalves[index];
-        if (!second) return;
-        const later = Array.from(second.children).slice(1);
-        for (const cell of Array.from(first.children).slice(0, -1).reverse()) second.prepend(cell.cloneNode(false));
-        for (const cell of later) first.append(cell.cloneNode(false));
-      });
-      const tableHalves = halves('table');
-      tables.forEach((first, index) => {
-        const widths = Array.from(first.children).find((child) => child.localName === 'colgroup');
-        const second = tableHalves[index];
-        if (widths && second && !Array.from(second.children).some((child) => child.localName === 'colgroup')) second.prepend(widths.cloneNode(true));
-      });
-
-      // The cut can leave an empty shell of the paragraph it fell at the start of (a table cell is kept: it holds its column).
-      for (let shell: Node | null = cutIn; shell && shell !== sheet; ) {
-        const parent: Node | null = shell.parentNode;
-        const element = shell.nodeType === Node.ELEMENT_NODE ? (shell as Element) : null;
-        if (element && /^(td|th|tr)$/.test(element.localName)) break;
-        const empty = shell.nodeType === Node.TEXT_NODE ? !(shell as Text).data : !!element && !element.textContent && !element.querySelector('img, br, hr');
-        if (!empty) break;
-        parent?.removeChild(shell);
-        shell = parent;
-      }
-    }
-    sheet.after(next);
-    sheets.splice(1, 0, next);
-  }
-  sheets.forEach((page, index) => {
-    const label = document.createElement('span');
+    const label = document.createElement('div');
     label.className = 'rl-pagelabel';
-    label.textContent = `page ${index + 1} of ${sheets.length}`;
-    page.appendChild(label);
+    label.textContent = `page ${index + 1} of ${boxes.length}${lengthen(box) ? ' · longer than the paper, so that nothing on it is cut off' : ''}`;
+    box.after(label);
   });
+  fit(host);
+  return { pages: boxes.length, changed, repeats };
+}
+
+/** Empty the viewer. */
+export function clear(host: HTMLElement): void {
+  host.shadowRoot?.replaceChildren();
+}
+
+/** Where the changes and pages are to be looked for: the sealed root, once there is one. */
+export const contentOf = (host: HTMLElement): ParentNode => host.shadowRoot ?? host;
+
+/** Pages are shown at their real size, and smaller where the viewer is narrower than a page. */
+export function fit(host: HTMLElement): void {
+  const boxes = pageBoxes(contentOf(host));
+  if (!boxes.length || !host.clientWidth) return;
+  const now = Number(host.style.getPropertyValue('--rl-zoom')) || 1;
+  const widest = Math.max(...boxes.map((box) => box.offsetWidth)) / now;
+  const zoom = Math.min(1, host.clientWidth / widest);
+  host.style.setProperty('--rl-zoom', zoom.toFixed(4));
+}
+
+/** "pages 4 to 7" as a reader would say it. */
+function span(from: number, to: number): string {
+  return from === to ? `Page ${from} has` : to === from + 1 ? `Pages ${from} and ${to} have` : `Pages ${from} to ${to} have`;
+}
+
+/**
+ * Show every page, or only the cover page and the pages that hold a change. Where pages are left out,
+ * a line in their place says which.
+ */
+export function showPages(host: HTMLElement, view: PagesView, which: 'all' | 'changed'): void {
+  const root = contentOf(host);
+  for (const gap of Array.from(root.querySelectorAll('.rl-gap'))) gap.remove();
+  const keep = new Set<number>([1, ...view.changed]);
+  let run: { from: number; to: number; before: Element } | undefined;
+  const close = (): void => {
+    if (!run) return;
+    const gap = document.createElement('div');
+    gap.className = 'rl-gap';
+    // (A change that shows nothing on the page, a paragraph divided in two or two joined, marks no page.)
+    const repeated = view.repeats.some((page) => page >= run!.from && page <= run!.to);
+    gap.textContent = `${span(run.from, run.to)} no marked changes${repeated ? ' other than a header or footer change shown on an earlier page' : ''}`;
+    run.before.before(gap);
+    run = undefined;
+  };
+  pageBoxes(root).forEach((box, index) => {
+    const number = index + 1;
+    const hide = which === 'changed' && !keep.has(number);
+    box.hidden = hide;
+    const label = box.nextElementSibling as HTMLElement | null;
+    if (label?.classList.contains('rl-pagelabel')) label.hidden = hide;
+    if (hide) run = run ? { ...run, to: number } : { from: number, to: number, before: box };
+    else close();
+  });
+  close();
 }
