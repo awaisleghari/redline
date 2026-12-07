@@ -21,7 +21,7 @@ import { unzip, zip } from '../src/common/zip';
 import { makeStaticRedline } from '../src/producer/make-static-redline';
 import { REVISION_AUTHOR } from '../src/producer/protocol';
 import { buildLargeContract } from '../tests/fixtures/large';
-import { ALL_PAIR_SPECS, buildPair } from '../tests/fixtures/pairs';
+import { ALL_PAIR_SPECS, CHECK_ONLY_PAIRS, buildPair, pairById } from '../tests/fixtures/pairs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const folder = mkdtempSync(join(tmpdir(), 'redline-schema-'));
@@ -30,6 +30,8 @@ try {
   await initialize();
   const pairs: { id: string; original: Uint8Array; modified: Uint8Array }[] = [];
   for (const spec of ALL_PAIR_SPECS) pairs.push({ id: spec.id, ...(await buildPair(spec)) });
+  // ...and the pairs whose changes are of paragraph marks alone, so that the paragraph sign is validated as well (Stage 9).
+  for (const { id } of CHECK_ONLY_PAIRS.filter((pair) => /paragraph|empty/.test(pair.id))) pairs.push({ id, ...(await buildPair(pairById(id))) });
   pairs.push({ id: 'large-contract', ...(await buildLargeContract()) });
   for (const pair of pairs) {
     writeFileSync(join(folder, `${pair.id}.upload-original.docx`), pair.original);
