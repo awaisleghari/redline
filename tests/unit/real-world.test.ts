@@ -1083,8 +1083,11 @@ describe('the one line of a cell replaced by an empty line', () => {
     const cell = /<w:tc>.*?<\/w:tc>/s.exec(decoder.decode((await unzip(made.docx)).get('word/document.xml')!))![0];
     // Two lines, one removed and one added (before the one model of paragraph marks they were run together into one).
     expect(cell.match(/<w:p[ >]/g)).toHaveLength(2);
-    expect(cell.match(/<w:strike\/>/g)).toHaveLength(mirrored ? 1 : 2);
-    expect(cell.match(/<w:u w:val="double"\/>/g)).toHaveLength(mirrored ? 2 : 1);
+    // Each line's mark and its text or, for the empty line, its paragraph sign (Stage 9: an empty line prints nothing else).
+    expect(cell.match(/<w:strike\/>/g)).toHaveLength(2);
+    expect(cell.match(/<w:u w:val="double"\/>/g)).toHaveLength(2);
+    expect(cell.match(/<w:rStyle w:val="RedlineParagraphSign"\/>/g)).toHaveLength(1);
+    expect(cell).toMatch(mirrored ? /<w:rStyle w:val="RedlineParagraphSign"\/>(?:(?!<\/w:rPr>).)*<w:strike\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t>¶<\/w:t><\/w:r><\/w:p><\/w:tc>$/ : /<w:rStyle w:val="RedlineParagraphSign"\/>(?:(?!<\/w:rPr>).)*<w:u w:val="double"\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t>¶<\/w:t><\/w:r><\/w:p><\/w:tc>$/);
   });
 });
 

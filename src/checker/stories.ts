@@ -93,7 +93,9 @@ export function linkAt(paragraph: Para, at: number): string {
 const marker = (text: string): Para => ({ text, meta: '', number: '', oldNumber: '', removed: false, listed: false, bullet: '' });
 
 /** Style ids the static redline uses for its own additions. The Checker recognises them by name. */
-export const STATIC_STYLE = { coverPrefix: 'RedlineCover', oldNumber: 'RedlineOldNumber', layoutNote: 'RedlineLayoutNote', shadeFill: 'FFF2CC' } as const;
+export const STATIC_STYLE = { coverPrefix: 'RedlineCover', oldNumber: 'RedlineOldNumber', layoutNote: 'RedlineLayoutNote', paragraphSign: 'RedlineParagraphSign', shadeFill: 'FFF2CC' } as const;
+/** The sign a static redline prints at the end of a paragraph whose mark came or went (a paragraph mark is not itself printed). */
+export const PARAGRAPH_SIGN = '¶';
 
 /**
  * In a static redline: a note of the redline's own, saying that the wording after it is unchanged and only its
@@ -380,6 +382,17 @@ function readRun(run: XmlElement, context: Context): string {
       const label = inlineText(run, context);
       context.meta = saved;
       if (context.view === 'rejected') context.oldNumber += label;
+      return '';
+    }
+    if (styleElement && attribute(styleElement, W, 'val') === STATIC_STYLE.paragraphSign && context.view !== 'all') {
+      // The sign of a paragraph mark that came or went: the redline's own addition, and not part of either
+      // document's text. It may hold the sign and nothing else (or it would be a place to keep words out of the
+      // comparison); where it may stand is verified with its paragraph (paragraphSignProblems).
+      const content = run.children.filter((c) => !w(c, 'rPr'));
+      if (content.length !== 1 || !w(content[0]!, 't') || content[0]!.children.length > 0 || textOf(content[0]!) !== PARAGRAPH_SIGN) {
+        const problem = 'A paragraph sign holds something other than the sign itself.';
+        if (!context.problems.includes(problem)) context.problems.push(problem);
+      }
       return '';
     }
     if (staticDropped(kind, context.view)) {
@@ -808,6 +821,55 @@ function readLayoutNote(paragraph: XmlElement, context: Context): void {
   problem('A layout note does not say what it should.');
 }
 
+/** The runs of a paragraph, in reading order, that are its own: not those of a text box drawn inside it. */
+function ownRuns(element: XmlElement, into: XmlElement[] = []): XmlElement[] {
+  for (const c of element.children) {
+    if (w(c, 'pPr') || w(c, 'txbxContent')) continue;
+    if (w(c, 'r')) into.push(c);
+    else ownRuns(c, into);
+  }
+  return into;
+}
+
+/**
+ * The paragraph sign of a static redline (Stage 9). A paragraph mark is not printed, so a mark that came or went
+ * shows on the page only through marked text standing just before it. Where there is none (a clause divided in
+ * two, two joined, an empty paragraph added or removed), the redline must print a sign at the end of the
+ * paragraph, marked as that change: without it nothing at all would show, on paper or in the PDF.
+ *
+ * And a sign claims that the paragraph mark after it is changed, so it may stand only directly at the end of a
+ * paragraph whose mark is marked as the same change, once, and shown.
+ */
+function paragraphSignProblems(paragraph: XmlElement, markKind: StaticKind | undefined, context: Context): void {
+  const { styles, colours } = context.source;
+  const problem = (message: string): void => {
+    if (!context.problems.includes(message)) context.problems.push(message);
+  };
+  const runs = ownRuns(paragraph);
+  const isSign = (run: XmlElement): boolean => {
+    const rPr = child(run, W, 'rPr');
+    const style = rPr && child(rPr, W, 'rStyle');
+    return !!style && attribute(style, W, 'val') === STATIC_STYLE.paragraphSign;
+  };
+  const signs = runs.filter(isSign);
+  if (signs.length === 0) {
+    if (!markKind) return;
+    const lastText = [...runs].reverse().find((run) => run.children.some((c) => w(c, 't') && textOf(c) !== ''));
+    if (!lastText || staticKindOf(child(lastText, W, 'rPr'), colours) !== markKind) {
+      problem('A paragraph mark is marked as a change, with no text marked the same way before it and no paragraph sign: nothing would be printed to show that change.');
+    }
+    return;
+  }
+  if (signs.length > 1) problem('A paragraph carries more than one paragraph sign.');
+  const sign = signs[signs.length - 1]!;
+  const rPr = child(sign, W, 'rPr');
+  if (!markKind || staticKindOf(rPr, colours) !== markKind) problem('A paragraph sign stands at a paragraph mark that is not marked as the same change.');
+  if (!paragraph.children.includes(sign)) problem('A paragraph sign stands inside a link or another wrapper, not at the end of its paragraph.');
+  if (runs.slice(runs.indexOf(sign) + 1).some((run) => run.children.some((c) => !w(c, 'rPr')))) problem('A paragraph sign is not the last thing in its paragraph.');
+  if (styles.formatOf(rPr, context.paragraphStyle) & FORMAT.hidden) problem('A paragraph sign is formatted as hidden text.');
+  if (!styles.defines(STATIC_STYLE.paragraphSign)) problem("A paragraph sign uses a style that the document's style sheet does not define.");
+}
+
 function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlElement[] = [], index = 0): void {
   const properties = child(paragraph, W, 'pPr');
   const { markup, styles, numbering } = context.source;
@@ -823,10 +885,11 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
     context.problems.push('A paragraph inside the document carries the cover-page style, which would exempt it from the counts.');
   }
   const text = inlineText(paragraph, context);
-  context.paragraphStyle = undefined;
-
   const markProperties = properties && child(properties, W, 'rPr');
   const markKind = markup !== 'static' ? undefined : staticKindOf(markProperties, context.source.colours);
+  if (markup === 'static' && context.view !== 'all') paragraphSignProblems(paragraph, markKind, context);
+  context.paragraphStyle = undefined;
+
   const markRemoved =
     markup === 'static' ? staticDropped(markKind, context.view) : removedIn(markProperties, context.view, ['ins', 'moveTo'], ['del', 'moveFrom']);
   // Is the paragraph itself removed by the changes (whatever this view shows)?
