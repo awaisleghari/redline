@@ -38,6 +38,10 @@ function swap(xml: string, from: string | RegExp, to: string): string {
 const DEL = '<w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr>';
 const INS = '<w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
 const SHADE = '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>';
+/** The paragraph sign as the Producer writes it at a paragraph break that was added, and the look of one at a break that was removed. */
+const SIGN_INS = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:vanish w:val="0"/><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
+const SIGN_DEL = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:strike/><w:vanish w:val="0"/><w:color w:val="FF0000"/></w:rPr>';
+const SIGN_RUN = `<w:r>${SIGN_INS}<w:t>¶</w:t></w:r>`;
 
 export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
   // ----- check 3: the two documents must be recoverable from the formatting -----
@@ -436,6 +440,98 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
     pairId: 'comment-kept',
     damage: (f) => edit(f, DOC, (x) => swap(x, /<w:commentRangeEnd w:id="0" ?\/>/, '')),
     caughtBy: ['structure'],
+  },
+  // ----- Stage 9: the sign of a paragraph mark that came or went -----
+  {
+    id: 'static-paragraph-sign-missing',
+    description: 'A clause was divided in two with no word changed, and no paragraph sign shows it: nothing at all is printed for the change.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, '')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-on-unchanged-mark',
+    description: 'A paragraph sign stands at the end of a paragraph whose mark did not change.',
+    pairId: 'one-word-change',
+    damage: (f) => edit(f, DOC, (x) => swap(x, ' skill and care.</w:t></w:r>', ` skill and care.</w:t></w:r><w:r>${SIGN_INS}<w:t>¶</w:t></w:r>`)),
+    caughtBy: ['completeness', 'cover-page'], // (the Checker's own count sees a marked sign apart from its mark as a change of its own)
+  },
+  {
+    id: 'static-paragraph-sign-wrong-kind',
+    description: 'A paragraph break that was added is shown by a sign formatted as a deletion.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_DEL}<w:t>¶</w:t></w:r>`)),
+    caughtBy: ['completeness', 'cover-page'], // (the Checker's own count sees a marked sign apart from its mark as a change of its own)
+  },
+  {
+    id: 'static-paragraph-sign-unmarked',
+    description: 'A paragraph sign is printed as ordinary text, not marked as a change.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, '<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/></w:rPr><w:t>¶</w:t></w:r>')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-carries-words',
+    description: 'Words are typed into a paragraph sign, where the comparison of the text would not see them.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS}<w:t xml:space="preserve">¶ The Customer waives all claims.</w:t></w:r>`)),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-carries-a-second-text',
+    description: 'A paragraph sign holds the sign and then more text in a second piece.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS}<w:t>¶</w:t><w:t xml:space="preserve"> The Customer waives all claims.</w:t></w:r>`)),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-hidden',
+    description: 'A paragraph sign is formatted as hidden text, so it is not printed.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS.replace('<w:vanish w:val="0"/>', '<w:vanish/>')}<w:t>¶</w:t></w:r>`)),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-too-small',
+    description: 'A paragraph sign is set in 1 point, too small to be seen.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS.replace('<w:u ', '<w:sz w:val="2"/><w:u ')}<w:t>¶</w:t></w:r>`)),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-not-last',
+    description: 'A paragraph sign stands in the middle of its paragraph, not at the paragraph mark.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, new RegExp(`(<w:r><w:t>The Supplier shall provide the Services with reasonable skill and care\\.</w:t></w:r>)(${SIGN_RUN.replace(/[/]/g, '\\/')})`), '$2$1')),
+    caughtBy: ['completeness', 'cover-page'], // (the Checker's own count sees a marked sign apart from its mark as a change of its own)
+  },
+  {
+    id: 'static-paragraph-sign-twice',
+    description: 'A paragraph carries two paragraph signs.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, SIGN_RUN + SIGN_RUN)),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-in-a-link',
+    description: 'A paragraph sign stands inside a link, not directly at the end of its paragraph.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:hyperlink w:anchor="nowhere">${SIGN_RUN}</w:hyperlink>`)),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-style-missing',
+    description: "The style of the paragraph sign is not in the document's style sheet.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => swap(x, /<w:style\b[^>]*w:styleId="RedlineParagraphSign"[^>]*>.*?<\/w:style>/s, '')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-legend-missing',
+    description: 'The cover page does not explain the paragraph sign.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, /<w:p><w:pPr><w:pStyle w:val="RedlineCoverText"\/><\/w:pPr><w:r><w:t xml:space="preserve">¶ A paragraph break[^<]*<\/w:t><\/w:r><\/w:p>/, '')),
+    caughtBy: ['cover-page'],
   },
 ];
 

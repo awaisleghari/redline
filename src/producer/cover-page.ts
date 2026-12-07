@@ -6,7 +6,7 @@
  * The cover page sits in a section of its own, before the document, so the
  * document's headers, footers and page numbering are untouched by it.
  */
-import { CHANGE_STYLE, DELETED_COLOR, FORMAT_CHANGE_FILL, INSERTED_COLOR, OLD_NUMBER_STYLE, type ChangeKind } from './static-redline';
+import { CHANGE_STYLE, DELETED_COLOR, FORMAT_CHANGE_FILL, INSERTED_COLOR, OLD_NUMBER_STYLE, PARAGRAPH_SIGN, PARAGRAPH_SIGN_STYLE, type ChangeKind } from './static-redline';
 import { LAYOUT_NOTE_STYLE } from './same-words';
 
 
@@ -33,6 +33,9 @@ export const INSERTED_LEGEND_ALTERNATIVE = 'Inserted text (shown in magenta, bec
 
 /** Style ids of the cover page. The Checker recognises the cover page by these. */
 export const COVER_STYLE = { title: 'RedlineCoverTitle', heading: 'RedlineCoverHeading', text: 'RedlineCoverText' } as const;
+
+/** The legend's line for the sign that shows a paragraph break which came or went (Stage 9). */
+export const PARAGRAPH_SIGN_LEGEND = `${PARAGRAPH_SIGN} A paragraph break inserted, deleted or moved (in the colour of that change)`;
 
 export const LEGEND: Record<ChangeKind, string> = {
   inserted: 'Inserted text',
@@ -77,6 +80,7 @@ export function coverLines(content: CoverPageContent): { style: string; text: st
     { style: COVER_STYLE.heading, text: 'Legend' },
     ...(Object.keys(LEGEND) as ChangeKind[]).map((kind) => ({ style: COVER_STYLE.text, text: kind === 'inserted' && content.alternativeInsertionColor ? INSERTED_LEGEND_ALTERNATIVE : kind === 'deleted' && content.alternativeDeletionColor ? DELETED_LEGEND_ALTERNATIVE : LEGEND[kind], kind })),
     { style: COVER_STYLE.text, text: 'Text whose formatting changed', shaded: true },
+    { style: COVER_STYLE.text, text: PARAGRAPH_SIGN_LEGEND },
     { style: COVER_STYLE.heading, text: 'Changes' },
     { style: COVER_STYLE.text, text: `Insertions: ${content.insertions}` },
     { style: COVER_STYLE.text, text: `Deletions: ${content.deletions}` },
@@ -113,8 +117,11 @@ export function coverStylesXml(basedOn: string | undefined): string {
   const oldNumber = `<w:style w:type="character" w:customStyle="1" w:styleId="${OLD_NUMBER_STYLE}"><w:name w:val="Redline Old Number"/><w:semiHidden/></w:style>`;
   // The note over wording whose layout changed (same-words.ts): small, kept with what follows, never numbered.
   const layoutNote = style(LAYOUT_NOTE_STYLE, 'Redline Layout Note', pPr(60, 60).replace('<w:keepNext w:val="0"/>', '<w:keepNext/>'), rPr(false, 18));
+  // The sign at the end of a paragraph whose mark came or went: likewise a style that changes nothing by itself.
+  const paragraphSign = `<w:style w:type="character" w:customStyle="1" w:styleId="${PARAGRAPH_SIGN_STYLE}"><w:name w:val="Redline Paragraph Sign"/><w:semiHidden/></w:style>`;
   return (
     oldNumber +
+    paragraphSign +
     layoutNote +
     style(COVER_STYLE.title, 'Redline Cover Title', pPr(0, 360), rPr(true, 36)) +
     style(COVER_STYLE.heading, 'Redline Cover Heading', pPr(360, 120), rPr(true)) +

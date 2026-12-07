@@ -23,6 +23,25 @@ const W = NS.w;
 export const FORMAT_CHANGE_FILL = 'FFF2CC';
 /** Character style of the old clause number typed in front of a removed paragraph. */
 export const OLD_NUMBER_STYLE = 'RedlineOldNumber';
+/**
+ * Character style of the sign printed at the end of a paragraph whose mark came or went (Stage 9). A paragraph
+ * mark is not printed, so a clause divided in two or two joined, with no word changed, would otherwise show
+ * nothing at all. The Checker recognises the sign by this style.
+ */
+export const PARAGRAPH_SIGN_STYLE = 'RedlineParagraphSign';
+export const PARAGRAPH_SIGN = '¶';
+/** Run content that prints nothing: a run holding only these does not count as the last thing printed in a paragraph. */
+const PRINTS_NOTHING = new Set(['rPr', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak', 'annotationRef', 'commentReference']);
+/**
+ * Looks of a paragraph mark that the sign must not take: hidden text would hide it, a symbol font would print
+ * another sign, and shading is how the redline marks a change of formatting (the sign is not one).
+ */
+const NOT_FOR_THE_SIGN = new Set(['rStyle', 'vanish', 'webHidden', 'specVanish', 'shd']);
+const SYMBOL_FONT = /symbol|dings|dingbat|marlett/i;
+/** The smallest size, in half-points, at which the sign is printed (a spacer line may be set in 1 point; a sign must be seen). */
+const SIGN_MIN_SIZE = 14;
+/** Text that Word shows: not empty, and not a blank that Word drops for want of xml:space="preserve". */
+const isShownText = (c: Element): boolean => isW(c, 't') && ((c.textContent ?? '').trim() !== '' || (c.getAttribute('xml:space') === 'preserve' && (c.textContent ?? '') !== ''));
 
 export type ChangeKind = 'inserted' | 'deleted' | 'movedFrom' | 'movedTo';
 
@@ -444,6 +463,8 @@ class PartConverter {
   readonly tokens: Token[] = [];
   /** Rows and cells that were themselves inserted or deleted. */
   private readonly cellChange = new Map<Element, ChangeKind>();
+  /** The last run of the paragraph being read that prints something: the change it shows, and whether it holds any text. */
+  private lastPrinted: { kind: ChangeKind | undefined; text: boolean } | undefined;
 
   constructor(
     private readonly options: StaticRedlineStyleOptions,
@@ -469,6 +490,37 @@ class PartConverter {
     run.appendChild(make('tab'));
     const first = kids(paragraph).find((c) => !isWord(c, 'pPr'));
     paragraph.insertBefore(run, first ?? null);
+  }
+
+  /**
+   * Print a paragraph sign at the very end of a paragraph, in the look of its mark (which already shows the
+   * change), so that a paragraph break that came or went can be seen on the page.
+   */
+  private addParagraphSign(paragraph: Element): void {
+    const doc = paragraph.ownerDocument!;
+    const prefix = paragraph.prefix ?? 'w';
+    const make = (name: string): Element => doc.createElementNS(W, `${prefix}:${name}`);
+    const run = make('r');
+    const rPr = markProperties(paragraph).cloneNode(true) as Element;
+    for (const c of elementChildren(rPr)) {
+      if (!isW(c)) continue;
+      const symbolFont = c.localName === 'rFonts' && Array.from({ length: c.attributes.length }, (_, i) => c.attributes.item(i)!.value).some((font) => SYMBOL_FONT.test(font));
+      if (NOT_FOR_THE_SIGN.has(c.localName!) || symbolFont) rPr.removeChild(c);
+    }
+    // Shown whatever the paragraph's style says (a style of hidden drafting notes would hide it), and large enough to see.
+    setRunProperty(rPr, 'vanish', { val: '0' });
+    for (const size of ['sz', 'szCs']) {
+      const stated = childW(rPr, size)?.getAttributeNS(W, 'val');
+      if (stated && Number(stated) < SIGN_MIN_SIZE) setRunProperty(rPr, size, { val: String(SIGN_MIN_SIZE) });
+    }
+    const style = make('rStyle');
+    style.setAttributeNS(W, `${prefix}:val`, PARAGRAPH_SIGN_STYLE);
+    rPr.insertBefore(style, rPr.firstChild);
+    run.appendChild(rPr);
+    const text = make('t');
+    text.appendChild(doc.createTextNode(PARAGRAPH_SIGN));
+    run.appendChild(text);
+    paragraph.appendChild(run);
   }
 
   /** Within each unbroken group of insertions and deletions, put the deletions first. */
@@ -618,8 +670,14 @@ class PartConverter {
     }
     if (kind) applyChangeStyle(runProperties(run), kind, this.options);
     if (hasContent) this.tokens.push(kind ?? 'unchanged');
+    // What this run prints, for the paragraph's account of what it printed last (see addParagraphSign). A run holding
+    // only a blank counts: it is what stands before the mark. A run inside this one (a phonetic guide) does not.
+    const before = this.lastPrinted;
+    const printed = elementChildren(run).filter((c) => !isW(c) || !PRINTS_NOTHING.has(c.localName!));
+    const mine = printed.length > 0 ? { kind, text: printed.some(isShownText) } : undefined;
     // Text boxes and other nested content inside the run.
     for (const child of elementChildren(run)) if (!isW(child, 'rPr')) this.convert(child, kind);
+    this.lastPrinted = mine ?? before;
   }
 
   private visitParagraph(paragraph: Element, kind: ChangeKind | undefined): void {
@@ -640,9 +698,16 @@ class PartConverter {
 
     if (pPr) this.convert(pPr, kind);
     if (this.options.deletionBeforeInsertion) this.putDeletionsFirst(paragraph);
+    // (A paragraph may stand inside another's run, in a text box: each keeps its own account of what it printed last.)
+    const outer = this.lastPrinted;
+    this.lastPrinted = undefined;
     for (const child of elementChildren(paragraph)) if (!isW(child, 'pPr')) this.visit(child, kind);
+    const last = this.lastPrinted as { kind: ChangeKind | undefined; text: boolean } | undefined; // set by visitRun meanwhile
+    this.lastPrinted = outer;
 
     if (markKind) applyChangeStyle(markProperties(paragraph), markKind, this.options);
+    // A mark that came or went shows only through marked text standing just before it. Where there is none, it gets a sign.
+    if (markKind && !(last && last.text && last.kind === markKind)) this.addParagraphSign(paragraph);
     // A removed paragraph gives up its automatic number, and shows the number it had.
     if (markKind === 'deleted' || markKind === 'movedFrom') {
       const label = this.oldNumberOf.get(paragraph);

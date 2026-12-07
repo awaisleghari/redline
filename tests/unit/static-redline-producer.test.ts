@@ -93,6 +93,99 @@ describe('static redline conversion', () => {
   });
 });
 
+describe('the sign of a paragraph mark that came or went', () => {
+  // The sign: the look of its mark, in its own style, and said to be shown whatever the paragraph's style says.
+  const SIGN = (look: string): string => `<w:r>${look.replace('<w:rPr>', '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/>').replace('<w:color', '<w:vanish w:val="0"/><w:color')}<w:t>¶</w:t></w:r>`;
+  const mark = (flag: string, more = ''): string => `<w:pPr><w:rPr><w:${flag} w:id="1"/>${more}</w:rPr></w:pPr>`;
+  /** (The last paragraph mark of the text can neither come nor go, so each case is followed by a paragraph that stays.) */
+  const AFTER = '<w:p><w:r><w:t>After.</w:t></w:r></w:p>';
+  const signs = (xml: string): number => (xml.match(/RedlineParagraphSign/g) ?? []).length;
+
+  it('a paragraph break added after unchanged text (a clause divided in two) prints a sign formatted as an insertion, at the very end', () => {
+    const { xml, counts } = convert(`<w:p>${mark('ins')}<w:r><w:t>First half.</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p><w:p><w:r><w:t>Second half.</w:t></w:r></w:p>`);
+    expect(xml).toBe(`<w:p><w:pPr>${INS}</w:pPr><w:r><w:t>First half.</w:t></w:r><w:bookmarkEnd w:id="7"/>${SIGN(INS)}</w:p><w:p><w:r><w:t>Second half.</w:t></w:r></w:p>`);
+    // The mark was always counted as a change; the sign adds nothing to the counts.
+    expect(counts).toEqual({ inserted: 1, deleted: 0, movedFrom: 0, movedTo: 0 });
+  });
+
+  it('a paragraph break removed (two clauses joined) prints a sign formatted as a deletion', () => {
+    const { xml, counts } = convert(`<w:p>${mark('del')}<w:r><w:t>First.</w:t></w:r></w:p><w:p><w:r><w:t>Second.</w:t></w:r></w:p>`, asWritten);
+    expect(xml).toBe(`<w:p><w:pPr>${DEL}</w:pPr><w:r><w:t>First.</w:t></w:r>${SIGN(DEL)}</w:p><w:p><w:r><w:t>Second.</w:t></w:r></w:p>`);
+    expect(counts.deleted).toBe(1);
+  });
+
+  it('an empty paragraph added or removed prints a sign: it holds nothing else that could show the change', () => {
+    expect(convert(`<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p>${mark('ins')}</w:p>${AFTER}`).xml).toBe(`<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:pPr>${INS}</w:pPr>${SIGN(INS)}</w:p>${AFTER}`);
+    expect(convert(`<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p>${mark('del')}</w:p>${AFTER}`, asWritten).xml).toBe(`<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:pPr>${DEL}</w:pPr>${SIGN(DEL)}</w:p>${AFTER}`);
+  });
+
+  it('no sign where the text just before the mark shows the same change: a whole paragraph added, removed or moved', () => {
+    expect(signs(convert(`<w:p>${mark('ins')}<w:ins w:id="2"><w:r><w:t>New clause.</w:t></w:r></w:ins></w:p>${AFTER}`).xml)).toBe(0);
+    expect(signs(convert(`<w:p>${mark('del')}<w:del w:id="2"><w:r><w:delText>Old clause.</w:delText></w:r></w:del></w:p>${AFTER}`, asWritten).xml)).toBe(0);
+    expect(signs(convert(`<w:p>${mark('ins')}<w:r><w:t>kept </w:t></w:r><w:ins w:id="2"><w:r><w:t>added at the end</w:t></w:r></w:ins></w:p>${AFTER}`).xml)).toBe(0);
+    const moved = convert(
+      `<w:p>${mark('del')}<w:moveFromRangeStart w:id="2" w:name="m"/><w:moveFrom w:id="3"><w:r><w:t>Clause.</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="2"/></w:p>` +
+        `<w:p><w:r><w:t>Kept.</w:t></w:r></w:p><w:p>${mark('ins').replace('w:id="1"', 'w:id="4"')}<w:moveToRangeStart w:id="5" w:name="m"/><w:moveTo w:id="6"><w:r><w:t>Clause.</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="5"/></w:p>${AFTER}`,
+      asWritten,
+    );
+    expect(signs(moved.xml)).toBe(0);
+    // (Each of those marks is indeed shown as changed: the cases are real ones.)
+    expect(moved.xml.match(/<w:pPr><w:rPr>/g)).toHaveLength(2);
+  });
+
+  it('a sign where the text before the mark shows a different change, or where what comes last is not text', () => {
+    // Deleted words, then a paragraph break that was added: the struck words do not show the break.
+    const mixed = convert(`<w:p>${mark('ins')}<w:r><w:t>kept </w:t></w:r><w:del w:id="2"><w:r><w:delText>dropped</w:delText></w:r></w:del></w:p>${AFTER}`, asWritten).xml;
+    expect(mixed).toContain(`<w:t>dropped</w:t></w:r>${SIGN(INS)}</w:p>${AFTER}`);
+    // An inserted tab alone draws nothing that can be relied on.
+    expect(signs(convert(`<w:p>${mark('ins')}<w:r><w:t>kept</w:t></w:r><w:ins w:id="2"><w:r><w:tab/></w:r></w:ins></w:p>${AFTER}`).xml)).toBe(1);
+    // A blank that Word would drop is no text.
+    expect(signs(convert(`<w:p>${mark('ins')}<w:r><w:t>kept</w:t></w:r><w:ins w:id="2"><w:r><w:t> </w:t></w:r></w:ins></w:p>${AFTER}`).xml)).toBe(1);
+    // Marked words, then a blank that is not marked (kept or not by Word, or a non-breaking one): the blank is what
+    // stands before the mark. (Found by the independent review: an ordinary edit, and no sign was printed.)
+    for (const blank of ['<w:t xml:space="preserve"> </w:t>', '<w:t> </w:t>', '<w:t>&#160;</w:t>', '<w:t/>']) {
+      expect(signs(convert(`<w:p>${mark('ins')}<w:ins w:id="2"><w:r><w:t>added</w:t></w:r></w:ins><w:r>${blank}</w:r></w:p>${AFTER}`).xml)).toBe(1);
+    }
+    // Marked words inside a run inside a run (a phonetic guide) are not the paragraph's own last text.
+    expect(signs(convert(`<w:p>${mark('ins')}<w:r><w:ruby><w:rt><w:ins w:id="2"><w:r><w:t>guide</w:t></w:r></w:ins></w:rt><w:rubyBase><w:ins w:id="3"><w:r><w:t>base</w:t></w:r></w:ins></w:rubyBase></w:ruby></w:r></w:p>${AFTER}`).xml)).toBe(1);
+  });
+
+  it('what prints nothing after the last text does not count: an inserted paragraph ending in a field still needs no sign', () => {
+    const field = '<w:ins w:id="2"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF a </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>4.2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:ins>';
+    expect(signs(convert(`<w:p>${mark('ins')}${field}</w:p>${AFTER}`).xml)).toBe(0);
+    // (The same paragraph with unchanged text last does get one: the case is a real one.)
+    expect(signs(convert(`<w:p>${mark('ins')}${field}<w:r><w:t> kept</w:t></w:r></w:p>${AFTER}`).xml)).toBe(1);
+  });
+
+  it('the sign takes the look of the paragraph mark (so the line keeps its height), but is never hidden and never in a symbol font', () => {
+    const { xml } = convert(`<w:p>${mark('ins', '<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/><w:b/><w:vanish/><w:sz w:val="32"/>')}<w:r><w:t>Text.</w:t></w:r></w:p>${AFTER}`);
+    expect(xml).toContain('<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:b/><w:vanish w:val="0"/><w:color w:val="0000FF"/><w:sz w:val="32"/><w:u w:val="double"/></w:rPr><w:t>¶</w:t></w:r></w:p>');
+    // A spacer line set in 1 point: its sign is set in 7, so that it can be seen; and the shading of a formatting change is not the sign's to carry.
+    const spacer = convert(`<w:p>${mark('ins', '<w:sz w:val="2"/><w:szCs w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>')}</w:p>${AFTER}`).xml;
+    expect(spacer).toContain('<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:vanish w:val="0"/><w:color w:val="0000FF"/><w:sz w:val="14"/><w:szCs w:val="14"/><w:u w:val="double"/></w:rPr><w:t>¶</w:t></w:r>');
+    const plainFont = convert(`<w:p>${mark('ins', '<w:rFonts w:ascii="Garamond" w:hAnsi="Garamond"/>')}<w:r><w:t>Text.</w:t></w:r></w:p>${AFTER}`).xml;
+    expect(plainFont).toContain('<w:rStyle w:val="RedlineParagraphSign"/><w:rFonts w:ascii="Garamond" w:hAnsi="Garamond"/>');
+  });
+
+  it('a text box inside a paragraph keeps its own account: its marked text does not stand in for the outer paragraph, nor the other way round', () => {
+    const box = (inner: string): string => `<w:r><w:pict><w:txbxContent>${inner}</w:txbxContent></w:pict></w:r>`;
+    // Outer mark added after unchanged text; the box holds inserted text: the outer paragraph still needs its sign.
+    const outer = convert(`<w:p>${mark('ins')}<w:r><w:t>Outer.</w:t></w:r>${box('<w:p><w:ins w:id="2"><w:r><w:t>in the box</w:t></w:r></w:ins></w:p>')}</w:p>${AFTER}`).xml;
+    expect(signs(outer)).toBe(1);
+    expect(outer.endsWith(`</w:pict></w:r>${SIGN(INS)}</w:p>${AFTER}`)).toBe(true);
+    // The box's own paragraph was divided; the outer paragraph is unchanged: one sign, inside the box.
+    const inner = convert(`<w:p><w:r><w:t>Outer.</w:t></w:r>${box(`<w:p>${mark('ins')}<w:r><w:t>in the box</w:t></w:r></w:p><w:p><w:r><w:t>second</w:t></w:r></w:p>`)}</w:p>`).xml;
+    expect(signs(inner)).toBe(1);
+    expect(inner).toContain(`<w:t>in the box</w:t></w:r>${SIGN(INS)}</w:p><w:p><w:r><w:t>second</w:t>`);
+  });
+
+  it('the last line of a table cell in a row that was added: a sign in an empty cell, none in a cell with words', () => {
+    const { xml } = convert(`<w:tbl><w:tr><w:trPr><w:ins w:id="5"/></w:trPr><w:tc><w:p>${mark('ins')}<w:ins w:id="2"><w:r><w:t>words</w:t></w:r></w:ins></w:p></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>`);
+    expect(signs(xml)).toBe(1);
+    expect(xml).toContain(`<w:tc><w:p><w:pPr>${INS}</w:pPr>${SIGN(INS)}</w:p></w:tc>`);
+  });
+});
+
 describe('layout options', () => {
   const replaced = '<w:p><w:r><w:t>with </w:t></w:r><w:ins w:id="1"><w:r><w:t>new</w:t></w:r></w:ins><w:del w:id="2"><w:r><w:delText>old</w:delText></w:r></w:del><w:r><w:t> care</w:t></w:r></w:p>';
 
@@ -167,6 +260,7 @@ describe('cover page', () => {
       'Text moved from here',
       'Text moved to here',
       'Text whose formatting changed',
+      '¶ A paragraph break inserted, deleted or moved (in the colour of that change)',
       'Changes',
       'Insertions: 3',
       'Deletions: 2',

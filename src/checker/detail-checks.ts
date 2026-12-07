@@ -308,6 +308,9 @@ export interface CoverExpectation {
 export const DELETED_LEGEND = { standard: 'Deleted text', alternative: 'Deleted text (shown in dark orange, because this document itself contains red struck-through text)' } as const;
 export const INSERTED_LEGEND = { standard: 'Inserted text', alternative: 'Inserted text (shown in magenta, because this document itself contains blue double-underlined text)' } as const;
 
+/** The legend's line for the sign that shows a paragraph break which came or went. */
+export const PARAGRAPH_SIGN_LEGEND = '¶ A paragraph break inserted, deleted or moved (in the colour of that change)';
+
 /** What the cover page must say when an upload came with tracked changes of its own (and must not say otherwise). */
 export const ACCEPTED_NOTE_EXPECTED = {
   original: 'Note: the original contained tracked changes. It was compared as if they had all been accepted.',
@@ -339,6 +342,7 @@ export function coverPageFailure(cover: string[], coverLooks: string[], expectat
     'Text moved from here',
     'Text moved to here',
     'Text whose formatting changed',
+    PARAGRAPH_SIGN_LEGEND,
     'Changes',
     `Insertions: ${counts.insertions}`,
     `Deletions: ${counts.deletions}`,

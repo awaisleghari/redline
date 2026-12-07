@@ -516,7 +516,7 @@ export function showPages(host: HTMLElement, view: PagesView, which: 'all' | 'ch
     if (!run) return;
     const gap = document.createElement('div');
     gap.className = 'rl-gap';
-    // (A change that shows nothing on the page, a paragraph divided in two or two joined, marks no page.)
+    // (A change that shows nothing on the page, a picture or a page break added with no words changed, marks no page.)
     const repeated = view.repeats.some((page) => page >= run!.from && page <= run!.to);
     gap.textContent = `${span(run.from, run.to)} no marked changes${repeated ? ' other than a header or footer change shown on an earlier page' : ''}`;
     run.before.before(gap);

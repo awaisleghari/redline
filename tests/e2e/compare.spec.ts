@@ -1370,14 +1370,51 @@ test.describe('the PDF of the changed pages only', () => {
     expect(await downloadReport(page)).toContain('Some text of the redline may be missing from this PDF.');
   });
 
-  test('a change that draws no mark (one paragraph divided in two, and nothing else): no page is marked, and the page says there is nothing to cut', async ({ page }) => {
-    const first = 'The Supplier shall deliver the services within thirty Business Days of the request. ';
-    const second = 'The Customer shall pay for them within thirty days of the invoice.';
-    const others = Array.from({ length: 6 }, (_, i) => ({ kind: 'p' as const, text: `Clause ${i + 1}. Nothing in this clause changes.` }));
-    const original = await buildDocx({ blocks: [...others, { kind: 'p', text: first + second }] });
-    const modified = await buildDocx({ blocks: [...others, { kind: 'p', text: first }, { kind: 'p', text: second }] });
-    await compare(page, original, modified);
-    await expect(page.locator('#changes-total')).not.toHaveText('0');
+  test('a clause divided in two with no word changed: a paragraph sign shows it, one can step to it, and its page is a changed page in the viewer and in the PDF', async ({ page }) => {
+    const errors = watchForErrors(page);
+    // Clause 150 of 300 becomes two paragraphs; every word stays as it was (the blank between the halves stays with the first).
+    const [first, second] = [`${clause(150).split(', and ')[0]!}, `, `and ${clause(150).split(', and ')[1]!}`];
+    const blocks = (divided: boolean) => Array.from({ length: 300 }, (_, i) => i + 1).flatMap((n) => (n === 150 && divided ? [first, second] : [clause(n)]).map((text) => ({ kind: 'p' as const, text })));
+    await compare(page, await buildDocx({ blocks: blocks(false) }), await buildDocx({ blocks: blocks(true) }));
+
+    // The viewer: the one change is the sign, at the end of the first half, marked as an insertion.
+    await expect(page.locator('#changes-total')).toHaveText('1');
+    const sign = page.locator('#doc .rl-ins', { hasText: '¶' });
+    await expect(sign).toHaveCount(1);
+    await expect(sign).toHaveText('¶');
+    expect(await sign.evaluate((element) => element.closest('p')?.textContent ?? '')).toBe(`${first}¶`);
+    await page.getByRole('button', { name: 'Next change' }).click();
+    await expect(page.locator('#change-counter')).toHaveText('1 / 1');
+    await expect(sign).toBeInViewport();
+    // Changed pages only: the cover page and the page of the sign.
+    await page.getByRole('button', { name: /^changed pages/ }).click();
+    const shown = await readSheets(page);
+    expect(shown.filter((sheet) => sheet.shown).length).toBe(2);
+    expect(shown.filter((sheet) => sheet.shown)[1]!.words).toContain('¶');
+    await expect(sign).toBeVisible();
+
+    // The PDF of the changed pages: the cover page and the one page on which the sign is printed.
+    const file = await download(page, 'pdf-changed');
+    await expect(page.locator('#pdf-status')).toHaveText(/^The PDF of the changed pages is ready: 2 of the PDF's \d+ pages\.$/);
+    const extract = await readPdf(file.bytes);
+    expect(extract.pages).toBe(2);
+    const kept = extract.chars.filter((char) => char.page === 2).map((char) => char.c).join('');
+    expect(kept).toContain('¶');
+    expect(kept.replace(/\s+/g, '')).toContain(first.replace(/\s+/g, ''));
+    await page.locator('#checks-toggle').click();
+    await expect(page.locator('#rl-checklist [data-passed="false"]')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test('a change that draws no mark (a page break added, and nothing else): no page is marked, and the page says there is nothing to cut', async ({ page }) => {
+    const original = await buildDocx({ blocks: Array.from({ length: 7 }, (_, i) => ({ kind: 'p' as const, text: `Clause ${i + 1}. Nothing in this clause changes.` })) });
+    // The same document with a page break typed in front of clause 7: a change, counted, that prints nothing.
+    const files = await unzip(original);
+    const xml = new TextDecoder().decode(files.get('word/document.xml')!);
+    const at = xml.lastIndexOf('<w:r>', xml.indexOf('Clause 7.'));
+    files.set('word/document.xml', new TextEncoder().encode(`${xml.slice(0, at)}<w:r><w:br w:type="page"/></w:r>${xml.slice(at)}`));
+    await compare(page, original, await zip(files));
+    await expect(page.locator('#changes-total')).toHaveText('1');
     let downloads = 0;
     page.on('download', () => downloads++);
     await pickFormat(page, 'pdf-changed');
