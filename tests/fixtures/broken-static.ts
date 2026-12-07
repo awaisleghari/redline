@@ -39,8 +39,8 @@ const DEL = '<w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr>';
 const INS = '<w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
 const SHADE = '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>';
 /** The paragraph sign as the Producer writes it at a paragraph break that was added, and the look of one at a break that was removed. */
-const SIGN_INS = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
-const SIGN_DEL = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:strike/><w:color w:val="FF0000"/></w:rPr>';
+const SIGN_INS = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:vanish w:val="0"/><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
+const SIGN_DEL = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:strike/><w:vanish w:val="0"/><w:color w:val="FF0000"/></w:rPr>';
 const SIGN_RUN = `<w:r>${SIGN_INS}<w:t>¶</w:t></w:r>`;
 
 export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
@@ -488,7 +488,14 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
     id: 'static-paragraph-sign-hidden',
     description: 'A paragraph sign is formatted as hidden text, so it is not printed.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS.replace('<w:color', '<w:vanish/><w:color')}<w:t>¶</w:t></w:r>`)),
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS.replace('<w:vanish w:val="0"/>', '<w:vanish/>')}<w:t>¶</w:t></w:r>`)),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-paragraph-sign-too-small',
+    description: 'A paragraph sign is set in 1 point, too small to be seen.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS.replace('<w:u ', '<w:sz w:val="2"/><w:u ')}<w:t>¶</w:t></w:r>`)),
     caughtBy: ['completeness'],
   },
   {

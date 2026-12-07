@@ -346,6 +346,13 @@ interface Source {
   repeatRows: string[];
   /** The colour in which a static redline shows insertions. */
   colours: ChangeColours;
+  /**
+   * The reading's own list of problems. A form of a drawing that is read only to compare it with the other form
+   * keeps its problems to itself; what is wrong with one of the redline's own additions (an old clause number, a
+   * paragraph sign) is reported here, whichever form it stands in: such a run reads as nothing, so words kept in
+   * one would otherwise be seen by nobody (review finding, Stage 9).
+   */
+  rootProblems: string[];
 }
 
 function newContext(view: View, problems: string[], source: Source): Context {
@@ -374,10 +381,13 @@ function readRun(run: XmlElement, context: Context): string {
     const styleElement = rPr && child(rPr, W, 'rStyle');
     if (styleElement && attribute(styleElement, W, 'val') === STATIC_STYLE.oldNumber && context.view !== 'all') {
       // The old number of a removed clause: shown struck through, and not part of either document's text.
-      if (kind !== 'deleted' && kind !== 'movedFrom') context.problems.push('An old clause number is not marked as deleted text.');
-      if (styles.formatOf(rPr, context.paragraphStyle) & FORMAT.hidden) context.problems.push('An old clause number is formatted as hidden text.');
-      const undefinedStyle = 'An old clause number uses a style that the document\'s style sheet does not define.';
-      if (!styles.defines(STATIC_STYLE.oldNumber) && !context.problems.includes(undefinedStyle)) context.problems.push(undefinedStyle);
+      const { rootProblems } = context.source;
+      const own = (message: string): void => {
+        if (!rootProblems.includes(message)) rootProblems.push(message);
+      };
+      if (kind !== 'deleted' && kind !== 'movedFrom') own('An old clause number is not marked as deleted text.');
+      if (styles.formatOf(rPr, context.paragraphStyle) & FORMAT.hidden) own('An old clause number is formatted as hidden text.');
+      if (!styles.defines(STATIC_STYLE.oldNumber)) own("An old clause number uses a style that the document's style sheet does not define.");
       const saved = context.meta;
       const label = inlineText(run, context);
       context.meta = saved;
@@ -391,7 +401,7 @@ function readRun(run: XmlElement, context: Context): string {
       const content = run.children.filter((c) => !w(c, 'rPr'));
       if (content.length !== 1 || !w(content[0]!, 't') || content[0]!.children.length > 0 || textOf(content[0]!) !== PARAGRAPH_SIGN) {
         const problem = 'A paragraph sign holds something other than the sign itself.';
-        if (!context.problems.includes(problem)) context.problems.push(problem);
+        if (!context.source.rootProblems.includes(problem)) context.source.rootProblems.push(problem);
       }
       return '';
     }
@@ -821,6 +831,11 @@ function readLayoutNote(paragraph: XmlElement, context: Context): void {
   problem('A layout note does not say what it should.');
 }
 
+/** Run content that prints nothing (a field's own machinery, a note of where a page last broke, the anchor of a comment). */
+const PRINTS_NOTHING = new Set(['rPr', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak', 'annotationRef', 'commentReference']);
+/** The smallest size, in half-points, at which a paragraph sign may be set: it is there to be seen. */
+const SIGN_MIN_SIZE = 14;
+
 /** The runs of a paragraph, in reading order, that are its own: not those of a text box drawn inside it. */
 function ownRuns(element: XmlElement, into: XmlElement[] = []): XmlElement[] {
   for (const c of element.children) {
@@ -841,32 +856,38 @@ function ownRuns(element: XmlElement, into: XmlElement[] = []): XmlElement[] {
  * paragraph whose mark is marked as the same change, once, and shown.
  */
 function paragraphSignProblems(paragraph: XmlElement, markKind: StaticKind | undefined, context: Context): void {
-  const { styles, colours } = context.source;
+  const { styles, colours, rootProblems } = context.source;
   const problem = (message: string): void => {
-    if (!context.problems.includes(message)) context.problems.push(message);
+    if (!rootProblems.includes(message)) rootProblems.push(message);
   };
   const runs = ownRuns(paragraph);
+  const propertiesOf = (run: XmlElement): XmlElement | undefined => child(run, W, 'rPr');
   const isSign = (run: XmlElement): boolean => {
-    const rPr = child(run, W, 'rPr');
-    const style = rPr && child(rPr, W, 'rStyle');
+    const style = propertiesOf(run) && child(propertiesOf(run)!, W, 'rStyle');
     return !!style && attribute(style, W, 'val') === STATIC_STYLE.paragraphSign;
   };
   const signs = runs.filter(isSign);
   if (signs.length === 0) {
     if (!markKind) return;
-    const lastText = [...runs].reverse().find((run) => run.children.some((c) => w(c, 't') && textOf(c) !== ''));
-    if (!lastText || staticKindOf(child(lastText, W, 'rPr'), colours) !== markKind) {
+    // What the paragraph prints last must itself be text marked as the mark is: a tab, a break or a picture after
+    // the marked words, or unmarked words (a blank will do), and the mark would show nowhere.
+    const shownText = (c: XmlElement): boolean => w(c, 't') && textOf(c) !== '';
+    const printsNothing = (c: XmlElement): boolean => (w(c, 't') && !shownText(c)) || (c.ns === W && PRINTS_NOTHING.has(c.name));
+    const last = [...runs].reverse().find((run) => run.children.some((c) => !printsNothing(c)));
+    if (!last || !last.children.some(shownText) || staticKindOf(propertiesOf(last), colours) !== markKind) {
       problem('A paragraph mark is marked as a change, with no text marked the same way before it and no paragraph sign: nothing would be printed to show that change.');
     }
     return;
   }
   if (signs.length > 1) problem('A paragraph carries more than one paragraph sign.');
   const sign = signs[signs.length - 1]!;
-  const rPr = child(sign, W, 'rPr');
+  const rPr = propertiesOf(sign);
   if (!markKind || staticKindOf(rPr, colours) !== markKind) problem('A paragraph sign stands at a paragraph mark that is not marked as the same change.');
   if (!paragraph.children.includes(sign)) problem('A paragraph sign stands inside a link or another wrapper, not at the end of its paragraph.');
   if (runs.slice(runs.indexOf(sign) + 1).some((run) => run.children.some((c) => !w(c, 'rPr')))) problem('A paragraph sign is not the last thing in its paragraph.');
   if (styles.formatOf(rPr, context.paragraphStyle) & FORMAT.hidden) problem('A paragraph sign is formatted as hidden text.');
+  const size = rPr && child(rPr, W, 'sz');
+  if (size && Number(attribute(size, W, 'val')) < SIGN_MIN_SIZE) problem('A paragraph sign is set too small to be seen.');
   if (!styles.defines(STATIC_STYLE.paragraphSign)) problem("A paragraph sign uses a style that the document's style sheet does not define.");
 }
 
@@ -983,8 +1004,15 @@ function readBlocks(container: XmlElement, context: Context): void {
         context.sections.push(node);
         context.sectionEnds.push(context.paragraphs.length);
         break;
-      default:
+      default: {
+        // Nothing else that stands between paragraphs holds text (bookmarks, range markers). A run or the like put
+        // there is not read as part of any paragraph, so it must not be let through unseen (review finding, Stage 9).
+        const stray: string[] = [];
+        allText(node, stray);
+        const problem = 'Text stands directly between the paragraphs, outside any paragraph, so whether Word shows it cannot be verified.';
+        if ((w(node, 'r') || stray.length > 0) && !context.problems.includes(problem)) context.problems.push(problem);
         break;
+      }
     }
   }
   flushPending(context);
@@ -1086,7 +1114,7 @@ export function readStories(pkg: DocxPackage, view: View, markup: Markup = 'trac
     return { stories, partsRead, noteIdsRead, problems, links, inks, otherForms, missingShapeTypes: [...shapeTypes.used].filter((id) => !shapeTypes.defined.has(id)).sort(), cover, coverLooks, repeatRows, layout, colours };
   }
   partsRead.add(main);
-  const shared = { pkg, partsRead, links, inks, otherForms, shapeTypes, markup, styles: new Styles(pkg, main), numbering: new Numbering(pkg, main), repeatRows, colours };
+  const shared = { pkg, partsRead, links, inks, otherForms, shapeTypes, markup, styles: new Styles(pkg, main), numbering: new Numbering(pkg, main), repeatRows, colours, rootProblems: problems };
 
   if (markup === 'static' && view !== 'all') {
     // The cover page: the leading paragraphs in the cover styles. It is the

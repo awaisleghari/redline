@@ -32,9 +32,16 @@ export const PARAGRAPH_SIGN_STYLE = 'RedlineParagraphSign';
 export const PARAGRAPH_SIGN = '¶';
 /** Run content that prints nothing: a run holding only these does not count as the last thing printed in a paragraph. */
 const PRINTS_NOTHING = new Set(['rPr', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak', 'annotationRef', 'commentReference']);
-/** Looks of a paragraph mark that the sign must not take: hidden text would hide it, and a symbol font would print another sign. */
-const NOT_FOR_THE_SIGN = new Set(['rStyle', 'vanish', 'webHidden', 'specVanish']);
+/**
+ * Looks of a paragraph mark that the sign must not take: hidden text would hide it, a symbol font would print
+ * another sign, and shading is how the redline marks a change of formatting (the sign is not one).
+ */
+const NOT_FOR_THE_SIGN = new Set(['rStyle', 'vanish', 'webHidden', 'specVanish', 'shd']);
 const SYMBOL_FONT = /symbol|dings|dingbat|marlett/i;
+/** The smallest size, in half-points, at which the sign is printed (a spacer line may be set in 1 point; a sign must be seen). */
+const SIGN_MIN_SIZE = 14;
+/** Text that Word shows: not empty, and not a blank that Word drops for want of xml:space="preserve". */
+const isShownText = (c: Element): boolean => isW(c, 't') && ((c.textContent ?? '').trim() !== '' || (c.getAttribute('xml:space') === 'preserve' && (c.textContent ?? '') !== ''));
 
 export type ChangeKind = 'inserted' | 'deleted' | 'movedFrom' | 'movedTo';
 
@@ -500,6 +507,12 @@ class PartConverter {
       const symbolFont = c.localName === 'rFonts' && Array.from({ length: c.attributes.length }, (_, i) => c.attributes.item(i)!.value).some((font) => SYMBOL_FONT.test(font));
       if (NOT_FOR_THE_SIGN.has(c.localName!) || symbolFont) rPr.removeChild(c);
     }
+    // Shown whatever the paragraph's style says (a style of hidden drafting notes would hide it), and large enough to see.
+    setRunProperty(rPr, 'vanish', { val: '0' });
+    for (const size of ['sz', 'szCs']) {
+      const stated = childW(rPr, size)?.getAttributeNS(W, 'val');
+      if (stated && Number(stated) < SIGN_MIN_SIZE) setRunProperty(rPr, size, { val: String(SIGN_MIN_SIZE) });
+    }
     const style = make('rStyle');
     style.setAttributeNS(W, `${prefix}:val`, PARAGRAPH_SIGN_STYLE);
     rPr.insertBefore(style, rPr.firstChild);
@@ -657,11 +670,14 @@ class PartConverter {
     }
     if (kind) applyChangeStyle(runProperties(run), kind, this.options);
     if (hasContent) this.tokens.push(kind ?? 'unchanged');
+    // What this run prints, for the paragraph's account of what it printed last (see addParagraphSign). A run holding
+    // only a blank counts: it is what stands before the mark. A run inside this one (a phonetic guide) does not.
+    const before = this.lastPrinted;
     const printed = elementChildren(run).filter((c) => !isW(c) || !PRINTS_NOTHING.has(c.localName!));
-    const text = printed.some((c) => isW(c, 't') && (c.textContent ?? '').trim() !== ''); // (as Word shows it: a blank it would drop is no text)
-    if (text || printed.some((c) => !isW(c, 't'))) this.lastPrinted = { kind, text };
+    const mine = printed.length > 0 ? { kind, text: printed.some(isShownText) } : undefined;
     // Text boxes and other nested content inside the run.
     for (const child of elementChildren(run)) if (!isW(child, 'rPr')) this.convert(child, kind);
+    this.lastPrinted = mine ?? before;
   }
 
   private visitParagraph(paragraph: Element, kind: ChangeKind | undefined): void {

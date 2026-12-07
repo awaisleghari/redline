@@ -94,7 +94,8 @@ describe('static redline conversion', () => {
 });
 
 describe('the sign of a paragraph mark that came or went', () => {
-  const SIGN = (look: string): string => `<w:r>${look.replace('<w:rPr>', '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/>')}<w:t>¶</w:t></w:r>`;
+  // The sign: the look of its mark, in its own style, and said to be shown whatever the paragraph's style says.
+  const SIGN = (look: string): string => `<w:r>${look.replace('<w:rPr>', '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/>').replace('<w:color', '<w:vanish w:val="0"/><w:color')}<w:t>¶</w:t></w:r>`;
   const mark = (flag: string, more = ''): string => `<w:pPr><w:rPr><w:${flag} w:id="1"/>${more}</w:rPr></w:pPr>`;
   /** (The last paragraph mark of the text can neither come nor go, so each case is followed by a paragraph that stays.) */
   const AFTER = '<w:p><w:r><w:t>After.</w:t></w:r></w:p>';
@@ -140,6 +141,13 @@ describe('the sign of a paragraph mark that came or went', () => {
     expect(signs(convert(`<w:p>${mark('ins')}<w:r><w:t>kept</w:t></w:r><w:ins w:id="2"><w:r><w:tab/></w:r></w:ins></w:p>${AFTER}`).xml)).toBe(1);
     // A blank that Word would drop is no text.
     expect(signs(convert(`<w:p>${mark('ins')}<w:r><w:t>kept</w:t></w:r><w:ins w:id="2"><w:r><w:t> </w:t></w:r></w:ins></w:p>${AFTER}`).xml)).toBe(1);
+    // Marked words, then a blank that is not marked (kept or not by Word, or a non-breaking one): the blank is what
+    // stands before the mark. (Found by the independent review: an ordinary edit, and no sign was printed.)
+    for (const blank of ['<w:t xml:space="preserve"> </w:t>', '<w:t> </w:t>', '<w:t>&#160;</w:t>', '<w:t/>']) {
+      expect(signs(convert(`<w:p>${mark('ins')}<w:ins w:id="2"><w:r><w:t>added</w:t></w:r></w:ins><w:r>${blank}</w:r></w:p>${AFTER}`).xml)).toBe(1);
+    }
+    // Marked words inside a run inside a run (a phonetic guide) are not the paragraph's own last text.
+    expect(signs(convert(`<w:p>${mark('ins')}<w:r><w:ruby><w:rt><w:ins w:id="2"><w:r><w:t>guide</w:t></w:r></w:ins></w:rt><w:rubyBase><w:ins w:id="3"><w:r><w:t>base</w:t></w:r></w:ins></w:rubyBase></w:ruby></w:r></w:p>${AFTER}`).xml)).toBe(1);
   });
 
   it('what prints nothing after the last text does not count: an inserted paragraph ending in a field still needs no sign', () => {
@@ -151,7 +159,10 @@ describe('the sign of a paragraph mark that came or went', () => {
 
   it('the sign takes the look of the paragraph mark (so the line keeps its height), but is never hidden and never in a symbol font', () => {
     const { xml } = convert(`<w:p>${mark('ins', '<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/><w:b/><w:vanish/><w:sz w:val="32"/>')}<w:r><w:t>Text.</w:t></w:r></w:p>${AFTER}`);
-    expect(xml).toContain('<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:b/><w:color w:val="0000FF"/><w:sz w:val="32"/><w:u w:val="double"/></w:rPr><w:t>¶</w:t></w:r></w:p>');
+    expect(xml).toContain('<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:b/><w:vanish w:val="0"/><w:color w:val="0000FF"/><w:sz w:val="32"/><w:u w:val="double"/></w:rPr><w:t>¶</w:t></w:r></w:p>');
+    // A spacer line set in 1 point: its sign is set in 7, so that it can be seen; and the shading of a formatting change is not the sign's to carry.
+    const spacer = convert(`<w:p>${mark('ins', '<w:sz w:val="2"/><w:szCs w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>')}</w:p>${AFTER}`).xml;
+    expect(spacer).toContain('<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:vanish w:val="0"/><w:color w:val="0000FF"/><w:sz w:val="14"/><w:szCs w:val="14"/><w:u w:val="double"/></w:rPr><w:t>¶</w:t></w:r>');
     const plainFont = convert(`<w:p>${mark('ins', '<w:rFonts w:ascii="Garamond" w:hAnsi="Garamond"/>')}<w:r><w:t>Text.</w:t></w:r></w:p>${AFTER}`).xml;
     expect(plainFont).toContain('<w:rStyle w:val="RedlineParagraphSign"/><w:rFonts w:ascii="Garamond" w:hAnsi="Garamond"/>');
   });

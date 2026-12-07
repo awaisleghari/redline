@@ -492,9 +492,14 @@ describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
       return pages[0]!;
     };
     expect([pageOf('Clause100.'), pageOf('Clause200.')]).toContain(signs[0]!.page);
-    // The PDF check asked for them: they are part of what the redline prints.
+    // The PDF check counts them with the letters: the PDF passes, and a PDF of the same redline without its signs does not.
     const complete = await checkPdfComplete({ staticRedline: redline, pdf });
     expect(complete.checks.filter((c) => !c.passed)).toEqual([]);
+    const files = await unzip(redline);
+    files.set('word/document.xml', new TextEncoder().encode(xml.replace(/<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/>(?:(?!<\/w:r>).)*<\/w:r>/g, '')));
+    const lacking = await checkPdfComplete({ staticRedline: redline, pdf: await convert(await zip(files)) });
+    expect(lacking.passed).toBe(false);
+    expect(lacking.checks.find((c) => !c.passed)!.failure!.found).toContain('¶');
     // Changed pages: the cover page and the pages of the two signs, and nothing else is marked in the whole document.
     const made = await makeChangedPagesPdf(pdf, redline);
     expect(made.kept).toEqual([1, ...new Set(signs.map((char) => char.page))]);
@@ -503,8 +508,8 @@ describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
     expect(report.checks.filter((c) => !c.passed)).toEqual([]);
     // By hand: the page of the first sign left out is a changed page left out.
     const without = [1, made.kept[2]!];
-    const lacking = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, without, { text: lineFor(pageList(without), made.total), y: 300 }) });
-    expect(lacking.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['changed-pages-kept']);
+    const dropped = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, without, { text: lineFor(pageList(without), made.total), y: 300 }) });
+    expect(dropped.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['changed-pages-kept']);
   }, 180_000);
 
   it.each(converters)('$converter: for every generated pair, every PDF test document and the 100-page contract, the file is cut and the Checker passes it', async ({ convert }) => {
