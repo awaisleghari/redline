@@ -24,9 +24,15 @@ Then open the address it prints (normally http://localhost:5173). The site has
 three screens: the landing page (`/`), the workspace (`/app`) and the docs
 (`/docs`). In the workspace, add an original and a modified `.docx` and press
 create redline. The page shows the redline, a summary of the changes and the
-checks, and offers three downloads from one button: a PDF, a Word file with the
-static (Litera-style) redline, and a Word file with tracked changes. Each is
-offered only if every check on it passed.
+checks, and offers four downloads from one button: a PDF, a PDF of the changed
+pages only, a Word file with the static (Litera-style) redline, and a Word file
+with tracked changes. Each is offered only if every check on it passed.
+
+The viewer shows the redline as the pages of the document itself, in its own
+fonts and layout, laid out in the browser; a switch shows only the pages that
+hold a change. The PDF of the changed pages is cut from the PDF in the browser
+(`src/producer/changed-pages.ts`) and checked by the Checker
+(`src/checker/changed-pages.ts`) before it is offered.
 
 The docs articles are plain files, one per article, in
 `src/app/docs/articles/` (see the README there). The design the screens are
@@ -235,3 +241,13 @@ this repository's own code:
 - Fonts: Liberation, Carlito, Caladea and DejaVu from Ubuntu's packages, the
   fonts OnlyOffice ships, and Gelasio (SIL Open Font License; the licence is in
   `pdf-container/fonts/gelasio/OFL.txt`).
+
+Fonts the site itself serves to the viewer, for documents whose fonts the
+reader's computer lacks (`public/fonts/standins/`): Liberation Sans, Serif and
+Mono, Carlito, Caladea and Gelasio, unmodified, as WOFF2 files, under the SIL
+Open Font License (`public/fonts/standins/OFL.txt`, with each font's copyright
+notice).
+
+Libraries of note: `docxodus` (MIT; the compare engine and the viewer's page
+layout), `pdf-lib` (MIT; cuts the changed-pages PDF) and PDF.js (Apache-2.0;
+the Checker's reading of PDFs).

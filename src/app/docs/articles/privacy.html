@@ -11,7 +11,10 @@ icon: lock
 <p>Both documents are read and compared inside your browser. They are not uploaded, and nothing about them is sent anywhere.</p>
 
 <h2 id="pv-pdf">When you make a PDF</h2>
-<p>This is the one exception. The static redline is sent to the redline server to be converted into a PDF, and it is deleted there immediately afterwards. Nothing about it is kept. The Word downloads never leave your browser.</p>
+<p>This is the one exception. The static redline is sent to the redline server to be converted into a PDF, and it is deleted there immediately afterwards. Nothing about it is kept. The Word downloads never leave your browser. The PDF of the changed pages only is cut from that PDF inside your browser: nothing more is sent to make it.</p>
+
+<h2 id="pv-fonts">Fonts</h2>
+<p>The redline is shown in the document's own fonts. If your computer lacks one of them, the page fetches an open look-alike font from the redline site itself (never from anywhere else). That request names the font file, for example the stand-in for Calibri, and nothing else: no text, no file name, nothing from the document.</p>
 
 <h2 id="pv-else">Everything else</h2>
 <ul>
