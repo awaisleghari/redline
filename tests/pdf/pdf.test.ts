@@ -468,6 +468,45 @@ describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
     expect(silent.checks[1]!.failure?.message).toMatch(/^What the first page of the changed-pages PDF says it holds is not what it holds/);
   }, 180_000);
 
+  it.each(converters)('$converter: a clause divided in two and two joined, with no word changed: each paragraph sign is printed and its page is a changed page', async ({ convert }) => {
+    // Clause 100 becomes two paragraphs and clauses 200 and 201 become one; every word stays as it was.
+    const [first, second] = [`${clause(100).split(', and ')[0]!}, `, `and ${clause(100).split(', and ')[1]!}`];
+    const blocks = (after: boolean) =>
+      Array.from({ length: 300 }, (_, i) => i + 1).flatMap((n) => {
+        if (n === 100 && after) return [first, second];
+        if (n === 200 && after) return [`${clause(200)} ${clause(201)}`];
+        if (n === 201 && after) return [];
+        return [n === 200 ? `${clause(200)} ` : clause(n)];
+      }).map((text) => ({ kind: 'p' as const, text }));
+    const redline = await staticRedline(await buildDocx({ blocks: blocks(false) }), await buildDocx({ blocks: blocks(true) }));
+    const xml = new TextDecoder().decode((await unzip(redline)).get('word/document.xml')!);
+    expect(xml.match(/<w:rStyle w:val="RedlineParagraphSign"\/>/g)).toHaveLength(2);
+    const pdf = await convert(redline);
+    const reading = await readPdf(pdf);
+    // The two signs are printed, in the colours of an insertion and of a deletion, each after its clause.
+    const signs = reading.chars.filter((char) => char.c === '¶' && char.page > 1);
+    expect(signs.map((char) => char.color)).toEqual(['0000FF', 'FF0000']);
+    const pageOf = (words: string): number => {
+      const pages = Array.from({ length: reading.pages }, (_, i) => i + 1).filter((n) => reading.chars.filter((char) => char.page === n).map((char) => char.c).join('').includes(words));
+      expect(pages.length).toBeGreaterThanOrEqual(1);
+      return pages[0]!;
+    };
+    expect([pageOf('Clause100.'), pageOf('Clause200.')]).toContain(signs[0]!.page);
+    // The PDF check asked for them: they are part of what the redline prints.
+    const complete = await checkPdfComplete({ staticRedline: redline, pdf });
+    expect(complete.checks.filter((c) => !c.passed)).toEqual([]);
+    // Changed pages: the cover page and the pages of the two signs, and nothing else is marked in the whole document.
+    const made = await makeChangedPagesPdf(pdf, redline);
+    expect(made.kept).toEqual([1, ...new Set(signs.map((char) => char.page))]);
+    expect(made.kept.length).toBe(3);
+    const report = await checkChangedPages({ staticRedline: redline, pdf, changedPages: made.pdf });
+    expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+    // By hand: the page of the first sign left out is a changed page left out.
+    const without = [1, made.kept[2]!];
+    const lacking = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, without, { text: lineFor(pageList(without), made.total), y: 300 }) });
+    expect(lacking.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['changed-pages-kept']);
+  }, 180_000);
+
   it.each(converters)('$converter: for every generated pair, every PDF test document and the 100-page contract, the file is cut and the Checker passes it', async ({ convert }) => {
     const documents = [
       ...(await Promise.all(ALL_PAIR_SPECS.map(async (spec) => ({ id: spec.id, ...(await buildPair(spec)) })))),
