@@ -811,7 +811,12 @@ test.describe('the pages', () => {
     // The header's change is one change still, and stepping to it shows it on a page that is in view.
     const stops = Number((await page.locator('#change-counter').textContent())!.split(' / ')[1]);
     expect(stops).toBe(Number(await page.locator('#changes-total').textContent()));
-    await expect(page.locator('#doc [data-chg="1"]').first()).toBeInViewport();
+    for (let pressed = 1; pressed <= stops; pressed++) {
+      await page.getByRole('button', { name: 'Next change' }).click();
+      const n = (pressed % stops) + 1;
+      await expect(page.locator('#change-counter')).toHaveText(`${n} / ${stops}`);
+      await expect(page.locator(`#doc [data-chg="${n}"]`).first()).toBeInViewport();
+    }
   });
 
   test('with no change in the documents there are no changed pages to show', async ({ page }) => {
@@ -1295,7 +1300,7 @@ test.describe('the PDF of the changed pages only', () => {
     // And the check report that can be kept covers it.
     const report = await downloadReport(page);
     expect(report).toContain('Output: PDF of the changed pages only\nOverall: all checks passed');
-    expect(report).toContain('Every page of the PDF on which a change is marked is in the changed-pages PDF: passed');
+    expect(report).toContain('Every page of the PDF on which a change is marked is in the changed-pages PDF (for a change in a header or footer: the first page it appears on): passed');
     expect(errors).toEqual([]);
   });
 
