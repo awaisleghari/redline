@@ -444,7 +444,8 @@ describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
     const reading = await readPdf(pdf);
     // Every page after the cover prints the changed header and footer: text in the colours of a change on each.
     expect(await pagesWithChangedText(pdf)).toEqual(Array.from({ length: reading.pages - 1 }, (_, i) => i + 2));
-    const inText = [...new Set(reading.chars.filter((char) => char.page > 1 && char.color !== '000000' && char.y > 100 && char.y < 740).map((char) => char.page))];
+    // (The margins are 72 points: the header's line stands above them, the footer's below, the text between.)
+    const inText = [...new Set(reading.chars.filter((char) => char.page > 1 && char.color !== '000000' && char.y > 72 && char.y < 770).map((char) => char.page))];
     expect(inText.length).toBeGreaterThanOrEqual(1);
     expect(inText[0]).toBeGreaterThan(3);
     const made = await makeChangedPagesPdf(pdf, redline);
