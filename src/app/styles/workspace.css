@@ -76,6 +76,7 @@ a:hover { color: #F4F4F2; }
 .rl-item:not([aria-checked='true']) .rl-tick { display: none; }
 .rl-menurule { height: 1px; background: rgba(255,255,255,0.07); margin: 6px 4px; }
 .rl-menunote { margin: 0; padding: 6px 10px 8px; font-size: 12px; line-height: 1.45; color: #8B9099; }
+#pdf-status[data-state='note'] { color: #8B9099; }
 #pdf-status[data-state='done'], #pdf-status[data-state='working'] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .rl-checksbtn { height: 38px; width: 100%; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.07); background: #131418; color: #F4F4F2; text-align: left; }

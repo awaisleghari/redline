@@ -1,6 +1,6 @@
 /** Page-side handle on the Checker's Web Worker. */
-import type { CheckInput, CheckReport, PdfCheckInput, StaticCheckInput } from './index';
-import type { CheckRequest, CheckResponse, PdfCheckRequest } from './protocol';
+import type { ChangedPagesCheckInput, CheckInput, CheckReport, PdfCheckInput, StaticCheckInput } from './index';
+import type { ChangedPagesCheckRequest, CheckRequest, CheckResponse, PdfCheckRequest } from './protocol';
 
 interface Pending {
   resolve: (report: CheckReport) => void;
@@ -57,6 +57,15 @@ export class CheckerClient {
   /** Is all of the redline's text in the PDF? */
   checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
     return this.sendPdf('check-pdf-complete', input);
+  }
+
+  /** Does the changed-pages PDF hold every page on which a change is marked, and only true pages of the PDF? */
+  checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
+    const request: ChangedPagesCheckRequest = { type: 'check-changed-pages', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf), changedPages: copy(input.changedPages) };
+    return new Promise<CheckReport>((resolve, reject) => {
+      this.pending.set(request.id, { resolve, reject });
+      this.worker.postMessage(request, [request.staticRedline, request.pdf, request.changedPages]);
+    });
   }
 
   private sendPdf(type: PdfCheckRequest['type'], input: PdfCheckInput): Promise<CheckReport> {

@@ -21,4 +21,12 @@ export interface PdfCheckRequest {
   pdf: ArrayBuffer;
 }
 
+export interface ChangedPagesCheckRequest {
+  type: 'check-changed-pages';
+  id: number;
+  staticRedline: ArrayBuffer;
+  pdf: ArrayBuffer;
+  changedPages: ArrayBuffer;
+}
+
 export type CheckResponse = { type: 'checked'; id: number; report: CheckReport } | { type: 'check-crashed'; id: number; message: string };

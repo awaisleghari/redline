@@ -16,6 +16,13 @@ export interface StaticResult {
   counts: { insertions: number; deletions: number; moves: number; formattingChanges: number };
 }
 
+export interface ChangedPagesResult {
+  pdf: Uint8Array;
+  /** The pages of the full PDF it holds, from 1, in order. The first is the cover page. */
+  kept: number[];
+  total: number;
+}
+
 export interface StaticDetails {
   originalName: string;
   modifiedName: string;
@@ -88,6 +95,16 @@ export class CompareClient {
     );
     if (response.type !== 'rendered') throw new Error('The viewer gave an unexpected reply.');
     return response.html;
+  }
+
+  /** The changed-pages PDF: the cover page of the PDF and the pages on which a change is marked. Cut here, in the browser. */
+  async changedPages(pdf: Uint8Array): Promise<ChangedPagesResult> {
+    const response = await this.send(
+      (id) => ({ type: 'changed-pages', id, pdf: copy(pdf) }),
+      (request) => (request.type === 'changed-pages' ? [request.pdf] : []),
+    );
+    if (response.type !== 'changed-pages-made') throw new Error('The compare engine gave an unexpected reply.');
+    return { pdf: new Uint8Array(response.pdf), kept: response.kept, total: response.total };
   }
 
   terminate(): void {

@@ -6,7 +6,7 @@
  * page offers for download, and shows in the viewer, only files it was handed.
  */
 import { makePrintCopy } from './producer/print-copy';
-import { ProducerError, runComparison, runPdf, type FlowResult } from './app/flow';
+import { ProducerError, runChangedPages, runComparison, runPdf, type FlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
 import { buildRedline, clear, contentOf, fit, layOut, showPages, type PagesView, type RedlineModel } from './app/redline-view';
@@ -24,10 +24,10 @@ function element<T extends HTMLElement>(id: string): T {
 const setHidden = (id: string, hidden: boolean): void => void document.getElementById(id)!.toggleAttribute('hidden', hidden);
 
 type Role = 'original' | 'modified';
-type Format = 'pdf' | 'static' | 'tracked';
+type Format = 'pdf' | 'pdf-changed' | 'static' | 'tracked';
 type Stage = 'idle' | 'loading' | 'done';
 const ROLES = ['original', 'modified'] as const;
-const FORMATS = ['pdf', 'static', 'tracked'] as const;
+const FORMATS = ['pdf', 'pdf-changed', 'static', 'tracked'] as const;
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_ENDPOINT = '/api/pdf';
 /** The creating screen stays up at least this long, so it does not just flash. */
@@ -63,6 +63,12 @@ interface Released {
   pdf?: Uint8Array;
   /** The PDF was asked for and was withheld, or could not be made. */
   pdfFailed: boolean;
+  /** The changed-pages PDF: the cover page of the PDF and the pages on which a change is marked. Here only if the Checker passed it. */
+  changedPages?: Uint8Array;
+  /** Why the changed-pages PDF is not on offer: a check on it failed, or no page has a change marked on it. */
+  changedPagesOff?: 'withheld' | 'none';
+  /** The redline holds at least one change (as counted on a static redline the Checker passed). */
+  hasChanges: boolean;
 }
 let released: Released | undefined;
 let model: RedlineModel | undefined;
@@ -175,8 +181,9 @@ function clearResults(): void {
   if (link.href) URL.revokeObjectURL(link.href);
   link.removeAttribute('href');
   link.hidden = true;
-  for (const kind of ['static', 'tracked', 'pdf']) element(`report-${kind}`).replaceChildren();
+  for (const kind of ['static', 'tracked', 'pdf', 'changed']) element(`report-${kind}`).replaceChildren();
   setHidden('group-pdf', true);
+  setHidden('group-changed', true);
   setHidden('tracked-notice', true);
   pdfStatus.textContent = '';
   pdfStatus.dataset.state = '';
@@ -273,7 +280,7 @@ function save(data: Uint8Array | string, type: string, name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-const DOWNLOAD_LABEL: Record<Format, string> = { pdf: 'download pdf', static: 'download word · static', tracked: 'download word · tracked' };
+const DOWNLOAD_LABEL: Record<Format, string> = { pdf: 'download pdf', 'pdf-changed': 'download pdf · changed pages', static: 'download word · static', tracked: 'download word · tracked' };
 const menuItem = (which: Format): HTMLButtonElement => menu.querySelector<HTMLButtonElement>(`[data-format="${which}"]`)!;
 
 /** A format whose checks failed is not offered. The PDF is made from the static redline, so it needs that one's checks too. */
@@ -281,12 +288,22 @@ function blocked(which: Format): boolean {
   if (!released) return true;
   if (which === 'tracked') return !released.tracked;
   if (which === 'static') return !released.staticRedline;
+  if (which === 'pdf-changed') return !released.staticRedline || released.pdfFailed || !released.hasChanges || released.changedPagesOff !== undefined;
   return !released.staticRedline || released.pdfFailed;
+}
+/** Why a format is not offered, in a few words. */
+function whyBlocked(which: Format): string {
+  if (which === 'pdf-changed' && released?.staticRedline && !released.pdfFailed) {
+    if (!released.hasChanges) return 'Not offered: the redline has no changes';
+    if (released.changedPagesOff === 'none') return 'Not offered: no page has a change marked on it';
+  }
+  return 'Not offered: a check failed';
 }
 /** The format the main button downloads: the remembered one, or the first that is offered. */
 const offered = (): Format | undefined => (!blocked(format) ? format : FORMATS.find((which) => !blocked(which)));
 
 let makingPdf = false;
+let cuttingPages = false;
 function renderExport(): void {
   const current = offered();
   for (const which of FORMATS) {
@@ -294,12 +311,12 @@ function renderExport(): void {
     const sub = item.querySelector<HTMLElement>('.rl-itemsub')!;
     item.disabled = blocked(which);
     item.setAttribute('aria-checked', String(which === current));
-    sub.textContent = blocked(which) ? 'Not offered: a check failed' : sub.dataset.sub!;
+    sub.textContent = blocked(which) ? whyBlocked(which) : sub.dataset.sub!;
   }
   downloadButton.disabled = !current || running;
-  setHidden('download-icon', makingPdf);
-  setHidden('download-spinner', !makingPdf);
-  element('download-label').textContent = makingPdf ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}` : DOWNLOAD_LABEL[current ?? format];
+  setHidden('download-icon', makingPdf || cuttingPages);
+  setHidden('download-spinner', !(makingPdf || cuttingPages));
+  element('download-label').textContent = makingPdf ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}` : cuttingPages ? 'preparing changed pages' : DOWNLOAD_LABEL[current ?? format];
   downloadButton.dataset.format = current ?? '';
 }
 
@@ -414,6 +431,58 @@ async function makePdf(): Promise<void> {
 }
 
 /**
+ * The changed-pages PDF: the cover page of the PDF and the pages on which a change is marked, cut from the PDF here
+ * in the browser (nothing more is sent anywhere). It is offered only if the Checker, reading both PDFs for itself,
+ * finds every page with a marked change in it and every page of it true to the PDF.
+ */
+async function makeChangedPages(): Promise<void> {
+  const current = released;
+  if (!current?.staticRedline || !current.pdf || running || current.changedPages || current.changedPagesOff) return;
+  const [staticRedline, pdf] = [current.staticRedline, current.pdf];
+  running = true;
+  cuttingPages = true;
+  render();
+  renderExport();
+  pdfStatus.dataset.state = 'working';
+  pdfStatus.textContent = 'Preparing the PDF of the changed pages.';
+  try {
+    const made = await runChangedPages(staticRedline, pdf, { cut: (file) => producer.changedPages(file), check: (input) => checker.checkChangedPages(input) });
+    if (released !== current) return;
+    if (made.none) {
+      current.changedPagesOff = 'none';
+      pdfStatus.dataset.state = 'note';
+      pdfStatus.textContent = 'No page of the PDF has a change marked on it, so there is no changed-pages PDF to make. The full PDF is still offered.';
+      return;
+    }
+    reports = [...reports.filter((report) => report.output !== 'changed-pages-pdf'), made.report];
+    showReport('changed', made.report);
+    setHidden('group-changed', false);
+    refreshReportLink();
+    renderChecksSummary();
+    if (made.file && made.pages) {
+      current.changedPages = made.file;
+      pdfStatus.dataset.state = 'done';
+      pdfStatus.textContent = `The PDF of the changed pages is ready: ${made.pages.kept} of the PDF's ${made.pages.total} pages.`;
+    } else {
+      current.changedPagesOff = 'withheld';
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = 'The PDF of the changed pages was withheld, because a check on it failed (see the checks). The full PDF is still offered.';
+      setChecksOpen(true);
+    }
+  } catch (error) {
+    if (released === current) {
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = `Something went wrong while making the PDF of the changed pages. (${error instanceof Error ? error.message : String(error)})`;
+    }
+  } finally {
+    running = false;
+    cuttingPages = false;
+    render();
+    renderExport();
+  }
+}
+
+/**
  * How long the PDF usually takes, in seconds, for a redline of this much text. Measured on the converter under the
  * live server's limits (18 real contracts of 30,000 to 390,000 characters, 2 December 2026): about 4 seconds plus one
  * for every 12,000 characters, within a third either way; two more are allowed for the journey there and back.
@@ -461,6 +530,11 @@ downloadButton.addEventListener('click', async () => {
   else if (which === 'pdf') {
     if (!current.pdf) await makePdf();
     if (released === current && current.pdf) save(current.pdf, 'application/pdf', 'redline.pdf');
+  } else if (which === 'pdf-changed') {
+    // It is cut from the full PDF, which is made first if it has not been.
+    if (!current.pdf) await makePdf();
+    if (released === current && current.pdf && !current.changedPages) await makeChangedPages();
+    if (released === current && current.changedPages) save(current.changedPages, 'application/pdf', 'redline-changed-pages.pdf');
   }
 });
 
@@ -473,7 +547,7 @@ const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" role="img" aria-l
 let reports: CheckReport[] = [];
 let reportContext: { originalName: string; modifiedName: string; when: Date } | undefined;
 
-function showReport(kind: 'tracked' | 'static' | 'pdf', report: CheckReport): void {
+function showReport(kind: 'tracked' | 'static' | 'pdf' | 'changed', report: CheckReport): void {
   const list = element<HTMLUListElement>(`report-${kind}`);
   list.replaceChildren();
   for (const check of report.checks) {
@@ -688,7 +762,7 @@ new ResizeObserver(() => fit(doc)).observe(viewer);
 // ---------- showing a finished comparison ----------
 
 async function show(result: FlowResult, names: { originalName: string; modifiedName: string }, when: Date): Promise<void> {
-  released = { tracked: result.tracked.file, staticRedline: result.staticRedline.file, pdfFailed: false };
+  released = { tracked: result.tracked.file, staticRedline: result.staticRedline.file, pdfFailed: false, hasChanges: !!result.counts && Object.values(result.counts).some((count) => count > 0) };
   showReport('tracked', result.tracked.report);
   showReport('static', result.staticRedline.report);
   reports = [result.staticRedline.report, result.tracked.report];

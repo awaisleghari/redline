@@ -145,6 +145,11 @@
                 <span class="rl-itemtext"><span class="rl-itemlabel">pdf</span><span class="rl-itemsub" data-sub="Static redline, ready to share">Static redline, ready to share</span></span>
                 <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
               </button>
+              <button class="rl-btn rl-item" type="button" role="menuitemradio" aria-checked="false" data-format="pdf-changed" tabindex="-1">
+                <span class="rl-tag" aria-hidden="true" style="color: #FF8E90">PDF</span>
+                <span class="rl-itemtext"><span class="rl-itemlabel">pdf · changed pages</span><span class="rl-itemsub" data-sub="Cover page and the pages with changes">Cover page and the pages with changes</span></span>
+                <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
+              </button>
               <button class="rl-btn rl-item" type="button" role="menuitemradio" aria-checked="false" data-format="static" tabindex="-1">
                 <span class="rl-tag" aria-hidden="true" style="color: #A9C1FF">DOC</span>
                 <span class="rl-itemtext"><span class="rl-itemlabel">word · static redline</span><span class="rl-itemsub" data-sub="Marked up, no tracked changes">Marked up, no tracked changes</span></span>
@@ -156,7 +161,7 @@
                 <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
               </button>
               <div class="rl-menurule"></div>
-              <p class="rl-menunote" id="pdf-note">A format is offered only when every check on it has passed. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.</p>
+              <p class="rl-menunote" id="pdf-note">A format is offered only when every check on it has passed. Making a PDF sends the static redline to our server, where it is deleted straight after conversion. The changed-pages PDF is cut from that PDF in your browser.</p>
             </div>
           </div>
           <p class="rl-sloterror" id="withheld-note" hidden></p>
@@ -183,6 +188,10 @@
             <div class="rl-checkgroup" id="group-pdf" hidden>
               <div class="rl-checkhead"><span class="rl-checktitle" id="heading-pdf">pdf</span><span class="rl-verdict" id="verdict-pdf"></span></div>
               <ul class="rl-report" id="report-pdf" aria-labelledby="heading-pdf"></ul>
+            </div>
+            <div class="rl-checkgroup" id="group-changed" hidden>
+              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-changed">pdf · changed pages</span><span class="rl-verdict" id="verdict-changed"></span></div>
+              <ul class="rl-report" id="report-changed" aria-labelledby="heading-changed"></ul>
             </div>
             <a class="rl-reportlink" id="download-report" download="redline-check-report.txt" hidden>Download the check report</a>
           </div>

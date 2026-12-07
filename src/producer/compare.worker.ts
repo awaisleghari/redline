@@ -65,6 +65,13 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
       // Prepared for real pages: the page lays it out with the engine's own page layout (src/app/redline-view.ts).
       const html = await convertDocxToHtml(new Uint8Array(request.docx), { renderHeadersAndFooters: true, renderFootnotesAndEndnotes: true, paginationMode: PaginationMode.Paginated });
       response = { type: 'rendered', id: request.id, html };
+    } else if (request.type === 'changed-pages') {
+      // (Loaded when first asked for: most comparisons never need it.)
+      const { makeChangedPagesPdf } = await import('./changed-pages');
+      const made = await makeChangedPagesPdf(new Uint8Array(request.pdf));
+      const pdf = made.pdf.slice().buffer;
+      response = { type: 'changed-pages-made', id: request.id, pdf, kept: made.kept, total: made.total };
+      transfer = [pdf];
     } else {
       return;
     }
