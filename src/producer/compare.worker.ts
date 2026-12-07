@@ -4,7 +4,7 @@
  * WebAssembly) runs here, off the main thread, so the page stays responsive.
  * Documents are handed over in memory and never leave the browser.
  */
-import { convertDocxToHtml, initialize } from 'docxodus/core';
+import { convertDocxToHtml, initialize, PaginationMode } from 'docxodus/core';
 import { makeStaticRedline } from './make-static-redline';
 import { produceTrackedChanges } from './produce';
 import type { ProducerRequest, ProducerResponse } from './protocol';
@@ -62,7 +62,8 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
       transfer = [staticRedline];
     } else if (request.type === 'render-html') {
       await engineReady();
-      const html = await convertDocxToHtml(new Uint8Array(request.docx), { renderHeadersAndFooters: true, renderFootnotesAndEndnotes: true });
+      // Prepared for real pages: the page lays it out with the engine's own page layout (src/app/redline-view.ts).
+      const html = await convertDocxToHtml(new Uint8Array(request.docx), { renderHeadersAndFooters: true, renderFootnotesAndEndnotes: true, paginationMode: PaginationMode.Paginated });
       response = { type: 'rendered', id: request.id, html };
     } else {
       return;

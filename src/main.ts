@@ -9,8 +9,7 @@ import { makePrintCopy } from './producer/print-copy';
 import { ProducerError, runComparison, runPdf, type FlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
-import { readPdfPages } from './app/pdf-pages';
-import { buildRedline, layOut, type PdfPages, type RedlineModel } from './app/redline-view';
+import { buildRedline, clear, contentOf, fit, layOut, showPages, type PagesView, type RedlineModel } from './app/redline-view';
 import { containsTrackedChanges, mainTextSize, refusalFor, TRACKED_NOTICE } from './app/validate';
 import { OUTPUT_NAME, reportAsText, type CheckReport } from './checker';
 import { CheckerClient } from './checker/checker-client';
@@ -67,7 +66,9 @@ interface Released {
 }
 let released: Released | undefined;
 let model: RedlineModel | undefined;
-let pdfPages: PdfPages | undefined;
+/** The redline laid out as pages in the viewer, and which of them are shown. */
+let pages: PagesView | undefined;
+let pagesShown: 'all' | 'changed' = 'all';
 
 // ---------- small things remembered between visits ----------
 
@@ -87,8 +88,8 @@ function remember(key: string, value: string): void {
   }
 }
 let format = recall('redline.format', FORMATS, 'pdf');
-let view = recall('redline.view', ['continuous', 'pages'] as const, 'continuous');
-let paper = recall('redline.page', ['dark', 'light'] as const, 'dark');
+// The page is the document's own, white, unless the reader asks for a dark one.
+let paper = recall('redline.paper', ['dark', 'light'] as const, 'light');
 
 // ---------- status, stages and the bitmap band ----------
 
@@ -164,11 +165,12 @@ function setStage(next: Stage): void {
 function clearResults(): void {
   released = undefined;
   model = undefined;
-  pdfPages = undefined;
+  pages = undefined;
+  pagesShown = 'all';
   reports = [];
   pdfNote = undefined;
   reportContext = undefined;
-  doc.replaceChildren();
+  clear(doc);
   const link = element<HTMLAnchorElement>('download-report');
   if (link.href) URL.revokeObjectURL(link.href);
   link.removeAttribute('href');
@@ -360,7 +362,6 @@ async function makePdf(): Promise<void> {
   makingPdf = true;
   render();
   renderExport();
-  renderPagesNotice();
   pdfStatus.dataset.state = 'working';
   const stopClock = startPdfClock();
   try {
@@ -398,12 +399,6 @@ async function makePdf(): Promise<void> {
     pdfStatus.dataset.state = 'done';
     refreshReportLink();
     renderChecksSummary();
-    try {
-      pdfPages = await readPdfPages(made.file);
-    } catch {
-      pdfPages = undefined;
-    }
-    if (released === current && view === 'pages') applyLayout();
   } catch (error) {
     if (released === current) {
       pdfStatus.dataset.state = 'error';
@@ -415,7 +410,6 @@ async function makePdf(): Promise<void> {
     makingPdf = false;
     render();
     renderExport();
-    renderPagesNotice();
   }
 }
 
@@ -436,7 +430,7 @@ function pdfEstimateSeconds(characters: number): number {
  */
 let pdfCountdown: string | undefined;
 function startPdfClock(): () => void {
-  const estimate = pdfEstimateSeconds((doc.textContent ?? '').length);
+  const estimate = pdfEstimateSeconds(model?.characters ?? 0);
   const started = performance.now();
   pdfStatus.textContent = `Preparing the PDF: about ${estimate} seconds.`;
   let late = false;
@@ -565,9 +559,11 @@ let positions: number[] | undefined;
 /** True while the viewer is scrolling because an arrow was pressed, not because the reader scrolled. */
 let steering = false;
 let steeringTimer = 0;
+/** Where that scrolling is headed. */
+let steeringTo = 0;
 
 const pageScrolls = (): boolean => viewer.scrollHeight <= viewer.clientHeight + 1;
-const stopElements = (n: number): HTMLElement[] => Array.from(doc.querySelectorAll<HTMLElement>(`[data-chg="${n}"]`));
+const stopElements = (n: number): HTMLElement[] => Array.from(contentOf(doc).querySelectorAll<HTMLElement>(`[data-chg="${n}"]`)).filter((part) => !part.closest('[hidden]'));
 
 function renderCounter(): void {
   const total = model?.stops ?? 0;
@@ -577,7 +573,7 @@ function renderCounter(): void {
 }
 
 function renderRing(): void {
-  for (const old of Array.from(doc.querySelectorAll('.rl-cur'))) old.classList.remove('rl-cur');
+  for (const old of Array.from(contentOf(doc).querySelectorAll('.rl-cur'))) old.classList.remove('rl-cur');
   if (ringed) for (const part of stopElements(stopNow)) part.classList.add('rl-cur');
 }
 
@@ -593,13 +589,18 @@ function step(by: number): void {
   const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   steering = true;
   window.clearTimeout(steeringTimer);
-  steeringTimer = window.setTimeout(() => (steering = false), 1200);
+  steeringTimer = window.setTimeout(() => (steering = false), 2000);
   if (pageScrolls()) {
-    window.scrollTo({ top: Math.max(0, first.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3), behavior: smooth ? 'smooth' : 'auto' });
+    const top = first.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3;
+    steeringTo = Math.max(0, Math.min(top, document.documentElement.scrollHeight - window.innerHeight));
+    window.scrollTo({ top: steeringTo, behavior: smooth ? 'smooth' : 'auto' });
   } else {
     const top = first.getBoundingClientRect().top - viewer.getBoundingClientRect().top + viewer.scrollTop - viewer.clientHeight / 3;
-    viewer.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' });
+    steeringTo = Math.max(0, Math.min(top, viewer.scrollHeight - viewer.clientHeight));
+    viewer.scrollTo({ top: steeringTo, behavior: smooth ? 'smooth' : 'auto' });
   }
+  // Already there: nothing will scroll, so nothing will say that it has stopped.
+  if (Math.abs((pageScrolls() ? window.scrollY : viewer.scrollTop) - steeringTo) < 1) steering = false;
 }
 element('prev-change').addEventListener('click', () => step(-1));
 element('next-change').addEventListener('click', () => step(1));
@@ -633,67 +634,56 @@ function onScroll(): void {
 }
 viewer.addEventListener('scroll', onScroll, { passive: true });
 window.addEventListener('scroll', onScroll, { passive: true });
-for (const target of [viewer, window]) target.addEventListener('scrollend', () => (steering = false));
+// The arrow's scrolling is over when it has arrived. (A scroll that was already under way when the arrow was pressed
+// also ends, and says so; that is not the arrow's.)
+for (const target of [viewer, window]) {
+  target.addEventListener('scrollend', () => {
+    if (Math.abs((pageScrolls() ? window.scrollY : viewer.scrollTop) - steeringTo) < 2) steering = false;
+  });
+}
 new ResizeObserver(() => (positions = undefined)).observe(doc);
 
-function renderPagesNotice(): void {
-  const wanted = view === 'pages' && !!model && !pdfPages;
-  setHidden('pages-notice', !wanted);
-  if (!wanted) return;
-  const failed = !!released?.pdfFailed || (!!released?.pdf && !pdfPages);
-  element('pages-notice-text').textContent = failed
-    ? 'Pages are not available for this redline, because its PDF could not be read as pages.'
-    : makingPdf
-      ? 'Making the PDF, so each page breaks where the downloaded file does. The static redline is sent to our server for this, and deleted there straight after conversion.'
-      : 'Pages follow the PDF, so each page breaks where the downloaded file does. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.';
-  setHidden('pages-make', failed);
-  element<HTMLButtonElement>('pages-make').disabled = running;
-}
-element('pages-make').addEventListener('click', () => void makePdf());
-
-function applyLayout(): void {
-  element('view-continuous').setAttribute('aria-pressed', String(view === 'continuous'));
-  element('view-pages').setAttribute('aria-pressed', String(view === 'pages'));
+/** Which pages are shown, and on what paper. */
+function applyView(): void {
+  const some = !!pages?.changed.length;
+  if (!some) pagesShown = 'all';
+  element('pages-all').setAttribute('aria-pressed', String(pagesShown === 'all'));
+  element('pages-changed').setAttribute('aria-pressed', String(pagesShown === 'changed'));
+  element<HTMLButtonElement>('pages-changed').disabled = !some;
+  // The cover page comes with the changed pages; it is not counted as one of them.
+  element('pages-changed-label').textContent = pages && some ? `changed pages · ${pages.changed.length} of ${pages.pages}` : 'changed pages';
   element('page-dark').setAttribute('aria-pressed', String(paper === 'dark'));
   element('page-light').setAttribute('aria-pressed', String(paper === 'light'));
-  doc.classList.toggle('rl-light', paper === 'light');
-  renderPagesNotice();
-  if (!model) return;
-  layOut(doc, model, view === 'pages' ? pdfPages : undefined);
+  doc.classList.toggle('rl-dark', paper === 'dark');
+  if (!pages) return;
+  showPages(doc, pages, pagesShown);
   positions = undefined;
   renderRing();
 }
-for (const [id, value] of [['view-continuous', 'continuous'], ['view-pages', 'pages']] as const) {
+for (const [id, value] of [['pages-all', 'all'], ['pages-changed', 'changed']] as const) {
   element(id).addEventListener('click', () => {
-    view = value;
-    remember('redline.view', value);
-    applyLayout();
-    // Pressing "pages" is a request for the PDF, which sets the page breaks (owner's decision, 2026-11-25): the static
-    // redline is sent for conversion at once. A remembered choice of pages does not send anything by itself: after a
-    // new comparison the notice and its button are shown, and the PDF is made when the user presses one of them.
-    if (value === 'pages' && released?.staticRedline && !released.pdf && !released.pdfFailed) void makePdf();
+    if (pagesShown === value) return;
+    // The change the reader is at stays where it is on the screen, as far as the pages allow.
+    const anchor = stopElements(stopNow)[0];
+    const before = anchor?.getBoundingClientRect().top;
+    pagesShown = value;
+    applyView();
+    const after = anchor?.getBoundingClientRect().top;
+    if (before !== undefined && after !== undefined && anchor?.isConnected) {
+      if (pageScrolls()) window.scrollBy(0, after - before);
+      else viewer.scrollTop += after - before;
+    } else viewer.scrollTop = 0;
   });
 }
 for (const [id, value] of [['page-dark', 'dark'], ['page-light', 'light']] as const) {
   element(id).addEventListener('click', () => {
     paper = value;
-    remember('redline.page', value);
-    doc.classList.toggle('rl-light', value === 'light');
-    element('page-dark').setAttribute('aria-pressed', String(value === 'dark'));
-    element('page-light').setAttribute('aria-pressed', String(value === 'light'));
+    remember('redline.paper', value);
+    applyView();
   });
 }
-
-/** The document's own layout rules, kept in one style element that each comparison replaces. */
-function setDocumentCss(css: string): void {
-  let style = document.getElementById('redline-document-style');
-  if (!style) {
-    style = document.createElement('style');
-    style.id = 'redline-document-style';
-    document.head.append(style);
-  }
-  style.textContent = css;
-}
+// Pages are shown at their real size, and shrink to fit a viewer narrower than a page.
+new ResizeObserver(() => fit(doc)).observe(viewer);
 
 // ---------- showing a finished comparison ----------
 
@@ -722,9 +712,20 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
   if (result.staticRedline.file) {
     try {
       model = buildRedline(await producer.renderHtml(result.staticRedline.file));
-      setDocumentCss(model.css);
+      // The page layout measures real text, so the viewer must take up room while it runs; it stays out of sight until the redline is shown.
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      viewer.hidden = false;
+      viewer.classList.add('is-measuring');
+      try {
+        pages = await layOut(doc, model);
+      } finally {
+        viewer.classList.remove('is-measuring');
+        viewer.hidden = true;
+      }
     } catch {
       model = undefined;
+      pages = undefined;
+      clear(doc);
       element('withheld-title').textContent = 'redline not shown';
       viewerMessage.textContent = 'The redline passed its checks but could not be displayed here. You can still download it.';
     }
@@ -781,7 +782,8 @@ async function create(): Promise<void> {
       element('tracked-notice-text').textContent = trackedChangesIn ? TRACKED_NOTICE[trackedChangesIn] : '';
       setHidden('tracked-notice', !trackedChangesIn);
       setHidden('section-changes', !result.counts);
-      applyLayout();
+      applyView();
+      fit(doc);
       renderCounter();
       renderExport();
       viewer.scrollTop = 0;
@@ -860,5 +862,5 @@ document.addEventListener('keydown', (event) => {
 
 render();
 renderExport();
-applyLayout();
+applyView();
 restartBand();

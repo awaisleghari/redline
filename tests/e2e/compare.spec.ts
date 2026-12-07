@@ -3,7 +3,7 @@
  * it in the viewer, read the checks, download each format; and the refusals and
  * withheld outputs. The landing page and the docs are in pages.spec.ts.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { initialize } from 'docxodus/core';
 import { readFile } from 'node:fs/promises';
 import { checkPdfComplete, checkStaticRedline, checkTrackedChanges, CHECKS_FOR } from '../../src/checker';
@@ -60,6 +60,19 @@ async function compare(page: Page, original: Uint8Array, modified: Uint8Array, e
   await page.getByRole('button', { name: 'create redline' }).click();
   await expect(page.locator('#status')).toHaveAttribute('data-state', expectedState, { timeout: 60_000 });
 }
+
+/**
+ * The viewer keeps the document in a sealed part of the page (a shadow root), so the document's styles and the
+ * site's cannot reach each other. Playwright's locators see into it; plain page scripts must be handed the root.
+ */
+const shownNodes = (page: Page): Promise<number> => page.locator('#doc').evaluate((host) => host.shadowRoot?.childNodes.length ?? host.childNodes.length);
+/** The pages of the redline as the viewer lays them out, in order. */
+const sheets = (page: Page) => page.locator('#doc .page-box');
+/** The engine's page for a document, with the given style rules and body: the shape the viewer lays out as pages. */
+const pagedHtml = (styles: string, inner: string, head = ''): string =>
+  `<html xmlns="http://www.w3.org/1999/xhtml"><head><style>${styles}</style>${head}</head><body><div id="pagination-staging" class="page-staging">` +
+  '<div data-section-index="0" data-page-width="595.3" data-page-height="841.9" data-content-width="451.3" data-content-height="697.9" data-margin-top="72.0" data-margin-right="72.0" data-margin-bottom="72.0" data-margin-left="72.0" data-header-height="35.4" data-footer-height="35.4" data-page-num-start="0">' +
+  `${inner}</div></div><div id="pagination-container" class="page-container"></div></body></html>`;
 
 /** The page must never log an error or throw. */
 function watchForErrors(page: Page): string[] {
@@ -224,32 +237,91 @@ test('a link inside a document cannot be followed from the viewer, and the page 
   expect(outside).toEqual([]);
 });
 
-test('the viewer keeps only the words and structure of what the engine hands it: no scripts, links, frames or outside pictures', async ({ page, baseURL }) => {
+test('the viewer keeps the words, structure and look of what the engine hands it, and nothing that runs, fetches, leads away or reaches the site', async ({ page, baseURL }) => {
+  const errors = watchForErrors(page);
+  const outside: string[] = [];
+  const site = new URL(baseURL!).origin + '/';
+  page.on('request', (request) => {
+    if (!request.url().startsWith(site) && !request.url().startsWith('blob:') && !request.url().startsWith('data:')) outside.push(request.url());
+  });
+  const hostile = pagedHtml(
+    '@import url(https://outside.example/i.css); @font-face { font-family: Evil; src: url(https://outside.example/f.woff2) } ' +
+      'p.x { color: rgb(200, 0, 100); background: url(https://outside.example/a.png); position: fixed; font-weight: bold; font-family: Evil } ' +
+      ':host { display: none } html, body { background: rgb(1, 2, 3) } .rl-side, .rl-topbar, #viewer-title { display: none !important } ' +
+      'p.y { position: sticky; top: 0; behavior: url(https://outside.example/x.htc); width: expression(alert(1)) }',
+    '<p class="x rl-ins rl-cur is-loading" data-chg="7" data-legend="" onclick="window.hacked = 2" style="background-image: url(https://outside.example/b.png); position: fixed; top: 0">Clause one <a href="https://outside.example/" onmouseover="window.hacked = 3" ping="https://outside.example/p">a link</a></p>' +
+      '<img src="https://outside.example/c.png" onerror="window.hacked = 4" /><img src="x" onerror="window.hacked = 5" /><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIG9ubG9hZD0id2luZG93LmhhY2tlZCA9IDgiLz4=" />' +
+      '<iframe src="https://outside.example/"></iframe><object data="https://outside.example/d"></object><embed src="https://outside.example/e" /><form action="https://outside.example/"><input name="q" /><button formaction="https://outside.example/">go</button></form>' +
+      '<link rel="stylesheet" href="https://outside.example/l.css" /><meta http-equiv="refresh" content="0;url=https://outside.example/" /><base href="https://outside.example/" />' +
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="window.hacked = 6"><script>window.hacked = 7</script></svg><style>.rl-docroot { display: none } @import url(https://outside.example/j.css);</style><p class="y">Clause two</p>',
+    '<script>window.hacked = 1</script>',
+  );
+  await tamper(page, 'rendered', 'html', hostile);
+  const pair = await buildPair(PAIR_SPECS[0]!);
+  await compare(page, pair.original, pair.modified);
+  const viewer = page.locator('#doc');
+  // The words are shown, on a page, and keep the look the document gave them (its colour and weight).
+  await expect(sheets(page)).toHaveCount(1);
+  const first = viewer.getByText('Clause one a link');
+  await expect(first).toBeVisible();
+  await expect(first).toHaveCSS('color', 'rgb(200, 0, 100)');
+  await expect(first).toHaveCSS('font-weight', '700');
+  await expect(viewer.getByText('Clause two')).toBeVisible();
+  await viewer.getByText('a link').click({ force: true });
+  await viewer.getByText('a link').hover({ force: true });
+  // Nothing that runs, fetches or leads away is left, in the elements or in the styles.
+  expect(await viewer.locator('script, iframe, object, embed, form, input, button, svg, img, link, meta, base, a[href], [onclick], [onerror], [onmouseover], [onload]').count()).toBe(0);
+  const found = await viewer.evaluate((host) => {
+    const root = host.shadowRoot!;
+    const elements = Array.from(root.querySelectorAll('*'));
+    return {
+      attributes: elements.flatMap((el) => Array.from(el.attributes).filter((a) => /^on|^href$|^src$|^action$|^formaction$|^ping$|^data$/.test(a.name) || /url\(|outside/.test(a.value)).map((a) => `${el.localName} ${a.name}`)),
+      pinned: elements.filter((el) => /fixed|sticky/.test(getComputedStyle(el).position)).map((el) => el.localName),
+      styles: Array.from(root.querySelectorAll('style')).map((style) => style.textContent ?? ''),
+      fetched: elements.filter((el) => /url\(/.test(getComputedStyle(el).backgroundImage)).length,
+    };
+  });
+  expect(found.attributes).toEqual([]);
+  expect(found.pinned).toEqual([]);
+  expect(found.fetched).toBe(0);
+  // The document's rules are the first of the viewer's two style blocks; the document brought no third.
+  expect(found.styles).toHaveLength(2);
+  expect(found.styles[0]).toContain('font-weight: bold');
+  expect(found.styles[0]).not.toMatch(/url\(|fixed|sticky|outside|expression|@import|@font-face|:host|html/);
+  // The document cannot pose as a change, as the current change, or as part of the site; and it cannot restyle the site.
+  expect(await viewer.locator('[data-chg], [data-legend], .rl-ins, .rl-cur, .is-loading').count()).toBe(0);
+  await expect(page.locator('#change-counter')).toHaveText('0 / 0');
+  await expect(page.locator('.rl-side')).toBeVisible();
+  await expect(page.locator('#viewer-title')).toBeVisible();
+  await expect(page.locator('body')).not.toHaveCSS('background-color', 'rgb(1, 2, 3)');
+  await expect(viewer).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked)).toBeUndefined();
+  expect(page.url()).toMatch(/\/app$/);
+  expect(outside).toEqual([]);
+  // Nothing threw. (Reading the engine's page, which the browser does without running or fetching anything in it,
+  // is enough for the browser to report each script hook it would have refused: those reports are all there is.)
+  expect(errors.filter((error) => !/Content Security Policy/.test(error))).toEqual([]);
+});
+
+test('a page from the engine that is not laid out for pages is not shown at all, and the files can still be downloaded', async ({ page, baseURL }) => {
   const outside: string[] = [];
   const site = new URL(baseURL!).origin + '/';
   page.on('request', (request) => {
     if (!request.url().startsWith(site) && !request.url().startsWith('blob:') && !request.url().startsWith('data:')) outside.push(request.url());
   });
   const hostile =
-    '<html xmlns="http://www.w3.org/1999/xhtml"><head><style>p.x { color: red; background: url(https://outside.example/a.png); position: fixed; font-weight: bold }</style>' +
-    '<script>window.hacked = 1</script></head><body>' +
-    '<p class="x" onclick="window.hacked = 2" style="background-image: url(https://outside.example/b.png)">Clause one <a href="https://outside.example/" onmouseover="window.hacked = 3">a link</a></p>' +
-    '<img src="https://outside.example/c.png" onerror="window.hacked = 4" /><img src="x" onerror="window.hacked = 5" />' +
-    '<iframe src="https://outside.example/"></iframe><object data="https://outside.example/d"></object><form action="https://outside.example/"><input name="q" /></form>' +
-    '<svg xmlns="http://www.w3.org/2000/svg" onload="window.hacked = 6"><script>window.hacked = 7</script></svg><p>Clause two</p></body></html>';
+    '<html xmlns="http://www.w3.org/1999/xhtml"><head><style>p.x { background: url(https://outside.example/a.png) }</style><script>window.hacked = 1</script></head><body>' +
+    '<p class="x" onclick="window.hacked = 2">Clause one</p><img src="https://outside.example/c.png" onerror="window.hacked = 4" /><iframe src="https://outside.example/"></iframe></body></html>';
   await tamper(page, 'rendered', 'html', hostile);
   const pair = await buildPair(PAIR_SPECS[0]!);
   await compare(page, pair.original, pair.modified);
-  const viewer = page.locator('#doc');
-  await expect(viewer.getByText('Clause one a link')).toBeVisible();
-  await expect(viewer.getByText('Clause two')).toBeVisible();
-  await viewer.getByText('a link').click({ force: true });
-  await viewer.getByText('a link').hover({ force: true });
-  expect(await viewer.locator('script, iframe, object, form, input, svg, img, a[href], [onclick], [onerror], [onmouseover], [onload]').count()).toBe(0);
-  expect(await viewer.evaluate((root) => Array.from(root.querySelectorAll('*')).some((el) => Array.from(el.attributes).some((a) => /^on|^href$|^src$|^action$/.test(a.name) || /url\(/.test(a.value))))).toBe(false);
-  expect(await page.evaluate(() => document.getElementById('redline-document-style')!.textContent)).not.toMatch(/url\(|fixed|outside/);
+  await expect(page.locator('#viewer')).toBeHidden();
+  await expect(page.locator('#viewer-tools')).toBeHidden();
+  expect(await shownNodes(page)).toBe(0);
+  await expect(page.getByRole('heading', { name: 'redline not shown' })).toBeVisible();
+  await expect(page.locator('#viewer-message')).toHaveText('The redline passed its checks but could not be displayed here. You can still download it.');
+  expect((await download(page, 'static')).name).toBe('redline-static.docx');
   expect(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked)).toBeUndefined();
-  expect(page.url()).toMatch(/\/app$/);
   expect(outside).toEqual([]);
 });
 
@@ -277,12 +349,13 @@ test('a deletion and a move of underlined text are marked and counted like any o
   const total = Number(await page.locator('#changes-total').textContent());
   expect(total).toBeGreaterThanOrEqual(2);
   await expect(page.locator('#change-counter')).toHaveText(`1 / ${total}`);
-  await expect(page.locator('#doc .rl-del[data-chg]', { hasText: 'of the courts' })).toHaveCSS('color', 'rgb(255, 142, 144)');
+  // The marks are the document's own, as Word shows them: red for a deletion, green for a move.
+  await expect(page.locator('#doc .rl-del[data-chg]', { hasText: 'of the courts' })).toHaveCSS('color', 'rgb(255, 0, 0)');
   // Both ends of the move are found, and they are one change.
   const from = page.locator('#doc .rl-mvf[data-chg]', { hasText: 'Each party shall keep' });
   const to = page.locator('#doc .rl-mvt[data-chg]', { hasText: 'Each party shall keep' });
-  await expect(from).toHaveCSS('color', 'rgb(111, 221, 174)');
-  await expect(to).toHaveCSS('color', 'rgb(111, 221, 174)');
+  await expect(from).toHaveCSS('color', 'rgb(0, 128, 0)');
+  await expect(to).toHaveCSS('color', 'rgb(0, 128, 0)');
   expect(await from.first().getAttribute('data-chg')).toBe(await to.first().getAttribute('data-chg'));
 });
 
@@ -306,7 +379,7 @@ test('files cannot be changed while a comparison runs, and choosing a new file c
   await expect(page.locator('#status')).toHaveText('');
   await expect(page.locator('#section-export')).toBeHidden();
   await expect(page.locator('#section-checks')).toBeHidden();
-  await expect(page.locator('#doc')).toBeEmpty();
+  expect(await shownNodes(page)).toBe(0);
   expect(await page.locator('#download-report').getAttribute('href')).toBeNull();
   await expect(page.locator('#name-original')).toHaveText('another');
 });
@@ -320,11 +393,16 @@ test('the workspace fits a narrow phone screen without scrolling sideways, befor
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   // The legend gives way; every control is still on the screen.
   await expect(page.locator('.rl-legend')).toBeHidden();
-  for (const id of ['view-pages', 'page-light', 'prev-change', 'next-change']) {
+  for (const id of ['pages-all', 'pages-changed', 'page-dark', 'page-light', 'prev-change', 'next-change']) {
     const box = (await page.locator(`#${id}`).boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(360);
   }
+  // A page of the document is wider than the phone: it is shown whole, smaller, with its shape kept.
+  const sheet = (await sheets(page).first().boundingBox())!;
+  expect(sheet.x).toBeGreaterThanOrEqual(0);
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(360);
+  expect(sheet.height / sheet.width).toBeGreaterThan(1.25);
   // The arrows still find the change: the whole page scrolls to it.
   await page.locator('#next-change').click();
   await expect(page.locator('#change-counter')).toHaveText(/^2 \/ \d+$/);
@@ -417,7 +495,7 @@ test.describe('reading the redline', () => {
       const viewer = document.getElementById('viewer')!;
       const line = viewer.getBoundingClientRect().top + viewer.clientHeight / 3;
       const firstOf = new Map<number, number>();
-      for (const mark of Array.from(document.querySelectorAll<HTMLElement>('#doc [data-chg]'))) {
+      for (const mark of Array.from(document.getElementById('doc')!.shadowRoot!.querySelectorAll<HTMLElement>('[data-chg]'))) {
         const number = Number(mark.dataset.chg);
         if (!firstOf.has(number)) firstOf.set(number, Math.abs(mark.getBoundingClientRect().top - line));
       }
@@ -430,32 +508,39 @@ test.describe('reading the redline', () => {
     await expect(page.locator(`#doc [data-chg="${here + 1}"]`).first()).toBeInViewport();
   });
 
-  test('the light page and the layout are remembered after a reload; the light page is soft paper and the app stays dark', async ({ page }) => {
+  test('the page is the document\'s own white unless a dark one is asked for; that choice and the format are remembered after a reload, and the app stays dark', async ({ page }) => {
     const pair = await buildPair(pairById('several-changes'));
     await compare(page, pair.original, pair.modified);
-    await expect(page.getByRole('button', { name: 'Dark page' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByRole('button', { name: 'continuous' })).toHaveAttribute('aria-pressed', 'true');
-    const sheet = page.locator('#doc .rl-sheet').first();
-    await expect(sheet).toHaveCSS('background-color', 'rgb(22, 23, 27)');
-    await page.getByRole('button', { name: 'Light page' }).click();
-    await expect(sheet).toHaveCSS('background-color', 'rgb(230, 228, 220)');
-    await expect(page.locator('#doc .rl-ins').first()).toHaveCSS('color', 'rgb(35, 70, 181)');
+    await expect(page.getByRole('button', { name: 'Light page' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'all pages' })).toHaveAttribute('aria-pressed', 'true');
+    const sheet = sheets(page).first();
+    // As in Word: a white page, blue for what was inserted, red for what was deleted.
+    await expect(sheet).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(sheet).toHaveCSS('filter', 'none');
+    await expect(page.locator('#doc .rl-ins[data-chg]').first()).toHaveCSS('color', 'rgb(0, 0, 255)');
+    await expect(page.locator('#doc .rl-ins[data-chg]').first()).toHaveCSS('text-decoration-style', 'double');
+    await expect(page.locator('#doc .rl-del[data-chg]').first()).toHaveCSS('color', 'rgb(255, 0, 0)');
+    await expect(page.locator('#doc .rl-del[data-chg]').first()).toHaveCSS('text-decoration-line', 'line-through');
+    // The dark page is the same page with its colours turned over; the document underneath is not changed.
+    await page.getByRole('button', { name: 'Dark page' }).click();
+    await expect(sheet).not.toHaveCSS('filter', 'none');
+    await expect(sheet).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('#doc .rl-ins[data-chg]').first()).toHaveCSS('color', 'rgb(0, 0, 255)');
     await expect(page.locator('.rl-main')).toHaveCSS('background-color', 'rgb(17, 18, 21)');
     // The legend in the bar stays in its dark-mode colours.
     await expect(page.locator('.rl-legend .rl-ins')).toHaveCSS('color', 'rgb(169, 193, 255)');
     await pickFormat(page, 'static');
     await expect(page.locator('#download')).toHaveText('download word · static');
-    await page.getByRole('button', { name: 'pages' }).click();
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(2, { timeout: 60_000 });
 
     await page.reload();
     await chooseFiles(page, pair.original, pair.modified);
     await page.locator('#create').click();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
-    await expect(page.getByRole('button', { name: 'Light page' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByRole('button', { name: 'pages' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#doc .rl-sheet').first()).toHaveCSS('background-color', 'rgb(230, 228, 220)');
+    await expect(page.getByRole('button', { name: 'Dark page' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(sheets(page).first()).not.toHaveCSS('filter', 'none');
     await expect(page.locator('#download')).toHaveText('download word · static');
+    await page.getByRole('button', { name: 'Light page' }).click();
+    await expect(sheets(page).first()).toHaveCSS('filter', 'none');
   });
 
   test('the export menu opens and closes from the keyboard, and shows which format is chosen', async ({ page }) => {
@@ -494,8 +579,308 @@ test.describe('reading the redline', () => {
   });
 });
 
+/** The words of a Word file's main text, as typed, with all white space taken out: read here from the file itself. */
+async function wordsOf(docx: Uint8Array): Promise<string> {
+  const xml = new TextDecoder().decode((await unzip(docx)).get('word/document.xml')!);
+  const unescape = (text: string): string => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  return Array.from(xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g), (match) => unescape(match[1]!)).join('').replace(/\s+/g, '');
+}
+
+/**
+ * What each page of the viewer holds: the words of its main text (without the header and footer that repeat on every
+ * page, the footnotes and their reference marks, and the numbers the viewer types before list items), whether it is
+ * shown, and which changes are on it.
+ */
+async function readSheets(page: Page): Promise<{ words: string; shown: boolean; changes: number[]; rows: number[] }[]> {
+  return page.locator('#doc').evaluate((host) =>
+    Array.from(host.shadowRoot!.querySelectorAll<HTMLElement>('.page-box')).map((box) => {
+      const copy = box.querySelector(':scope > .page-content')!.cloneNode(true) as HTMLElement;
+      for (const marker of Array.from(copy.querySelectorAll('[data-list-marker], .footnote-ref'))) marker.remove();
+      return {
+        words: copy.textContent!.replace(/\s+/g, ''),
+        shown: box.getBoundingClientRect().height > 0,
+        changes: Array.from(new Set(Array.from(box.querySelectorAll<HTMLElement>('[data-chg]'), (mark) => Number(mark.dataset.chg)))),
+        rows: Array.from(box.querySelectorAll('tr'), (row) => row.children.length),
+      };
+    }),
+  );
+}
+
+/** The same Word file with every word set in the given font and size, unless a style says otherwise: as a document written in that font would be. */
+async function inFont(docx: Uint8Array, font: string, points: number): Promise<Uint8Array> {
+  const files = await unzip(docx);
+  const styles = new TextDecoder().decode(files.get('word/styles.xml')!);
+  expect(styles).toContain('<w:rPrDefault/>');
+  files.set('word/styles.xml', new TextEncoder().encode(styles.replace('<w:rPrDefault/>', `<w:rPrDefault><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/><w:sz w:val="${points * 2}"/><w:szCs w:val="${points * 2}"/></w:rPr></w:rPrDefault>`)));
+  return zip(files);
+}
+
+test.describe('the pages', () => {
+  // A contract of some twelve pages with three changes: near the start, in the middle and at the very end.
+  const clause = (n: number, days = 'thirty'): string => `Clause ${n}. The Supplier shall deliver the services described in schedule ${n} within ${days} Business Days of the request, and the Customer shall pay for them within ${days} days of the invoice for schedule ${n}.`;
+  const contract = (changed: number[]) => ({ blocks: Array.from({ length: 300 }, (_, i) => ({ kind: 'p' as const, text: clause(i + 1, changed.includes(i + 1) ? 'sixty' : 'thirty') })) });
+
+  test('the redline is shown as the pages of the document, in its own font and size, with the cover page first', async ({ page }) => {
+    const errors = watchForErrors(page);
+    const pair = await buildPair(pairById('several-changes'));
+    await compare(page, pair.original, pair.modified);
+    await expect(sheets(page)).toHaveCount(2);
+    await expect(sheets(page).nth(0)).toContainText('Comparison of documents');
+    await expect(sheets(page).nth(0)).not.toContainText('This Services Agreement is made between');
+    await expect(sheets(page).nth(1)).toContainText('This Services Agreement is made between');
+    await expect(page.locator('#doc .rl-pagelabel')).toHaveText(['page 1 of 2', 'page 2 of 2']);
+    // A page has the size and shape of the paper (A4 here: 210 by 297 mm at 96 dots to the inch), however little is on it.
+    const box = (await sheets(page).nth(0).boundingBox())!;
+    expect(Math.round(box.width)).toBe(794);
+    expect(Math.round(box.height)).toBe(1123);
+    // Every word of the Word file is on the pages, once, in order.
+    expect((await readSheets(page)).map((one) => one.words).join('')).toBe(await wordsOf((await download(page, 'static')).bytes));
+    expect(errors).toEqual([]);
+  });
+
+  test('the words are in the document\'s own font and size, and a document in a larger font takes more pages', async ({ page }) => {
+    const pair = await buildPair(pairById('several-changes'));
+    const sizes: number[] = [];
+    for (const [font, points] of [['Courier New', 9], ['Georgia', 15]] as const) {
+      await compare(page, await inFont(pair.original, font, points), await inFont(pair.modified, font, points));
+      const body = page.locator('#doc').getByText('This Services Agreement is made between');
+      expect(await body.evaluate((el) => getComputedStyle(el).fontFamily)).toContain(font);
+      // Word counts in points, 72 to the inch; the screen in dots, 96 to the inch.
+      expect(await body.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeCloseTo(points * (96 / 72), 1);
+      // The site's own words are not in the document's font, and the document's are not in the site's.
+      expect(await page.locator('#viewer-title').evaluate((el) => getComputedStyle(el).fontFamily)).not.toContain(font);
+      expect(await body.evaluate((el) => getComputedStyle(el).fontFamily)).not.toContain('Geist');
+      sizes.push((await body.boundingBox())!.height);
+    }
+    expect(sizes[1]!).toBeGreaterThan(sizes[0]! * 1.4);
+  });
+
+  test('a font this computer lacks is replaced by its open look-alike, fetched from this site and only when the document uses it', async ({ page, baseURL }) => {
+    const fonts: string[] = [];
+    const outside: string[] = [];
+    const site = new URL(baseURL!).origin + '/';
+    page.on('request', (request) => {
+      const url = request.url();
+      if (url.startsWith(`${site}fonts/standins/`)) fonts.push(url.slice(`${site}fonts/standins/`.length));
+      else if (!url.startsWith(site) && !url.startsWith('blob:') && !url.startsWith('data:')) outside.push(url);
+    });
+    const pair = await buildPair(pairById('several-changes'));
+    // No computer has a font of this name, and there is no look-alike for it: the browser is left to choose, and nothing is fetched for it.
+    await compare(page, await inFont(pair.original, 'Zzyzx Grotesk', 11), await inFont(pair.modified, 'Zzyzx Grotesk', 11));
+    const body = page.locator('#doc').getByText('This Services Agreement is made between');
+    await expect(body).toBeVisible();
+    expect(fonts.filter((file) => !/^Liberation(Serif|Sans)-/.test(file))).toEqual([]);
+    const before = fonts.length;
+    // Calibri is not on this machine (it is not an open font). Its look-alike is Carlito, which has the same measurements.
+    const has = (name: string): Promise<boolean> => page.evaluate((family) => new FontFace('probe', `local("${family}")`).load().then(() => true, () => false), name);
+    expect(await has('Calibri')).toBe(false);
+    await compare(page, await inFont(pair.original, 'Calibri', 11), await inFont(pair.modified, 'Calibri', 11));
+    await expect(body).toBeVisible();
+    expect(await body.evaluate((el) => getComputedStyle(el).fontFamily)).toContain('Calibri');
+    const fetched = fonts.slice(before);
+    expect(fetched).toContain('Carlito-Regular.woff2');
+    // Only the faces the document uses are fetched: nothing of the look-alikes for fonts it does not name.
+    expect(fetched.filter((file) => !/^(Carlito|LiberationSerif|LiberationSans)-/.test(file))).toEqual([]);
+    // The look-alike is in use under the document's name for the font, and the line is as wide as Carlito makes it.
+    const used = await page.evaluate(async () => {
+      const faces = Array.from(document.fonts).filter((face) => face.family.replace(/["']/g, '') === 'Calibri');
+      const carlito = new FontFace('Carlito Direct', 'url("/fonts/standins/Carlito-Regular.woff2")');
+      document.fonts.add(await carlito.load());
+      const measure = (font: string): number => {
+        const context = document.createElement('canvas').getContext('2d')!;
+        context.font = font;
+        return context.measureText('This Services Agreement is made between the parties').width;
+      };
+      return { loaded: faces.filter((face) => face.status === 'loaded').length, registered: faces.length, calibri: measure('40px Calibri'), carlito: measure('40px "Carlito Direct"'), fallback: measure('40px monospace') };
+    });
+    expect(used.registered).toBe(4);
+    expect(used.loaded).toBeGreaterThanOrEqual(1);
+    expect(used.calibri).toBeCloseTo(used.carlito, 1);
+    expect(used.calibri).not.toBeCloseTo(used.fallback, 0);
+    expect(outside).toEqual([]);
+  });
+
+  test('"changed pages" shows the cover page and only the pages that hold a change, says which are left out, and sends nothing anywhere', async ({ page }) => {
+    const sent: string[] = [];
+    let downloads = 0;
+    page.on('request', (request) => {
+      if (request.method() !== 'GET') sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
+    });
+    page.on('download', () => downloads++);
+    await compare(page, await buildDocx(contract([])), await buildDocx(contract([4, 150, 300])));
+    const all = await readSheets(page);
+    const total = all.length;
+    expect(total).toBeGreaterThanOrEqual(8);
+    expect(all.every((one) => one.shown)).toBe(true);
+    // Worked out here, from the pages themselves: which hold a change.
+    const changed = all.map((one, index) => (index > 0 && one.changes.length ? index + 1 : 0)).filter(Boolean);
+    expect(changed.length).toBeGreaterThanOrEqual(2);
+    expect(changed.length).toBeLessThanOrEqual(6);
+    const switchTo = page.getByRole('button', { name: /^changed pages/ });
+    await expect(switchTo).toHaveText(`changed pages · ${changed.length} of ${total}`);
+    await expect(switchTo).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#doc .rl-gap')).toHaveCount(0);
+
+    await switchTo.click();
+    await expect(switchTo).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'all pages' })).toHaveAttribute('aria-pressed', 'false');
+    const some = await readSheets(page);
+    // The cover page and every page with a change are shown; no other page is; no change is out of sight.
+    expect(some.map((one, index) => (one.shown ? index + 1 : 0)).filter(Boolean)).toEqual([1, ...changed]);
+    expect(some.filter((one) => !one.shown).flatMap((one) => one.changes)).toEqual([]);
+    await expect(sheets(page).nth(0)).toContainText('Comparison of documents');
+    // The page numbers are those of the whole document, and each run of pages left out is named where it was.
+    await expect(page.locator('#doc .rl-pagelabel:visible')).toHaveText([1, ...changed].map((n) => `page ${n} of ${total}`));
+    const gaps = await page.locator('#doc .rl-gap').allTextContents();
+    const named = gaps.flatMap((text) => {
+      const one = /^Page (\d+) has no changes$/.exec(text);
+      const two = /^Pages (\d+) (and|to) (\d+) have no changes$/.exec(text);
+      expect(one ?? two, text).not.toBeNull();
+      const [from, to] = one ? [Number(one[1]), Number(one[1])] : [Number(two![1]), Number(two![3])];
+      return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    });
+    expect(named).toEqual(Array.from({ length: total }, (_, i) => i + 1).filter((n) => n !== 1 && !changed.includes(n)));
+    // Every change can still be stepped through, and each is on the screen when reached.
+    const stops = Number((await page.locator('#change-counter').textContent())!.split(' / ')[1]);
+    expect(stops).toBeGreaterThanOrEqual(3);
+    for (let pressed = 1; pressed <= stops; pressed++) {
+      await page.getByRole('button', { name: 'Next change' }).click();
+      const n = (pressed % stops) + 1;
+      await expect(page.locator('#change-counter')).toHaveText(`${n} / ${stops}`);
+      await expect(page.locator(`#doc [data-chg="${n}"]`).first()).toBeInViewport();
+    }
+    // Back to all pages: everything is shown again, and nothing was sent or downloaded.
+    await page.getByRole('button', { name: 'all pages' }).click();
+    expect((await readSheets(page)).every((one) => one.shown)).toBe(true);
+    await expect(page.locator('#doc .rl-gap')).toHaveCount(0);
+    expect(sent).toEqual([]);
+    expect(downloads).toBe(0);
+
+    // A new comparison starts on all pages again.
+    await switchTo.click();
+    await page.locator('#create-again').click();
+    await expect(page.locator('#loading')).toBeVisible();
+    await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
+    await expect(page.getByRole('button', { name: 'all pages' })).toHaveAttribute('aria-pressed', 'true');
+    expect((await readSheets(page)).every((one) => one.shown)).toBe(true);
+  });
+
+  test('a change in a header that repeats on every page makes every page a changed page, and is still one change', async ({ page }) => {
+    const pair = await buildPair(pairById('header-change'));
+    await compare(page, pair.original, pair.modified);
+    const all = await readSheets(page);
+    await expect(page.getByRole('button', { name: /^changed pages/ })).toHaveText(`changed pages · ${all.length - 1} of ${all.length}`);
+    await expect(page.locator('#change-counter')).toHaveText(`1 / ${await page.locator('#changes-total').textContent()}`);
+  });
+
+  test('with no change in the documents there are no changed pages to show', async ({ page }) => {
+    const same = await buildDocx(contract([]));
+    await compare(page, same, same);
+    await expect(page.locator('#changes-total')).toHaveText('0');
+    await expect(page.getByRole('button', { name: 'changed pages' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'changed pages' })).toHaveText('changed pages');
+    await expect(page.getByRole('button', { name: 'all pages' })).toHaveAttribute('aria-pressed', 'true');
+    expect((await readSheets(page)).every((one) => one.shown)).toBe(true);
+  });
+
+  test('a table row that runs over several pages is split across them, with its columns kept and no page left blank', async ({ page }) => {
+    const sentence = (n: number): string => `Item ${n}: the Supplier shall deliver the services described in schedule ${n} within ${n + 10} Business Days of the request.`;
+    // One row whose first cell holds 140 paragraphs, some five pages of them.
+    const long = Array.from({ length: 140 }, (_, i) => sentence(i + 1)).join('\n');
+    const blocks = (fee: string) => ({ blocks: [{ kind: 'p' as const, text: 'Schedule of services.' }, { kind: 'table' as const, rows: [['Services', 'Notes'], [long, ''], ['Monthly fee', fee]] }, { kind: 'p' as const, text: 'End of schedule.' }] });
+    await compare(page, await buildDocx(blocks('USD 1,500')), await buildDocx(blocks('USD 2,500')));
+    const all = await readSheets(page);
+    expect(all.length).toBeGreaterThanOrEqual(4); // the cover page, then a row several pages long
+    // Every page has words on it; every page the table is on is full of them, and every row on it has both columns;
+    // and the pages together are the document. (The line before the table stands alone on its page: the engine
+    // starts a table it has to cut on a fresh page.)
+    for (const one of all) expect(one.words.length).toBeGreaterThan(0);
+    const withTable = all.filter((one) => one.rows.length > 0);
+    expect(withTable.length).toBeGreaterThanOrEqual(3);
+    for (const one of withTable.slice(0, -1)) expect(one.words.length).toBeGreaterThan(1500);
+    expect(all.flatMap((one) => one.rows).every((cells) => cells === 2)).toBe(true);
+    expect(all.map((one) => one.words).join('')).toBe(await wordsOf((await download(page, 'static')).bytes));
+    await expect(sheets(page).last()).toContainText('End of schedule.');
+    await expect(page.locator('#change-counter')).toHaveText('1 / 2');
+    // No page is longer than the paper, and only the last holds the change (the fee).
+    await expect(page.locator('#doc .rl-pagelabel')).toHaveText(all.map((_, index) => `page ${index + 1} of ${all.length}`));
+    await expect(page.getByRole('button', { name: /^changed pages/ })).toHaveText(`changed pages · 1 of ${all.length}`);
+  });
+
+  /** The piece of the redline can be read: it is on the screen, inside its page, and nothing lies over it. */
+  async function expectReadable(piece: Locator, box: Locator): Promise<void> {
+    await piece.scrollIntoViewIfNeeded();
+    await expect(piece).toBeInViewport();
+    const at = (await piece.boundingBox())!;
+    const around = (await box.boundingBox())!;
+    expect(at.y).toBeGreaterThan(around.y);
+    expect(at.y + at.height).toBeLessThan(around.y + around.height);
+    const onTop = await piece.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = (el.getRootNode() as ShadowRoot).elementFromPoint(r.left + 2, r.top + r.height / 2);
+      return !!hit && (hit === el || el.contains(hit) || hit.contains(el));
+    });
+    expect(onTop).toBe(true);
+  }
+
+  test('a single paragraph in a table that is taller than the paper runs on over the pages, and its last words can be read', async ({ page }) => {
+    const sentence = (n: number): string => `Item ${n}: the Supplier shall deliver the services described in schedule ${n} within ${n + 10} Business Days of the request. `;
+    const long = Array.from({ length: 140 }, (_, i) => sentence(i + 1)).join('');
+    const blocks = (last: string) => ({ blocks: [{ kind: 'p' as const, text: 'Schedule of services.' }, { kind: 'table' as const, rows: [['Services', 'Notes'], [long + last, '']] }, { kind: 'p' as const, text: 'End of schedule.' }] });
+    await compare(page, await buildDocx(blocks('The last item is due in thirty days.')), await buildDocx(blocks('The last item is due in sixty days.')));
+    const all = await readSheets(page);
+    expect(all.length).toBeGreaterThanOrEqual(4);
+    expect(all.map((one) => one.words).join('')).toBe(await wordsOf((await download(page, 'static')).bytes));
+    // The change is in the last line of the paragraph, pages below where it starts.
+    const mark = page.locator('#doc .rl-ins[data-chg]', { hasText: 'sixty' });
+    const box = sheets(page).filter({ has: page.locator('.rl-ins[data-chg]', { hasText: 'sixty' }) });
+    await expect(box).toHaveCount(1);
+    await expectReadable(mark, box);
+    await expectReadable(page.locator('#doc').getByText('Item 1: the Supplier').first(), sheets(page).filter({ hasText: 'Item 1: the Supplier' }));
+    // Every page is the size of the paper.
+    await expect(page.locator('#doc .rl-pagelabel')).toHaveText(all.map((_, index) => `page ${index + 1} of ${all.length}`));
+    const heights = await sheets(page).evaluateAll((boxes) => boxes.map((one) => Math.round(one.getBoundingClientRect().height)));
+    expect(new Set(heights).size).toBe(1);
+  });
+
+  test('no words are cut off at the foot of a page: what cannot be divided between pages gets a page as long as it needs', async ({ page }) => {
+    // Cells merged down a table, 90 lines tall: more than a page, and not something the engine cuts.
+    const lines = Array.from({ length: 90 }, (_, i) => `Line ${i + 1} of the merged cell.`).join('<br/>');
+    await tamper(page, 'rendered', 'html', pagedHtml('td { border: 1px solid black; vertical-align: top }', `<p>Before the table.</p><div><table><tbody><tr><td rowspan="2">${lines}</td><td>a</td></tr><tr><td>b</td></tr></tbody></table></div><p>After the table.</p>`));
+    const pair = await buildPair(PAIR_SPECS[0]!);
+    await compare(page, pair.original, pair.modified);
+    const viewer = page.locator('#doc');
+    const box = sheets(page).filter({ hasText: 'Line 90 of the merged cell.' });
+    await expect(box).toHaveCount(1);
+    const paper = (await sheets(page).first().boundingBox())!;
+    const longPage = (await box.boundingBox())!;
+    expect(Math.round(paper.height)).toBe(1123);
+    expect(longPage.height).toBeGreaterThan(paper.height * 1.4);
+    // The first line and the last are both inside the page, and can be read.
+    await expectReadable(viewer.getByText('Line 1 of the merged cell.', { exact: false }).first(), box);
+    const last = await viewer.evaluate((host) => {
+      const walker = document.createTreeWalker(host.shadowRoot!, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node && !node.nodeValue!.includes('Line 90 of the merged cell.')) node = walker.nextNode();
+      const range = document.createRange();
+      range.selectNodeContents(node!);
+      const text = range.getBoundingClientRect();
+      const around = node!.parentElement!.closest('.page-box')!.getBoundingClientRect();
+      const content = node!.parentElement!.closest('.page-content')!.getBoundingClientRect();
+      return { inside: text.bottom <= content.bottom + 1 && text.bottom < around.bottom, height: text.height };
+    });
+    expect(last.inside).toBe(true);
+    expect(last.height).toBeGreaterThan(5);
+    // The page says why it is longer, and what follows starts clear of it.
+    const label = page.locator('#doc .rl-pagelabel').filter({ hasText: 'longer than the paper' });
+    await expect(label).toHaveText(/^page \d+ of \d+ · longer than the paper, so that nothing on it is cut off$/);
+    expect((await label.boundingBox())!.y).toBeGreaterThanOrEqual((await box.boundingBox())!.y + longPage.height - 1);
+    await expect(viewer.getByText('After the table.')).toBeVisible();
+  });
+});
+
 test.describe('the PDF', () => {
-  test('nothing is sent to the server until the PDF is asked for; then the PDF is checked, downloaded, and sets the pages', async ({ page }) => {
+  test('nothing is sent to the server until the PDF is asked for; then the PDF is checked and downloaded', async ({ page }) => {
     const sent: string[] = [];
     page.on('request', (request) => {
       if (request.method() !== 'GET') sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
@@ -520,8 +905,10 @@ test.describe('the PDF', () => {
     await expect(page.locator('#pdf-note')).toContainText('Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 1280, height: 720 });
-    // The pages button says, before it is pressed, that it makes the PDF and what that sends.
-    await expect(page.getByRole('button', { name: 'pages' })).toHaveAttribute('title', /Makes the PDF: the static redline is sent to our server, and deleted there straight after conversion\./);
+    // The redline is already on the screen as pages, laid out in the browser; switching which pages are shown sends nothing either.
+    await expect(sheets(page)).toHaveCount(2);
+    await page.getByRole('button', { name: /^changed pages/ }).click();
+    await page.getByRole('button', { name: 'all pages' }).click();
     // Both Word files: still nothing has left the browser.
     await download(page, 'static');
     await download(page, 'tracked');
@@ -537,22 +924,9 @@ test.describe('the PDF', () => {
     await expect(page.locator('#verdict-pdf')).toHaveText('all passed');
     await expect(page.locator('#checks-summary')).toHaveText('16 of 16 checks passed');
 
-    // The pages view breaks where the PDF does: the cover page, then the document. The PDF is there already, so nothing more is sent.
-    await page.getByRole('button', { name: 'pages' }).click();
-    await expect(page.locator('#pages-notice')).toBeHidden();
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(2);
-    await expect(page.locator('#doc .rl-sheet').nth(0)).toContainText('Comparison of documents');
-    await expect(page.locator('#doc .rl-sheet').nth(0)).toContainText('page 1 of 2');
-    await expect(page.locator('#doc .rl-sheet').nth(0)).not.toContainText('This Services Agreement is made between');
-    await expect(page.locator('#doc .rl-sheet').nth(1)).toContainText('This Services Agreement is made between');
-    await expect(page.locator('#doc .rl-sheet').nth(1)).toContainText('page 2 of 2');
-    // Every change is still there to step through, and a short page keeps the paper's shape.
+    // Making the PDF changes nothing in the viewer: the same pages, and every change still there to step through.
+    await expect(sheets(page)).toHaveCount(2);
     await expect(page.locator('#change-counter')).toHaveText(/ \/ 16$/);
-    const box = (await page.locator('#doc .rl-sheet').nth(0).boundingBox())!;
-    expect(box.height / box.width).toBeGreaterThan(1.25);
-    await page.getByRole('button', { name: 'continuous' }).click();
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(1);
-    await expect(page.locator('#doc')).not.toContainText('page 1 of 2');
 
     // A second press downloads the same PDF without sending anything again.
     const again = await download(page, 'pdf');
@@ -565,72 +939,6 @@ test.describe('the PDF', () => {
     const report = await downloadReport(page);
     expect(report).toContain('Output: PDF of the static redline');
     expect(report).toContain("The PDF holds all of the redline's text: passed");
-  });
-
-  test('pressing "pages" makes the PDF, saying so, and downloads nothing; a remembered choice of pages sends nothing until asked', async ({ page }) => {
-    const sent: string[] = [];
-    let downloads = 0;
-    page.on('request', (request) => {
-      if (request.method() !== 'GET') sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
-    });
-    page.on('download', () => downloads++);
-    const pair = await buildPair(pairById('several-changes'));
-    await compare(page, pair.original, pair.modified);
-    expect(sent).toEqual([]);
-    await page.getByRole('button', { name: 'pages' }).click();
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(2, { timeout: 60_000 });
-    expect(sent).toEqual(['POST /api/pdf']);
-    expect(downloads).toBe(0);
-    await expect(page.locator('#verdict-pdf')).toHaveText('all passed');
-    // Pressing it again, or going back and forth, sends nothing more.
-    await page.getByRole('button', { name: 'continuous' }).click();
-    await page.getByRole('button', { name: 'pages' }).click();
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(2);
-    expect(sent).toEqual(['POST /api/pdf']);
-
-    // A new comparison with "pages" remembered: nothing is sent until the user asks.
-    await page.reload();
-    await chooseFiles(page, pair.original, pair.modified);
-    await page.locator('#create').click();
-    await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
-    await expect(page.getByRole('button', { name: 'pages' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#pages-notice')).toContainText('Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(1);
-    expect(sent).toEqual(['POST /api/pdf']);
-    await page.getByRole('button', { name: 'make the pdf' }).click();
-    await expect(page.locator('#doc .rl-sheet')).toHaveCount(2, { timeout: 60_000 });
-    expect(sent).toEqual(['POST /api/pdf', 'POST /api/pdf']);
-    expect(downloads).toBe(0);
-  });
-
-  test('a table row that runs over several pages is split across them, with its columns kept and no page left blank', async ({ page }) => {
-    // (The second column of the long row is left empty: the Checker at present withholds the PDF of a row with words in two columns that runs over a page.)
-    const sentence = (n: number): string => `Item ${n}: the Supplier shall deliver the services described in schedule ${n} within ${n + 10} Business Days of the request. `;
-    const long = (from: number): string => Array.from({ length: 70 }, (_, i) => sentence(from + i)).join('');
-    const blocks = (fee: string) => ({ blocks: [{ kind: 'p' as const, text: 'Schedule of services.' }, { kind: 'table' as const, rows: [['Services', 'Notes'], [long(1) + long(500), ''], ['Monthly fee', fee]] }, { kind: 'p' as const, text: 'End of schedule.' }] });
-    const original = await buildDocx(blocks('USD 1,500'));
-    const modified = await buildDocx(blocks('USD 2,500'));
-    await compare(page, original, modified);
-    const whole = await page.locator('#doc').evaluate((doc) => doc.textContent!.replace(/\s+/g, ''));
-    await page.getByRole('button', { name: 'pages' }).click();
-    const sheets = page.locator('#doc .rl-sheet');
-    await expect(sheets.first()).toContainText('page 1 of', { timeout: 60_000 });
-    const count = await sheets.count();
-    expect(count).toBeGreaterThanOrEqual(4); // the cover page, then a row several pages long
-    const pages = await sheets.evaluateAll((all) =>
-      all.map((sheet) => {
-        const copy = sheet.cloneNode(true) as HTMLElement;
-        copy.querySelector('.rl-pagelabel')?.remove();
-        return { text: copy.textContent!.replace(/\s+/g, ''), cells: Array.from(copy.querySelectorAll('tr')).map((row) => row.children.length) };
-      }),
-    );
-    // Every page has words on it, every row on every page has both columns, and the pages together are the document.
-    for (const one of pages) expect(one.text.length).toBeGreaterThan(100);
-    for (const one of pages.slice(1)) expect(one.cells.length).toBeGreaterThan(0);
-    expect(pages.flatMap((one) => one.cells).every((cells) => cells === 2)).toBe(true);
-    expect(pages.map((one) => one.text).join('')).toBe(whole);
-    await expect(sheets.last()).toContainText('End of schedule.');
-    await expect(page.locator('#change-counter')).toHaveText('1 / 2');
   });
 
   // Owner's decision, 2026-12-01: the PDF is a conversion of a redline that passed every check, and is offered whenever
@@ -657,13 +965,11 @@ test.describe('the PDF', () => {
     await expect(page.locator('#report-pdf [data-passed="false"]')).toHaveCount(0);
     await expect(page.locator('#verdict-pdf')).toHaveText('text may be missing');
     await expect(page.locator('#checks-summary')).toHaveText('15 of 15 checks passed');
-    // The PDF stays on offer, and its pages can be shown.
+    // The PDF stays on offer.
     await expect(page.locator('#download')).toHaveText('download pdf');
     await page.locator('#download-more').click();
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeEnabled();
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'pages' }).click();
-    await expect(page.locator('#doc .rl-sheet').first()).toContainText('page 1 of', { timeout: 60_000 });
     // The check report that can be downloaded says the same.
     const text = await downloadReport(page);
     expect(text).toContain('Output: PDF of the static redline');
@@ -763,7 +1069,6 @@ test.describe('the PDF', () => {
     // The button offers the one file that passed, and pressing it asks the server for nothing.
     await expect(page.locator('#download')).toHaveText('download word · tracked');
     expect((await download(page, 'tracked')).name).toBe('redline-tracked-changes.docx');
-    await expect(page.getByRole('button', { name: 'make the pdf' })).toBeHidden();
     expect(asked).toBe(false);
   });
 });
@@ -1007,7 +1312,7 @@ for (const caseId of ['static-dropped-word', 'static-wrong-cover-count', 'static
     }
     // The viewer does not show a redline that failed, and no unverified counts are shown.
     await expect(page.locator('#viewer')).toBeHidden();
-    await expect(page.locator('#doc')).toBeEmpty();
+    expect(await shownNodes(page)).toBe(0);
     await expect(page.locator('#viewer-tools')).toBeHidden();
     await expect(page.getByRole('heading', { name: 'redline withheld' })).toBeVisible();
     await expect(page.locator('#viewer-message')).toContainText('did not pass its checks, so it is not shown');
