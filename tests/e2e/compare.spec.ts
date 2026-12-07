@@ -7,13 +7,14 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { initialize } from 'docxodus/core';
 import { readFile } from 'node:fs/promises';
 import { checkChangedPages, checkPdfComplete, checkStaticRedline, checkTrackedChanges, CHECKS_FOR } from '../../src/checker';
+import { markedPages } from '../../src/checker/changed-pages';
 import { readPdf } from '../../src/checker/pdf';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { BROKEN_CASES, breakOutput, expectedFailures } from '../fixtures/broken';
 import { BROKEN_STATIC_CASES, expectedStaticFailures } from '../fixtures/broken-static';
-import { BROKEN_SOURCE_PAGES, buildRedlinePdf, extractOf, lineFor } from '../fixtures/changed-pages';
+import { BROKEN_SOURCE_PAGES, buildRedlinePdf, extractOf } from '../fixtures/changed-pages';
 import { convertToPdf } from '../pdf/container';
 import { buildLargeContract } from '../fixtures/large';
 import { ALL_PAIR_SPECS, PAIR_SPECS, buildDocx, buildPair, pairById } from '../fixtures/pairs';
@@ -250,6 +251,7 @@ test('the viewer keeps the words, structure and look of what the engine hands it
     '@import url(https://outside.example/i.css); @font-face { font-family: Evil; src: url(https://outside.example/f.woff2) } ' +
       'p.x { color: rgb(200, 0, 100); background: url(https://outside.example/a.png); position: fixed; font-weight: bold; font-family: Evil } ' +
       ':host { display: none } html, body { background: rgb(1, 2, 3) } .rl-side, .rl-topbar, #viewer-title { display: none !important } ' +
+      '[class~="rl-del"], [ data-chg ], p[hidden], [style*="top"], [data-legend=""] { display: none } ' +
       'p.y { position: sticky; top: 0; behavior: url(https://outside.example/x.htc); width: expression(alert(1)) }',
     '<p class="x rl-ins rl-cur is-loading" data-chg="7" data-legend="" onclick="window.hacked = 2" style="background-image: url(https://outside.example/b.png); position: fixed; top: 0">Clause one <a href="https://outside.example/" onmouseover="window.hacked = 3" ping="https://outside.example/p">a link</a></p>' +
       '<img src="https://outside.example/c.png" onerror="window.hacked = 4" /><img src="x" onerror="window.hacked = 5" /><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIG9ubG9hZD0id2luZG93LmhhY2tlZCA9IDgiLz4=" />' +
@@ -290,6 +292,8 @@ test('the viewer keeps the words, structure and look of what the engine hands it
   expect(found.styles).toHaveLength(2);
   expect(found.styles[0]).toContain('font-weight: bold');
   expect(found.styles[0]).not.toMatch(/url\(|fixed|sticky|outside|expression|@import|@font-face|:host|html/);
+  // Nor does a rule reach the viewer's own marks by another handle than their class.
+  expect(found.styles[0]).not.toMatch(/\[\s*(class|hidden|style|data-chg|data-legend)/);
   // The document cannot pose as a change, as the current change, or as part of the site; and it cannot restyle the site.
   expect(await viewer.locator('[data-chg], [data-legend], .rl-ins, .rl-cur, .is-loading').count()).toBe(0);
   await expect(page.locator('#change-counter')).toHaveText('0 / 0');
@@ -716,8 +720,11 @@ test.describe('the pages', () => {
     const total = all.length;
     expect(total).toBeGreaterThanOrEqual(8);
     expect(all.every((one) => one.shown)).toBe(true);
-    // Worked out here, from the pages themselves: which hold a change.
-    const changed = all.map((one, index) => (index > 0 && one.changes.length ? index + 1 : 0)).filter(Boolean);
+    // Worked out here, from the words on the pages: the changed clauses say "sixty", and no other clause does.
+    const changed = all.map((one, index) => (index > 0 && one.words.includes('sixty') ? index + 1 : 0)).filter(Boolean);
+    for (const n of [4, 150, 300]) expect(changed.some((number) => all[number - 1]!.words.includes(`Clause${n}.`) || all[number - 2]!.words.includes(`Clause${n}.`)), `clause ${n}`).toBe(true);
+    // And those are the pages the viewer has marks on.
+    expect(all.map((one, index) => (index > 0 && one.changes.length ? index + 1 : 0)).filter(Boolean)).toEqual(changed);
     expect(changed.length).toBeGreaterThanOrEqual(2);
     expect(changed.length).toBeLessThanOrEqual(6);
     const switchTo = page.getByRole('button', { name: /^changed pages/ });
@@ -737,8 +744,8 @@ test.describe('the pages', () => {
     await expect(page.locator('#doc .rl-pagelabel:visible')).toHaveText([1, ...changed].map((n) => `page ${n} of ${total}`));
     const gaps = await page.locator('#doc .rl-gap').allTextContents();
     const named = gaps.flatMap((text) => {
-      const one = /^Page (\d+) has no changes$/.exec(text);
-      const two = /^Pages (\d+) (and|to) (\d+) have no changes$/.exec(text);
+      const one = /^Page (\d+) has no marked changes$/.exec(text);
+      const two = /^Pages (\d+) (and|to) (\d+) have no marked changes$/.exec(text);
       expect(one ?? two, text).not.toBeNull();
       const [from, to] = one ? [Number(one[1]), Number(one[1])] : [Number(two![1]), Number(two![3])];
       return Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -769,12 +776,42 @@ test.describe('the pages', () => {
     expect((await readSheets(page)).every((one) => one.shown)).toBe(true);
   });
 
-  test('a change in a header that repeats on every page makes every page a changed page, and is still one change', async ({ page }) => {
+  test('a change in a header is one change, and its page is a changed page', async ({ page }) => {
     const pair = await buildPair(pairById('header-change'));
     await compare(page, pair.original, pair.modified);
     const all = await readSheets(page);
     await expect(page.getByRole('button', { name: /^changed pages/ })).toHaveText(`changed pages · ${all.length - 1} of ${all.length}`);
     await expect(page.locator('#change-counter')).toHaveText(`1 / ${await page.locator('#changes-total').textContent()}`);
+  });
+
+  test('a change in a header that repeats on every page makes a changed page of the first page it is on, not of every page; a change in the text still keeps its own page', async ({ page }) => {
+    const original = await buildDocx({ ...contract([]), header: 'Draft 1 - Confidential', footer: 'Alpha Holdings Limited' });
+    const modified = await buildDocx({ ...contract([150]), header: 'Draft 2 - Confidential', footer: 'Alpha Holdings Limited' });
+    await compare(page, original, modified);
+    const all = await readSheets(page);
+    const total = all.length;
+    expect(total).toBeGreaterThanOrEqual(8);
+    // Every page after the cover prints the header, with its change.
+    const headers = await page.locator('#doc').evaluate((host) => Array.from(host.shadowRoot!.querySelectorAll('.page-box'), (box) => box.querySelectorAll('.page-header :is(.rl-ins, .rl-del)').length));
+    expect(headers[0]).toBe(0);
+    expect(headers.slice(1).every((marks) => marks >= 2)).toBe(true);
+    // The pages with the changed clause, worked out from their words; they are well into the document.
+    const inText = all.map((one, index) => (one.words.includes('sixty') ? index + 1 : 0)).filter(Boolean);
+    expect(inText.length).toBeGreaterThanOrEqual(1);
+    expect(inText[0]).toBeGreaterThan(3);
+    const kept = [1, 2, ...inText];
+    const switchTo = page.getByRole('button', { name: /^changed pages/ });
+    await expect(switchTo).toHaveText(`changed pages · ${kept.length - 1} of ${total}`);
+    await switchTo.click();
+    expect((await readSheets(page)).map((one, index) => (one.shown ? index + 1 : 0)).filter(Boolean)).toEqual(kept);
+    // The line in place of the pages left out says why they could be: the change in their header was shown before.
+    const gaps = await page.locator('#doc .rl-gap').allTextContents();
+    expect(gaps.length).toBeGreaterThanOrEqual(1);
+    for (const text of gaps) expect(text).toMatch(/^Pages? \d+( (and|to) \d+)? (has|have) no marked changes other than a header or footer change shown on an earlier page$/);
+    // The header's change is one change still, and stepping to it shows it on a page that is in view.
+    const stops = Number((await page.locator('#change-counter').textContent())!.split(' / ')[1]);
+    expect(stops).toBe(Number(await page.locator('#changes-total').textContent()));
+    await expect(page.locator('#doc [data-chg="1"]').first()).toBeInViewport();
   });
 
   test('with no change in the documents there are no changed pages to show', async ({ page }) => {
@@ -1263,13 +1300,17 @@ test.describe('the PDF of the changed pages only', () => {
   });
 
   test('a changed-pages PDF that leaves a changed page out is withheld; the full PDF stays on offer', async ({ page }) => {
-    // The server's PDF here is one drawn for the test: a cover page and nine pages, with changes marked on pages 3, 4, 7 and 9.
-    const full = await buildRedlinePdf(BROKEN_SOURCE_PAGES);
-    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(full) }));
-    // What comes back from the cutting is replaced by a file without page 4, whose first page says truly what it holds.
-    await tamper(page, 'changed-pages-made', 'pdf', await extractOf(full, [1, 3, 7, 9], { text: lineFor('1, 3, 7, 9', 10) }));
-    const pair = await buildPair(pairById('several-changes'));
-    await compare(page, pair.original, pair.modified);
+    // What comes back from the cutting will be replaced, once the PDF is known, by a file made here by hand.
+    const swap = await swapLater(page, 'changed-pages-made', 'pdf');
+    await compare(page, await contract([]), await contract([4, 150, 300]));
+    const full = (await download(page, 'pdf')).bytes;
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
+    const marked = markedPages(await readPdf(full), { inserted: '0000FF', deleted: 'FF0000' }).pages;
+    expect(marked.length).toBe(3);
+    const total = (await readPdf(full)).pages;
+    // The file lacks the page of clause 150, and its first page says truly what it holds.
+    const kept = [1, marked[0]!, marked[2]!];
+    await swap(await extractOf(full, kept, { text: `Changed pages only: this file holds pages ${kept.join(', ')} of the ${total} pages of the full redline.`, y: 400 }));
 
     let downloads = 0;
     page.on('download', () => downloads++);
@@ -1280,12 +1321,12 @@ test.describe('the PDF of the changed pages only', () => {
     expect(downloads).toBe(0);
     // The checks open by themselves and say which page is missing.
     await expect(page.locator('#rl-checklist')).toBeVisible();
-    const kept = page.locator('#report-changed li[data-check="changed-pages-kept"]');
-    await expect(kept).toHaveAttribute('data-passed', 'false');
-    await expect(kept.locator('.failure')).toContainText('Page 4 of the PDF holds a marked change and is not in the changed-pages PDF.');
+    const keptCheck = page.locator('#report-changed li[data-check="changed-pages-kept"]');
+    await expect(keptCheck).toHaveAttribute('data-passed', 'false');
+    await expect(keptCheck.locator('.failure')).toContainText(`Page ${marked[1]} of the PDF holds a marked change and is not in the changed-pages PDF.`);
     await expect(page.locator('#report-changed li[data-check="changed-pages-true"]')).toHaveAttribute('data-passed', 'true');
     await expect(page.locator('#verdict-changed')).toHaveText('1 failed');
-    await expect(page.locator('#checks-summary')).toHaveText('16 of 17 checks passed');
+    await expect(page.locator('#checks-summary')).toHaveText('17 of 18 checks passed');
     // It is no longer offered, and pressing again makes and downloads nothing.
     await page.locator('#download-more').click();
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
@@ -1299,20 +1340,9 @@ test.describe('the PDF of the changed pages only', () => {
     expect(await downloadReport(page)).toContain('Output: PDF of the changed pages only\nOverall: FAILED - this output was withheld');
   });
 
-  test('the same PDF, cut honestly, gives the cover page and the four changed pages', async ({ page }) => {
+  test('where text may be missing from the PDF, the changed-pages PDF is not offered: a change in missing text would mark no page', async ({ page }) => {
+    // The server's PDF here is one drawn for the test: it has marked pages, but not the words of the redline.
     const full = await buildRedlinePdf(BROKEN_SOURCE_PAGES);
-    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(full) }));
-    const pair = await buildPair(pairById('several-changes'));
-    await compare(page, pair.original, pair.modified);
-    const changed = await download(page, 'pdf-changed');
-    await expect(page.locator('#pdf-status')).toHaveText("The PDF of the changed pages is ready: 5 of the PDF's 10 pages.");
-    const [whole, cut] = [await readPdf(full), await readPdf(changed.bytes)];
-    expect(cut.pages).toBe(5);
-    [3, 4, 7, 9].forEach((n, i) => expect(textOfPage(cut, i + 2)).toBe(textOfPage(whole, n)));
-  });
-
-  test('a PDF on which no change is marked: there is nothing to cut, and the page says so', async ({ page }) => {
-    const full = await buildRedlinePdf([{ text: ['Nothing is marked here.'] }, { text: ['Nor here.'], redText: true }]);
     await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(full) }));
     const pair = await buildPair(pairById('several-changes'));
     await compare(page, pair.original, pair.modified);
@@ -1320,7 +1350,34 @@ test.describe('the PDF of the changed pages only', () => {
     page.on('download', () => downloads++);
     await pickFormat(page, 'pdf-changed');
     await page.locator('#download').click();
-    await expect(page.locator('#pdf-status')).toHaveText('No page of the PDF has a change marked on it, so there is no changed-pages PDF to make. The full PDF is still offered.');
+    await expect(page.locator('#pdf-status')).toHaveText('The PDF of the changed pages is not offered, because some text may be missing from the PDF: the page of a change in that text could then be left out. The full PDF and the Word files are still offered.');
+    await expect(page.locator('#pdf-status')).toBeVisible();
+    expect(downloads).toBe(0);
+    // Nothing was cut or checked; the note about the full PDF stands.
+    await expect(page.locator('#group-changed')).toBeHidden();
+    await page.locator('#download-more').click();
+    await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
+    await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toContainText('Not offered: text may be missing from the PDF');
+    await expect(page.locator('#download-menu [data-format="pdf"]')).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#download')).not.toHaveAttribute('data-format', 'pdf-changed');
+    expect(Buffer.from((await download(page, 'pdf')).bytes).equals(Buffer.from(full))).toBe(true);
+    expect(await downloadReport(page)).toContain('Some text of the redline may be missing from this PDF.');
+  });
+
+  test('a change that draws no mark (one paragraph divided in two, and nothing else): no page is marked, and the page says there is nothing to cut', async ({ page }) => {
+    const first = 'The Supplier shall deliver the services within thirty Business Days of the request. ';
+    const second = 'The Customer shall pay for them within thirty days of the invoice.';
+    const others = Array.from({ length: 6 }, (_, i) => ({ kind: 'p' as const, text: `Clause ${i + 1}. Nothing in this clause changes.` }));
+    const original = await buildDocx({ blocks: [...others, { kind: 'p', text: first + second }] });
+    const modified = await buildDocx({ blocks: [...others, { kind: 'p', text: first }, { kind: 'p', text: second }] });
+    await compare(page, original, modified);
+    await expect(page.locator('#changes-total')).not.toHaveText('0');
+    let downloads = 0;
+    page.on('download', () => downloads++);
+    await pickFormat(page, 'pdf-changed');
+    await page.locator('#download').click();
+    await expect(page.locator('#pdf-status')).toHaveText('No page of the PDF has a change marked on it, so there is no changed-pages PDF to make. The full PDF is still offered.', { timeout: 90_000 });
     await expect(page.locator('#pdf-status')).toBeVisible();
     expect(downloads).toBe(0);
     // Not a failed check: nothing is marked failed, and no group of checks is added for a file that was not made.
@@ -1333,11 +1390,10 @@ test.describe('the PDF of the changed pages only', () => {
   });
 
   test('a new comparison starts afresh: the changed pages of the one before are gone', async ({ page }) => {
-    const full = await buildRedlinePdf(BROKEN_SOURCE_PAGES);
-    await page.route('**/api/pdf', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: Buffer.from(full) }));
     const pair = await buildPair(pairById('several-changes'));
     await compare(page, pair.original, pair.modified);
     await download(page, 'pdf-changed');
+    await expect(page.locator('#pdf-status')).toHaveText("The PDF of the changed pages is ready: 2 of the PDF's 2 pages.");
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#group-changed')).toBeVisible();
     await page.locator('#create-again').click();
@@ -1353,6 +1409,34 @@ test.describe('the PDF of the changed pages only', () => {
     await expect(page.locator('#group-changed')).toBeVisible();
   });
 });
+
+/**
+ * Like `tamper`, below, for a replacement that is not known until the page has done some work (a file made from
+ * the PDF the page was given, say). Call it before the page loads; give the replacement to the function it returns.
+ */
+async function swapLater(page: Page, messageType: 'changed-pages-made', field: 'pdf'): Promise<(replacement: Uint8Array) => Promise<void>> {
+  await page.addInitScript(
+    ({ messageType, field }) => {
+      const RealWorker = window.Worker;
+      window.Worker = class extends RealWorker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options);
+          if (options?.name !== 'redline-compare') return;
+          this.addEventListener('message', (event: MessageEvent) => {
+            const base64 = (window as unknown as { swapWith?: string }).swapWith;
+            if (event.data?.type !== messageType || !base64) return;
+            const binary = atob(base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            event.data[field] = bytes.buffer;
+          });
+        }
+      };
+    },
+    { messageType, field },
+  );
+  return (replacement) => page.evaluate((base64) => void ((window as unknown as { swapWith?: string }).swapWith = base64), Buffer.from(replacement).toString('base64'));
+}
 
 /**
  * Swap one of the Producer's genuine outputs for a damaged one on its way from

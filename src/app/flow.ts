@@ -121,7 +121,7 @@ export async function runPdf(staticRedline: Uint8Array, deps: PdfDependencies): 
 
 export interface ChangedPagesDependencies {
   /** The Producer: cut the cover page and the pages on which a change is marked out of the PDF. Done in the browser. */
-  cut: (pdf: Uint8Array) => Promise<{ pdf: Uint8Array; kept: number[]; total: number }>;
+  cut: (pdf: Uint8Array, staticRedline: Uint8Array) => Promise<{ pdf: Uint8Array; kept: number[]; total: number }>;
   /** The Checker: is every page with a marked change in the file, and is every page of the file a true page of the PDF? */
   check: (input: { staticRedline: Uint8Array; pdf: Uint8Array; changedPages: Uint8Array }) => Promise<CheckReport>;
 }
@@ -149,7 +149,7 @@ export async function runChangedPages(staticRedline: Uint8Array, pdf: Uint8Array
   const kind = 'changed-pages-pdf';
   let made: { pdf: Uint8Array; kept: number[]; total: number };
   try {
-    made = await deps.cut(pdf);
+    made = await deps.cut(pdf, staticRedline);
   } catch (error) {
     return { report: checkerUnavailable(kind, `The changed-pages PDF could not be made. (${reason(error)})`) };
   }

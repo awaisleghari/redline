@@ -33,6 +33,22 @@ export interface PageSpec {
   webLink?: boolean;
   /** Text that looks like drawing instructions, inside a picture written into the page (must not be read as drawing). */
   trickyInlinePicture?: boolean;
+  /** A mark in the page's header: in the top margin (the pages are A4 with margins of 72 points), unless `y` puts it elsewhere. */
+  header?: RunningMark;
+  /** A mark in the page's footer: in the bottom margin. */
+  footer?: RunningMark;
+  /** The page's number, printed in the footer beside any mark there. */
+  pageNumber?: boolean;
+  /** A mark drawn inside a form that sets no colour of its own: the colour is the one the page was drawing in. */
+  markInFormInheritingColour?: boolean;
+}
+
+export interface RunningMark {
+  mark: Mark;
+  /** The words the mark is drawn on. */
+  label: string;
+  /** Where its baseline is, in points from the foot of the page (800 for a header, 40 for a footer, when left out). */
+  y?: number;
 }
 
 export interface RedlineColours {
@@ -46,20 +62,20 @@ const SHADE = 'FFF2CC';
 
 const A4: [number, number] = [595.3, 841.9];
 
-function drawMark(page: PDFPage, font: PDFFont, mark: Mark, y: number, colours: RedlineColours, label: string): void {
+function drawMark(page: PDFPage, font: PDFFont, mark: Mark, y: number, colours: RedlineColours, label: string, x = 72): void {
   const width = font.widthOfTextAtSize(label, 11);
   if (mark === 'shaded') {
-    page.drawRectangle({ x: 72, y: y - 3, width, height: 14, color: hexColour(SHADE) });
-    page.drawText(label, { x: 72, y, size: 11, font, color: rgb(0, 0, 0) });
+    page.drawRectangle({ x, y: y - 3, width, height: 14, color: hexColour(SHADE) });
+    page.drawText(label, { x, y, size: 11, font, color: rgb(0, 0, 0) });
     return;
   }
   const colour = hexColour(mark === 'inserted' ? colours.inserted : mark === 'deleted' ? colours.deleted : MOVED);
-  page.drawText(label, { x: 72, y, size: 11, font, color: colour });
-  page.drawLine({ start: { x: 72, y: mark === 'deleted' ? y + 3.5 : y - 1.5 }, end: { x: 72 + width, y: mark === 'deleted' ? y + 3.5 : y - 1.5 }, thickness: 0.6, color: colour });
+  page.drawText(label, { x, y, size: 11, font, color: colour });
+  page.drawLine({ start: { x, y: mark === 'deleted' ? y + 3.5 : y - 1.5 }, end: { x: x + width, y: mark === 'deleted' ? y + 3.5 : y - 1.5 }, thickness: 0.6, color: colour });
 }
 
 /** A PDF shaped like the PDF of a redline. `pages` are the pages after the cover page. */
-export async function buildRedlinePdf(pages: PageSpec[], colours: RedlineColours = STANDARD, coverTitle = 'Comparison of documents'): Promise<Uint8Array> {
+export async function buildRedlinePdf(pages: PageSpec[], colours: RedlineColours = STANDARD, coverTitle = 'Comparison of documents', onCover?: (cover: PDFPage) => void): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.TimesRoman);
   const cover = doc.addPage(A4);
@@ -70,6 +86,8 @@ export async function buildRedlinePdf(pages: PageSpec[], colours: RedlineColours
   drawMark(cover, font, 'moved', 630, colours, 'Text moved from here');
   drawMark(cover, font, 'shaded', 614, colours, 'Text whose formatting changed');
   ['Changes', 'Insertions: 3', 'Deletions: 2'].forEach((line, i) => cover.drawText(line, { x: 72, y: 590 - 16 * i, size: 11, font }));
+
+  onCover?.(cover);
 
   const made: PDFPage[] = [cover];
   pages.forEach((spec, index) => {
@@ -108,6 +126,22 @@ export async function buildRedlinePdf(pages: PageSpec[], colours: RedlineColours
       page.node.addContentStream(doc.context.register(doc.context.stream(`q 1 0 0 1 72 ${y} cm /Fm${index} Do Q`)));
       y -= 16;
     }
+    if (spec.header) {
+      page.drawText('Master Services Agreement, draft of ', { x: 72, y: spec.header.y ?? 800, size: 11, font });
+      drawMark(page, font, spec.header.mark, spec.header.y ?? 800, colours, spec.header.label, 260);
+    }
+    if (spec.footer) drawMark(page, font, spec.footer.mark, spec.footer.y ?? 40, colours, spec.footer.label, 72);
+    if (spec.pageNumber) page.drawText(`Page ${index + 2} of ${pages.length + 1}`, { x: 440, y: spec.footer?.y ?? 40, size: 11, font });
+    if (spec.markInFormInheritingColour) {
+      const [r, g, b] = [0, 2, 4].map((i) => (parseInt(colours.deleted.slice(i, i + 2), 16) / 255).toFixed(5));
+      const form = doc.context.stream('0.6 w 0 0 m 150 0 l S', { Type: 'XObject', Subtype: 'Form', BBox: [0, -2, 150, 2], Resources: {} });
+      const resources = page.node.Resources()!;
+      const xObjects = resources.lookupMaybe(PDFName.of('XObject'), PDFDict) ?? doc.context.obj({});
+      xObjects.set(PDFName.of(`In${index}`), doc.context.register(form));
+      resources.set(PDFName.of('XObject'), xObjects);
+      page.node.addContentStream(doc.context.register(doc.context.stream(`q ${r} ${g} ${b} RG 1 0 0 1 72 ${y} cm /In${index} Do Q`)));
+      y -= 16;
+    }
     if (spec.inkLine) page.node.addContentStream(doc.context.register(doc.context.stream(`q 0.2 0.6 0.1 0.3 K 1 w 72 ${y} m 300 ${y} l S Q`)));
     if (spec.trickyInlinePicture) {
       // The picture's data spells "1 0 0 RG 0 0 m 9 9 l S": were it read as drawing, the page would seem to hold a red line.
@@ -143,6 +177,8 @@ export async function pageObjectsIn(pdf: Uint8Array): Promise<number> {
 
 export interface CoverLine {
   text: string;
+  /** A second line, set under the first. */
+  then?: string;
   x?: number;
   y?: number;
   size?: number;
@@ -160,9 +196,13 @@ export async function extractOf(full: Uint8Array, pages: number[], line?: CoverL
   for (const page of await out.copyPages(source, pages.map((n) => n - 1))) out.addPage(page);
   const font = await out.embedFont(StandardFonts.Helvetica);
   if (line) out.getPage(0).drawText(line.text, { x: line.x ?? 72, y: line.y ?? 520, size: line.size ?? 9, font, color: line.colour ?? rgb(0.25, 0.25, 0.25) });
+  if (line?.then) out.getPage(0).drawText(line.then, { x: line.x ?? 72, y: (line.y ?? 520) - 12, size: line.size ?? 9, font, color: line.colour ?? rgb(0.25, 0.25, 0.25) });
   await after?.(out, font);
   return out.save();
 }
+
+/** The sentence that follows it when a page left out repeats a header's or footer's change (spelled out here by hand too). */
+export const SHOWN_ONCE_LINE = 'A change in a header or footer is shown on the first page it appears on, not on every page.';
 
 /** The sentence a true changed-pages file carries on its first page (spelled out here by hand, apart from both the Producer and the Checker). */
 export const lineFor = (list: string, total: number): string => `Changed pages only: this file holds pages ${list} of the ${total} pages of the full redline.`;

@@ -131,8 +131,8 @@ const ROOT_CLASS = 'rl-docroot';
 /** One selector of the document's, confined to the document: `body` and `:root` become the root element; nothing may address the host. */
 function confine(selector: string): string | undefined {
   const one = selector.trim();
-  // Nor may it address the viewer's own pieces (the page labels, the ring round the current change).
-  if (!one || /:host|::part|::slotted|\bhtml\b|\.(rl|is)-/i.test(one)) return undefined;
+  // Nor may it address the viewer's own pieces (the page labels, the ring round the current change, the marks), by class or by any other handle.
+  if (!one || /:host|::part|::slotted|\bhtml\b|\.(rl|is)-|\[\s*(class|hidden|style|data-chg|data-legend)\b/i.test(one)) return undefined;
   return one.replace(/(^|[\s>+~,(])body(?![\w-])/g, `$1.${ROOT_CLASS}`).replace(/:root/g, `.${ROOT_CLASS}`);
 }
 
@@ -381,8 +381,31 @@ const VIEW_CSS = `
 export interface PagesView {
   /** How many pages the document has. */
   pages: number;
-  /** The pages that hold a change, from 1, in order. The cover page (page 1) is not a change. */
+  /**
+   * The pages that hold a change, from 1, in order. The cover page (page 1) is not a change. A change in a header
+   * or footer is printed on every page the header or footer runs on: it makes a changed page of the first page it
+   * appears on, not of every page.
+   */
   changed: number[];
+  /** The pages whose only changes are a header's or footer's, already shown on an earlier page. */
+  repeats: number[];
+}
+
+/** The parts of a page that run from page to page. */
+const RUNNING = '.page-header, .page-footer';
+
+/**
+ * What a page's header and footer show as changed: for each that holds a mark, its wording (numbers apart, since a
+ * page number differs on every page) and each of its marks with the words it marks. Two pages with the same
+ * answer show the same header or footer change.
+ */
+function runningChanges(box: HTMLElement): string[] {
+  return Array.from(box.querySelectorAll<HTMLElement>(RUNNING)).flatMap((part) => {
+    const marks = Array.from(part.querySelectorAll<HTMLElement>(`:is(${MARKS}):not([data-legend])`));
+    if (marks.length === 0) return [];
+    const marked = marks.map((mark) => `${Array.from(mark.classList).filter((name) => name.startsWith('rl-')).sort().join('.')}:${mark.textContent ?? ''}`);
+    return [`${part.classList.contains('page-footer') ? 'footer' : 'header'}|${(part.textContent ?? '').replace(/\d+/g, '#')}|${marked.join('|')}`];
+  });
 }
 
 const pageBoxes = (root: ParentNode): HTMLElement[] => Array.from(root.querySelectorAll<HTMLElement>('.page-container > .page-box'));
@@ -436,16 +459,25 @@ export async function layOut(host: HTMLElement, model: RedlineModel): Promise<Pa
 
   const boxes = pageBoxes(root);
   const changed: number[] = [];
+  const repeats: number[] = [];
+  const shown = new Set<string>();
   boxes.forEach((box, index) => {
     box.dataset.page = String(index + 1);
-    if (index > 0 && box.querySelector(`:is(${MARKS}):not([data-legend])`)) changed.push(index + 1);
+    if (index > 0) {
+      const inText = Array.from(box.querySelectorAll<HTMLElement>(`:is(${MARKS}):not([data-legend])`)).some((mark) => !mark.closest(RUNNING));
+      const running = runningChanges(box);
+      const fresh = running.some((one) => !shown.has(one));
+      for (const one of running) shown.add(one);
+      if (inText || fresh) changed.push(index + 1);
+      else if (running.length > 0) repeats.push(index + 1);
+    }
     const label = document.createElement('div');
     label.className = 'rl-pagelabel';
     label.textContent = `page ${index + 1} of ${boxes.length}${lengthen(box) ? ' · longer than the paper, so that nothing on it is cut off' : ''}`;
     box.after(label);
   });
   fit(host);
-  return { pages: boxes.length, changed };
+  return { pages: boxes.length, changed, repeats };
 }
 
 /** Empty the viewer. */
@@ -484,7 +516,9 @@ export function showPages(host: HTMLElement, view: PagesView, which: 'all' | 'ch
     if (!run) return;
     const gap = document.createElement('div');
     gap.className = 'rl-gap';
-    gap.textContent = `${span(run.from, run.to)} no changes`;
+    // (A change that shows nothing on the page, a paragraph divided in two or two joined, marks no page.)
+    const repeated = view.repeats.some((page) => page >= run!.from && page <= run!.to);
+    gap.textContent = `${span(run.from, run.to)} no marked changes${repeated ? ' other than a header or footer change shown on an earlier page' : ''}`;
     run.before.before(gap);
     run = undefined;
   };

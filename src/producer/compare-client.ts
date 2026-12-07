@@ -98,10 +98,10 @@ export class CompareClient {
   }
 
   /** The changed-pages PDF: the cover page of the PDF and the pages on which a change is marked. Cut here, in the browser. */
-  async changedPages(pdf: Uint8Array): Promise<ChangedPagesResult> {
+  async changedPages(pdf: Uint8Array, staticRedline: Uint8Array): Promise<ChangedPagesResult> {
     const response = await this.send(
-      (id) => ({ type: 'changed-pages', id, pdf: copy(pdf) }),
-      (request) => (request.type === 'changed-pages' ? [request.pdf] : []),
+      (id) => ({ type: 'changed-pages', id, pdf: copy(pdf), staticRedline: copy(staticRedline) }),
+      (request) => (request.type === 'changed-pages' ? [request.pdf, request.staticRedline] : []),
     );
     if (response.type !== 'changed-pages-made') throw new Error('The compare engine gave an unexpected reply.');
     return { pdf: new Uint8Array(response.pdf), kept: response.kept, total: response.total };

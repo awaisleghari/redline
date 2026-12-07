@@ -30,6 +30,8 @@ export interface ChangedPagesRequest {
   id: number;
   /** The PDF of the static redline. */
   pdf: ArrayBuffer;
+  /** The static redline itself (the Word file): where its page margins are tells a header's or footer's mark from the main text's. */
+  staticRedline: ArrayBuffer;
 }
 
 export type ProducerRequest = CompareRequest | StaticRequest | RenderRequest | ChangedPagesRequest;

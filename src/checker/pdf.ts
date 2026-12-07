@@ -71,6 +71,8 @@ export interface PdfReading {
   shapes: PdfShape[];
   /** The width and height of each page, in points. */
   sizes: [number, number][];
+  /** Where each page's bottom-left corner stands in the coordinates its characters and shapes are given in (0, 0 as a rule). */
+  origins: [number, number][];
 }
 
 /** A node of a PDF's own description of its structure, as PDF.js hands it over. */
@@ -179,11 +181,13 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
   const rules: PdfRule[] = [];
   const shapes: PdfShape[] = [];
   const sizes: [number, number][] = [];
+  const origins: [number, number][] = [];
   let cells = 0;
   try {
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
       const page = await document.getPage(pageNumber);
       sizes.push([page.view[2]! - page.view[0]!, page.view[3]! - page.view[1]!]);
+      origins.push([page.view[0]!, page.view[1]!]);
       const list = await page.getOperatorList();
       // The drawing state, as a PDF keeps it: colours, the page transform, and where the next character goes.
       let state = { colour: '000000', stroke: '000000', invisible: false, ctm: IDENTITY, lineWidth: 1, fontSize: 0, charSpacing: 0, wordSpacing: 0, scale: 1, rise: 0, leading: 0, widthUnit: 0.001 };
@@ -386,5 +390,5 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
   } finally {
     await task.destroy();
   }
-  return { pages: document.numPages, chars, rules, shapes, sizes };
+  return { pages: document.numPages, chars, rules, shapes, sizes, origins };
 }

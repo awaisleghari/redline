@@ -15,7 +15,7 @@ import { DELETED_COLOUR, FORMAT, INSERTED_COLOUR, usesDeletionLook, usesInsertio
 import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, formatMarksFailure, formattingFailure, leftoverTrackedChanges, numberingFailure, oldNumberFailure, otherFormsFailure } from './detail-checks';
 import { alignLayoutNotes, type Aligned } from './layout-notes';
 import { DocxPackage, PackageError } from './package';
-import { compareChangedPages } from './changed-pages';
+import { compareChangedPages, marginsOf } from './changed-pages';
 import { PdfError, readPdf } from './pdf';
 import { comparePdf, type PdfCheckResult } from './pdf-check';
 import { CHECK_TITLES, CHECKS_FOR, PDF_COMPLETE, type CheckFailure, type CheckId, type CheckReport, type CheckResult, type OutputKind } from './report';
@@ -266,7 +266,9 @@ export async function checkChangedPages(input: ChangedPagesCheckInput): Promise<
   const ids = CHECKS_FOR['changed-pages-pdf'];
   let result: ReturnType<typeof compareChangedPages>;
   try {
-    const colours = coloursInLegend(readStories(await DocxPackage.open(input.staticRedline), 'all', 'static'));
+    const redline = await DocxPackage.open(input.staticRedline);
+    const colours = coloursInLegend(readStories(redline, 'all', 'static'));
+    const margins = marginsOf(redline.xml(redline.mainDocumentPart()));
     const full = await readPdf(input.pdf);
     let extract: Awaited<ReturnType<typeof readPdf>>;
     try {
@@ -274,7 +276,7 @@ export async function checkChangedPages(input: ChangedPagesCheckInput): Promise<
     } catch (error) {
       throw new PdfError(error instanceof PdfError ? error.message.replace(/^The (file|PDF)/, 'The changed-pages PDF') : 'The changed-pages PDF could not be read.');
     }
-    result = compareChangedPages(full, extract, colours);
+    result = compareChangedPages(full, extract, colours, margins);
   } catch (error) {
     const failure = { message: error instanceof PdfError ? error.message : describe(error) };
     return { output: 'changed-pages-pdf', passed: false, checks: ids.map((id) => fail(id, failure)) };

@@ -65,8 +65,11 @@ interface Released {
   pdfFailed: boolean;
   /** The changed-pages PDF: the cover page of the PDF and the pages on which a change is marked. Here only if the Checker passed it. */
   changedPages?: Uint8Array;
-  /** Why the changed-pages PDF is not on offer: a check on it failed, or no page has a change marked on it. */
-  changedPagesOff?: 'withheld' | 'none';
+  /**
+   * Why the changed-pages PDF is not on offer: a check on it failed, no page has a change marked on it, or the
+   * PDF it would be cut from may be missing text (a change in missing text marks no page, so its page would be left out).
+   */
+  changedPagesOff?: 'withheld' | 'none' | 'unsure';
   /** The redline holds at least one change (as counted on a static redline the Checker passed). */
   hasChanges: boolean;
 }
@@ -296,6 +299,7 @@ function whyBlocked(which: Format): string {
   if (which === 'pdf-changed' && released?.staticRedline && !released.pdfFailed) {
     if (!released.hasChanges) return 'Not offered: the redline has no changes';
     if (released.changedPagesOff === 'none') return 'Not offered: no page has a change marked on it';
+    if (released.changedPagesOff === 'unsure') return 'Not offered: text may be missing from the PDF';
   }
   return 'Not offered: a check failed';
 }
@@ -411,6 +415,8 @@ async function makePdf(): Promise<void> {
     } else {
       showPdfNote();
       pdfNote = PDF_NOTE;
+      // The changed-pages PDF is cut by the marks the PDF shows. Where text may be missing, so may a mark: it is not offered.
+      current.changedPagesOff = 'unsure';
       pdfStatus.textContent = 'The PDF is ready. Some text may be missing from it: rely on the Word files where exact wording matters.';
     }
     pdfStatus.dataset.state = 'done';
@@ -446,7 +452,7 @@ async function makeChangedPages(): Promise<void> {
   pdfStatus.dataset.state = 'working';
   pdfStatus.textContent = 'Preparing the PDF of the changed pages.';
   try {
-    const made = await runChangedPages(staticRedline, pdf, { cut: (file) => producer.changedPages(file), check: (input) => checker.checkChangedPages(input) });
+    const made = await runChangedPages(staticRedline, pdf, { cut: (file, redline) => producer.changedPages(file, redline), check: (input) => checker.checkChangedPages(input) });
     if (released !== current) return;
     if (made.none) {
       current.changedPagesOff = 'none';
@@ -533,6 +539,12 @@ downloadButton.addEventListener('click', async () => {
   } else if (which === 'pdf-changed') {
     // It is cut from the full PDF, which is made first if it has not been.
     if (!current.pdf) await makePdf();
+    if (released === current && current.pdf && current.changedPagesOff === 'unsure') {
+      pdfStatus.dataset.state = 'note';
+      pdfStatus.textContent = 'The PDF of the changed pages is not offered, because some text may be missing from the PDF: the page of a change in that text could then be left out. The full PDF and the Word files are still offered.';
+      renderExport();
+      return;
+    }
     if (released === current && current.pdf && !current.changedPages) await makeChangedPages();
     if (released === current && current.changedPages) save(current.changedPages, 'application/pdf', 'redline-changed-pages.pdf');
   }

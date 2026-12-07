@@ -32,7 +32,8 @@ The viewer shows the redline as the pages of the document itself, in its own
 fonts and layout, laid out in the browser; a switch shows only the pages that
 hold a change. The PDF of the changed pages is cut from the PDF in the browser
 (`src/producer/changed-pages.ts`) and checked by the Checker
-(`src/checker/changed-pages.ts`) before it is offered.
+(`src/checker/changed-pages.ts`) before it is offered. A change in a running
+header or footer keeps the first page it appears on, not every page.
 
 The docs articles are plain files, one per article, in
 `src/app/docs/articles/` (see the README there). The design the screens are
