@@ -229,18 +229,45 @@ interface StaticPiece {
   words: boolean;
 }
 
+/** A paragraph as the rule for paragraph marks needs it: what its mark is formatted as, its own runs, the table rows it stands in. */
+interface StaticParagraph {
+  kind: StaticKind | 'unchanged';
+  /** The paragraph's own runs with content (not those of a text box inside it). */
+  runs: { kind: StaticKind | 'unchanged'; words: boolean }[];
+  /** The table rows the paragraph stands in. */
+  rows: StaticRow[];
+}
+
+/** What a table row holds: the kinds of everything in it, and whether any of it is words. */
+interface StaticRow {
+  kinds: Set<StaticKind | 'unchanged'>;
+  words: boolean;
+}
+
+interface StaticPart {
+  pieces: StaticPiece[];
+  formattingChanges: number;
+  /** The paragraphs of each text of the part (the part itself, each footnote, each text box), in reading order. */
+  texts: StaticParagraph[][];
+}
+
 /**
  * A static redline's parts, each as its pieces in reading order with the change each is formatted as, and its
- * formatting changes (unbroken stretches of shaded runs within one paragraph). The cover page is left out.
+ * formatting changes (unbroken stretches of shaded runs within one paragraph; a paragraph break note is one by
+ * itself, whatever stands before it). The cover page is left out.
  */
-function staticPieces(pkg: DocxPackage, colours: ChangeColours): { pieces: StaticPiece[]; formattingChanges: number }[] {
-  const parts: { pieces: StaticPiece[]; formattingChanges: number }[] = [];
+function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
+  const parts: StaticPart[] = [];
   const isCover = (paragraph: XmlElement): boolean => {
     const pPr = child(paragraph, W, 'pPr');
     const style = pPr && child(pPr, W, 'pStyle');
     return !!style && (attribute(style, W, 'val') ?? '').startsWith(STATIC_STYLE.coverPrefix);
   };
   const shownText = (node: XmlElement): string => (node.preserveSpace ? node.text : node.text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
+  const styleOf = (rPr: XmlElement | undefined): string | undefined => {
+    const runStyle = rPr && child(rPr, W, 'rStyle');
+    return runStyle && attribute(runStyle, W, 'val');
+  };
 
   for (const partName of pkg.partNames) {
     if (!partName.endsWith('.xml') || partName === '[Content_Types].xml') continue;
@@ -249,6 +276,14 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): { pieces: Stati
 
     const pieces: StaticPiece[] = [];
     let formattingChanges = 0;
+    const texts: StaticParagraph[][] = [[]];
+    const open: { text: StaticParagraph[]; paragraphs: StaticParagraph[]; rows: StaticRow[] } = { text: texts[0]!, paragraphs: [], rows: [] };
+    const within = (inner: StaticParagraph[] | undefined, read: () => void): void => {
+      const outer = open.text;
+      if (inner) texts.push((open.text = inner));
+      read();
+      open.text = outer;
+    };
     const walk = (element: XmlElement): void => {
       for (const node of element.children) {
         if (node.ns !== W) {
@@ -265,36 +300,54 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): { pieces: Stati
                 if (!c.children.some((x) => x !== rPr)) continue;
                 const shading = rPr && child(rPr, W, 'shd');
                 const shaded = !!shading && attribute(shading, W, 'fill')?.toUpperCase() === STATIC_STYLE.shadeFill;
-                if (shaded && !shadedBefore) formattingChanges++;
-                shadedBefore = shaded;
+                const note = styleOf(rPr) === STATIC_STYLE.paragraphSign;
+                if (note || (shaded && !shadedBefore)) formattingChanges++;
+                shadedBefore = shaded && !note;
               } else if (c.ns === W && ['hyperlink', 'sdt', 'sdtContent', 'smartTag', 'fldSimple', 'customXml'].includes(c.name)) runs(c);
             }
           };
           runs(node);
+          const paragraph: StaticParagraph = { kind: 'unchanged', runs: [], rows: [...open.rows] };
+          open.paragraphs.push(paragraph);
           walk(node);
+          open.paragraphs.pop();
           const pPr = child(node, W, 'pPr');
-          pieces.push({ kind: staticKindOf(pPr && child(pPr, W, 'rPr'), colours) ?? 'unchanged', mark: true, words: false });
+          paragraph.kind = staticKindOf(pPr && child(pPr, W, 'rPr'), colours) ?? 'unchanged';
+          for (const row of paragraph.rows) row.kinds.add(paragraph.kind);
+          open.text.push(paragraph);
+          pieces.push({ kind: paragraph.kind, mark: true, words: false });
         } else if (node.name === 'r') {
           const rPr = child(node, W, 'rPr');
-          const runStyle = rPr && child(rPr, W, 'rStyle');
           // The old number typed in front of a removed clause belongs to that clause's change; it is not counted on its own.
-          if (runStyle && attribute(runStyle, W, 'val') === STATIC_STYLE.oldNumber) continue;
+          if (styleOf(rPr) === STATIC_STYLE.oldNumber) continue;
           if (node.children.some((x) => x !== rPr)) {
             const words = node.children.some((x) => is(x, W, 't') && shownText(x).trim() !== '');
-            pieces.push({ kind: staticKindOf(rPr, colours) ?? 'unchanged', mark: false, words });
+            const kind = staticKindOf(rPr, colours) ?? 'unchanged';
+            pieces.push({ kind, mark: false, words });
+            open.paragraphs[open.paragraphs.length - 1]?.runs.push({ kind, words });
+            for (const row of open.rows) {
+              row.kinds.add(kind);
+              if (words) row.words = true;
+            }
           }
           walk(node);
         } else if (node.name === 'footnote' || node.name === 'endnote' || node.name === 'comment') {
           pieces.push({ kind: 'boundary', mark: false, words: false });
-          walk(node);
+          within([], () => walk(node));
           pieces.push({ kind: 'boundary', mark: false, words: false });
+        } else if (node.name === 'txbxContent') {
+          within([], () => walk(node));
+        } else if (node.name === 'tr') {
+          open.rows.push({ kinds: new Set(), words: false });
+          walk(node);
+          open.rows.pop();
         } else if (node.name !== 'pPr' && node.name !== 'rPr') {
           walk(node);
         }
       }
     };
     walk(root);
-    parts.push({ pieces, formattingChanges });
+    parts.push({ pieces, formattingChanges, texts });
   }
   return parts;
 }
@@ -321,23 +374,45 @@ export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = ST
 }
 
 /**
- * A paragraph mark is not printed. One that is formatted as a change (and is counted as part of one) is shown only
- * by the words of that change: so the unbroken stretch of that kind it belongs to must hold words. A stretch of
- * paragraph marks alone (a clause divided in two, two joined, an empty line that came or went) would print
- * nothing to show its change, on paper or in the PDF: there the redline must say it with a paragraph break note
- * instead (stories.ts), and leave the mark plain.
+ * A paragraph mark is not printed. One that is formatted as a change is shown only by a whole paragraph that came
+ * or went with it (PLAN.md, Stage 9 revised):
+ *
+ *  - its own paragraph is formatted as that change from end to end and holds words;
+ *  - or its own paragraph is that change and holds no words, and stands between such paragraphs of words, with
+ *    nothing but more such empty paragraphs between (an empty line inside an added block);
+ *  - or the paragraph after it is that change from end to end, holds words, and has a mark of its own that is not
+ *    formatted as that change;
+ *  - or it stands in a table row everything in which is that change, and which holds words.
+ *
+ * Any other mark formatted as a change (a clause divided in two or two joined, whether or not a word changed
+ * beside the break; an empty line or a row with no words that came or went) would print nothing to show that the
+ * break came or went, on paper or in the PDF: there the redline must say it with a note instead (stories.ts) and
+ * leave the mark plain. A note is ordinary unchanged text at the end of its paragraph, so a paragraph that ends
+ * in one is never "that change from end to end".
  */
 export function unshownParagraphMarks(pkg: DocxPackage, colours: ChangeColours = STANDARD_COLOURS): string[] {
-  for (const { pieces } of staticPieces(pkg, colours)) {
-    for (let i = 0; i < pieces.length; ) {
-      const kind = pieces[i]!.kind;
-      let j = i + 1;
-      while (j < pieces.length && pieces[j]!.kind === kind) j++;
-      const stretch = pieces.slice(i, j);
-      if (kind !== 'unchanged' && kind !== 'boundary' && stretch.some((piece) => piece.mark) && !stretch.some((piece) => piece.words)) {
-        return ['A paragraph mark is marked as a change with no words marked the same way beside it, and no note says so: nothing would be printed to show that change.'];
+  const whole = (paragraph: StaticParagraph | undefined, kind: StaticKind): paragraph is StaticParagraph => !!paragraph && paragraph.runs.every((run) => run.kind === kind);
+  const words = (paragraph: StaticParagraph): boolean => paragraph.runs.some((run) => run.words);
+  for (const { texts } of staticPieces(pkg, colours)) {
+    for (const text of texts) {
+      for (const [at, own] of text.entries()) {
+        const kind = own.kind;
+        if (kind === 'unchanged') continue;
+        if (own.rows.some((row) => row.words && row.kinds.size === 1 && row.kinds.has(kind))) continue;
+        if (whole(own, kind) && words(own)) continue;
+        if (whole(own, kind)) {
+          const emptyLine = (paragraph: StaticParagraph | undefined): boolean => whole(paragraph, kind) && !words(paragraph) && paragraph.kind === kind;
+          let before = at - 1;
+          while (emptyLine(text[before])) before--;
+          let after = at + 1;
+          while (emptyLine(text[after])) after++;
+          const [first, last] = [text[before], text[after]];
+          if (whole(first, kind) && words(first) && first.kind === kind && whole(last, kind) && words(last)) continue;
+        }
+        const next = text[at + 1];
+        if (whole(next, kind) && words(next) && next.kind !== kind) continue;
+        return ['A paragraph mark is marked as a change, and nothing printed shows that the paragraph break came or went: no whole paragraph of words came or went with it, and no note says so.'];
       }
-      i = j;
     }
   }
   return [];
@@ -359,7 +434,7 @@ export const DELETED_LEGEND = { standard: 'Deleted text', alternative: 'Deleted 
 export const INSERTED_LEGEND = { standard: 'Inserted text', alternative: 'Inserted text (shown in magenta, because this document itself contains blue double-underlined text)' } as const;
 
 /** The legend's line for the note that shows a paragraph break which came or went: shaded, as the note is. */
-export const PARAGRAPH_SIGN_LEGEND = '¶ paragraph break added or removed (no words changed)';
+export const PARAGRAPH_SIGN_LEGEND = '¶ paragraph break or table row added or removed';
 
 /** What the cover page must say when an upload came with tracked changes of its own (and must not say otherwise). */
 export const ACCEPTED_NOTE_EXPECTED = {

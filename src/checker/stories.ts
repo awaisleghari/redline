@@ -112,8 +112,6 @@ export const PARAGRAPH_SIGN = '¶';
 export const BREAK_NOTE: Readonly<Record<string, StaticKind>> = {
   '¶ paragraph break added': 'inserted',
   '¶ paragraph break removed': 'deleted',
-  '¶ paragraph break moved from here': 'movedFrom',
-  '¶ paragraph break moved to here': 'movedTo',
 };
 
 /**
@@ -914,13 +912,21 @@ function breakNoteOf(paragraph: XmlElement, formatKind: StaticKind | undefined, 
   if (!paragraph.children.includes(note)) problem('A paragraph break note stands inside a link or another wrapper, not at the end of its paragraph.');
   if (runs.slice(runs.indexOf(note) + 1).some((run) => run.children.some((c) => !w(c, 'rPr')))) problem('A paragraph break note is not the last thing in its paragraph.');
   const shading = child(rPr, W, 'shd');
-  if (!shading || attribute(shading, W, 'fill')?.toUpperCase() !== STATIC_STYLE.shadeFill) problem('A paragraph break note is not shaded.');
-  // Nothing but its style and the shading: no colour, size or strike of its own that could make it unreadable or dress it as a change.
-  if (rPr.children.some((c) => c !== shading && !w(c, 'rStyle'))) problem('A paragraph break note is formatted in a way of its own (colour, size or the like), which a note may not be.');
+  // (The shading is a plain fill: a pattern in a colour of its own could black the note out.)
+  if (!shading || attribute(shading, W, 'fill')?.toUpperCase() !== STATIC_STYLE.shadeFill || attribute(shading, W, 'val') !== 'clear') problem('A paragraph break note is not shaded.');
+  // Highlighting is the one thing a style may not speak of in Word's file format, so the note says for itself that
+  // it has none: highlighting that reached it some other way could black it out.
+  const highlight = child(rPr, W, 'highlight');
+  if (!highlight || attribute(highlight, W, 'val') !== 'none') problem('A paragraph break note does not say that it is not highlighted, so highlighting could black it out.');
+  // Nothing but its style, that and the shading: no colour, size or strike of its own that could make it unreadable or dress it as a change.
+  if (rPr.children.some((c) => c !== shading && c !== highlight && !w(c, 'rStyle'))) problem('A paragraph break note is formatted in a way of its own (colour, size or the like), which a note may not be.');
   if (styles.formatOf(rPr, context.paragraphStyle) & (FORMAT.hidden | FORMAT.strike | FORMAT.doubleStrike)) problem('A paragraph break note is hidden or struck through.');
   if (!styles.defines(STATIC_STYLE.paragraphSign)) problem("A paragraph break note uses a style that the document's style sheet does not define.");
   // The size is the style's to state: left to the paragraph, a note in a spacer line set in 1 point could not be read.
   else if (!((styles.sizeStatedBy(STATIC_STYLE.paragraphSign) ?? 0) >= NOTE_MIN_SIZE)) problem('A paragraph break note is set too small to be read.');
+  else if (!statesPlainLook(styles.runPropertiesStatedBy(STATIC_STYLE.paragraphSign))) {
+    problem('The style of a paragraph break note does not state a plain, readable look of its own, so the paragraph it stands in could make the note unreadable or dress it as a change.');
+  }
   const content = note.children.filter((c) => !w(c, 'rPr'));
   if (notes.length !== 1 || content.length !== 1 || !w(content[0]!, 't')) return undefined;
   const says = textOf(content[0]!);
@@ -931,6 +937,48 @@ function breakNoteOf(paragraph: XmlElement, formatKind: StaticKind | undefined, 
     return undefined;
   }
   return BREAK_NOTE[says];
+}
+
+/** Fonts that print signs in place of letters. */
+const SYMBOL_FONT = /symbol|dings|marlett|mt extra|zapf|bookshelf/i;
+
+/**
+ * Does a character style itself state a plain, readable look? A note carries nothing but this style and its
+ * shading, so whatever the style leaves unsaid comes from the paragraph the note stands in: a heading set in a
+ * symbol font, white type, black highlighting, type squeezed to nothing. Each of these must be stated, and plain:
+ * a font of letters, a dark colour, no underline (the mark of an insertion), border or effect, not
+ * hidden, struck through, squeezed, spread or raised.
+ */
+function statesPlainLook(rPr: XmlElement | undefined): boolean {
+  if (!rPr) return false;
+  const value = (name: string): string | undefined => {
+    const stated = child(rPr, W, name);
+    return stated ? (attribute(stated, W, 'val') ?? '') : undefined;
+  };
+  const off = (name: string): boolean => ['0', 'false', 'off'].includes(value(name) ?? '');
+  const fonts = child(rPr, W, 'rFonts');
+  const fontOk = (slot: string): boolean => {
+    const font = fonts && attribute(fonts, W, slot);
+    return !!font && !SYMBOL_FONT.test(font) && attribute(fonts!, W, `${slot}Theme`) === undefined;
+  };
+  const colour = child(rPr, W, 'color');
+  const hex = colour ? (attribute(colour, W, 'val') ?? '') : '';
+  const dark = /^[0-9A-Fa-f]{6}$/.test(hex) && [0, 2, 4].every((at) => parseInt(hex.slice(at, at + 2), 16) <= 0x55);
+  return (
+    fontOk('ascii') &&
+    fontOk('hAnsi') &&
+    !!colour &&
+    dark &&
+    attribute(colour, W, 'themeColor') === undefined &&
+    ['strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'vanish', 'webHidden', 'specVanish'].every(off) &&
+    value('u') === 'none' &&
+    value('effect') === 'none' &&
+    ['nil', 'none'].includes(value('bdr') ?? '') &&
+    value('vertAlign') === 'baseline' &&
+    value('spacing') === '0' &&
+    value('position') === '0' &&
+    value('w') === '100'
+  );
 }
 
 /** What the note at the end of this paragraph says, when it is one note holding one piece of text (how it must look and stand is verified by breakNoteOf). */
@@ -944,11 +992,14 @@ function noteTextOf(paragraph: XmlElement): string | undefined {
   return content.length === 1 && w(content[0]!, 't') ? textOf(content[0]!) : undefined;
 }
 
-/** The paragraph that ends a table cell: the last thing in it, when that is a paragraph. */
+/** The paragraph that ends a table cell: the last thing in it, looking into a content control that wraps it. */
 function cellEndOf(cell: XmlElement): XmlElement | undefined {
-  const blocks = cell.children.filter((c) => w(c, 'p') || w(c, 'tbl'));
+  const blocks = cell.children.filter((c) => w(c, 'p') || w(c, 'tbl') || w(c, 'sdt'));
   const last = blocks[blocks.length - 1];
-  return last && w(last, 'p') ? last : undefined;
+  if (!last) return undefined;
+  if (w(last, 'p')) return last;
+  const content = w(last, 'sdt') ? child(last, W, 'sdtContent') : undefined;
+  return content ? cellEndOf(content) : undefined;
 }
 
 function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlElement[] = [], index = 0): void {
@@ -1052,6 +1103,8 @@ function readBlocks(container: XmlElement, context: Context): void {
         break;
       case 'sdt': {
         const content = child(node, W, 'sdtContent');
+        // (As at a table: the paragraph that follows a noted break directly does not stand inside a content control.)
+        if (context.pending === '') context.joins = [];
         if (content) readBlocks(content, context);
         break;
       }
@@ -1098,6 +1151,9 @@ function flushPending(context: Context): void {
     if (!context.source.rootProblems.includes(problem)) context.source.rootProblems.push(problem);
   }
   if (context.pending !== '' || context.oldNumber !== '') closeParagraph(context, '', true);
+  // A noted break with no text of this view before it lets spaces pass at the start of the paragraph that follows
+  // it directly, and of no other: not of one that stands after a table (review finding).
+  context.joins = [];
 }
 
 /** Rows wrapped in a content control or similar. */
@@ -1126,6 +1182,11 @@ function readRow(row: XmlElement, context: Context): void {
   const says = context.source.markup === 'static' && context.view !== 'all' && cells[0] && cellEndOf(cells[0]) ? noteTextOf(cellEndOf(cells[0])!) : undefined;
   const rowKind = says !== undefined && Object.hasOwn(ROW_NOTE, says) ? ROW_NOTE[says] : undefined;
   const kept = cells.map((cell, index) => readCell(cell, context, { first: index === 0, rowKind })).filter((cell): cell is Context => cell !== undefined);
+  // What a row's note says must be so: in the reading where the row is said to be absent, nothing of it remains.
+  if (rowKind && staticDropped(rowKind, context.view) && kept.length > 0) {
+    const problem = 'A note says that a table row came or went, and the row stands in both documents.';
+    if (!context.source.rootProblems.includes(problem)) context.source.rootProblems.push(problem);
+  }
   if (kept.length === 0 && context.source.markup === 'static' && cells.length > 0) return;
   context.paragraphs.push(marker(MARK.row));
   const rowProperties = child(row, W, 'trPr');

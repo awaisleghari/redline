@@ -51,7 +51,7 @@ async function failures(original: Uint8Array, modified: Uint8Array, output: Uint
 function notesIn(xml: string): { says: string; before: string }[] {
   const found: { says: string; before: string }[] = [];
   for (const paragraph of xml.match(/<w:p[ >](?:(?!<w:p[ >]).)*?<\/w:p>/gs) ?? []) {
-    const note = /<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"\/><\/w:rPr><w:t xml:space="preserve">([^<]*)<\/w:t><\/w:r>/s.exec(paragraph);
+    const note = /<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/><w:highlight w:val="none"\/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"\/><\/w:rPr><w:t xml:space="preserve">([^<]*)<\/w:t><\/w:r>/s.exec(paragraph);
     if (!note) continue;
     found.push({ says: note[1]!, before: [...paragraph.slice(0, note.index).matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('') });
   }
@@ -164,7 +164,7 @@ describe('cases found by the independent review of the stage', () => {
     const coloured = await edited(honest, (x) => x.replace(noted![1]!, '').replace(/<w:pPr><w:rPr\/><\/w:pPr>((?:(?!<w:p[ >]).)*?<w:br w:type="page"\/>)/s, '<w:pPr><w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:pPr>$1'));
     const failed = await failures(original, modified, coloured);
     expect(failed.map((f) => f.id)).toContain('completeness');
-    expect(failed.map((f) => f.message).join(' ')).toMatch(/A paragraph mark is marked as a change with no words marked the same way beside it, and no note says so/);
+    expect(failed.map((f) => f.message).join(' ')).toMatch(/A paragraph mark is marked as a change, and nothing printed shows that the paragraph break came or went/);
   });
 
   it('words put directly between the paragraphs, outside any paragraph: caught', async () => {
@@ -183,6 +183,74 @@ describe('cases found by the independent review of the stage', () => {
  * blank, a tab, a line break, an empty piece of text) and a paragraph mark that is kept, added or removed. For each,
  * the static redline the Producer makes must pass every check.
  */
+describe('cases found by the independent review of the revised stage (the note in words)', () => {
+  const run = (text: string, properties = ''): string => `<w:r>${properties}<w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (...runs: string[]): string => `<w:p>${runs.join('')}</w:p>`;
+  const tc = (...blocks: string[]): string => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${blocks.join('')}</w:tc>`;
+  const tr = (...cells: string[]): string => `<w:tr>${cells.join('')}</w:tr>`;
+  const tbl = (...rows: string[]): string => `<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>${rows.join('')}</w:tbl>`;
+  const control = (inner: string): string => `<w:sdt><w:sdtPr><w:id w:val="77"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+  const NOTE_RUN = /<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/><w:highlight w:val="none"\/><w:shd [^>]*\/><\/w:rPr><w:t xml:space="preserve">[^<]*<\/w:t><\/w:r>/g;
+  const noteRun = (says: string): string => `<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:highlight w:val="none"/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:rPr><w:t xml:space="preserve">${says}</w:t></w:r>`;
+  let base: Uint8Array;
+  const withBody = (blocks: string): Promise<Uint8Array> => edited(base, (xml) => xml.replace(/<w:p>(?:(?!<w:p>).)*?REPLACE.*?<\/w:p>/s, blocks));
+
+  beforeAll(async () => {
+    base = await buildDocx({ blocks: [{ kind: 'p', text: 'Intro.' }, { kind: 'p', text: 'REPLACE' }, { kind: 'p', text: 'End.' }] });
+  });
+
+  it('a new break beside changed words, where no whole paragraph came: the word is marked and the break gets its note', async () => {
+    // "A. B." became "A." and "However, B.".
+    const however = await partOf(await redlineOf(await withBody(p(run('A. B.'))), await withBody(p(run('A.')) + p(run('However, B.')))));
+    expect(notesIn(however)).toEqual([{ says: '¶ paragraph break added', before: 'A.' }]);
+    expect(however).toContain('<w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr><w:t xml:space="preserve">However,</w:t>');
+    // "A. B." became "A. More." and "B.".
+    const more = await partOf(await redlineOf(await withBody(p(run('A. B.'))), await withBody(p(run('A. More.')) + p(run('B.')))));
+    expect(notesIn(more)).toEqual([{ says: '¶ paragraph break added', before: 'A. More.' }]);
+  });
+
+  it('an empty row added after a row of words that was added: the empty row gets the row note', async () => {
+    const before = tbl(tr(tc(p(run('a'))), tc(p(run('b')))));
+    const after = tbl(tr(tc(p(run('a'))), tc(p(run('b')))), tr(tc(p(run('new one'))), tc(p(run('new two')))), tr(tc(p()), tc(p())));
+    expect(notesIn(await partOf(await redlineOf(await withBody(before), await withBody(after))))).toEqual([{ says: '¶ table row added', before: '' }]);
+  });
+
+  it('an empty row added whose cells hold their paragraph in a content control: one note for the row, not one a cell', async () => {
+    const before = tbl(tr(tc(p(run('a'))), tc(p(run('b')))));
+    const after = tbl(tr(tc(p(run('a'))), tc(p(run('b')))), tr(tc(control(p())), tc(control(p()))));
+    expect(notesIn(await partOf(await redlineOf(await withBody(before), await withBody(after))))).toEqual([{ says: '¶ table row added', before: '' }]);
+  });
+
+  it('an empty line added at the end of each cell of a row that stayed: a note a cell; one "table row added" note in their place is caught', async () => {
+    const original = await withBody(tbl(tr(tc(p(run('Alpha'))), tc(p(run('Beta'))))));
+    const modified = await withBody(tbl(tr(tc(p(run('Alpha')), p()), tc(p(run('Beta')), p()))));
+    const honest = await redlineOf(original, modified);
+    expect(notesIn(await partOf(honest)).map((note) => note.says)).toEqual(['¶ paragraph break added', '¶ paragraph break added']);
+    // The same file with the two notes replaced by one that says the row was added (and the count on the cover put
+    // to match): each wording still reads right, and what the note says is false.
+    let first = true;
+    const wrong = await edited(honest, (xml) =>
+      xml.replace(NOTE_RUN, () => (first ? ((first = false), noteRun('¶ table row added')) : '')).replace('Formatting changes: 2', 'Formatting changes: 1'),
+    );
+    const failed = await failures(original, modified, wrong);
+    expect(failed.map((f) => f.message).join(' ')).toMatch(/A note says that a table row came or went, and the row stands in both documents/);
+  });
+
+  it('a space deleted at the start of a paragraph that follows a table: a noted break before the table does not excuse it', async () => {
+    const table = tbl(tr(tc(p(run('a'))), tc(p(run('b')))));
+    const original = await withBody(p(run('Intro two.')) + table + p(run(' After.')));
+    const modified = await withBody(p(run('Intro two.')) + p() + table + p(run('After.')));
+    const honest = await redlineOf(original, modified);
+    const xml = await partOf(honest);
+    expect(notesIn(xml)).toEqual([{ says: '¶ paragraph break added', before: '' }]);
+    const struck = '<w:r><w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr><w:t xml:space="preserve"> </w:t></w:r><w:r><w:t>After.</w:t></w:r>';
+    expect(xml).toContain(struck);
+    // The struck space left out (and the cover's count put to match): the original's space would be lost unseen.
+    const wrong = await edited(honest, (x) => x.replace(struck, '<w:r><w:t>After.</w:t></w:r>').replace('Deletions: 1', 'Deletions: 0'));
+    expect((await failures(original, modified, wrong)).map((f) => f.id)).toContain('static-old');
+  });
+});
+
 describe('the Producer and the Checker agree on where a note stands (random tracked-changes files)', () => {
   type Kind = 'same' | 'ins' | 'del';
   interface Piece { kind: Kind; xml: (text: 't' | 'delText') => string; }

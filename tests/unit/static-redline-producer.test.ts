@@ -95,7 +95,7 @@ describe('static redline conversion', () => {
 
 describe('the note of a paragraph mark that came or went', () => {
   // The note: its own style, the shading of a formatting change, and what it says. Nothing else.
-  const NOTE = (says: string): string => `<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:rPr><w:t xml:space="preserve">${says}</w:t></w:r>`;
+  const NOTE = (says: string): string => `<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:highlight w:val="none"/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:rPr><w:t xml:space="preserve">${says}</w:t></w:r>`;
   const ADDED = NOTE('¶ paragraph break added');
   const REMOVED = NOTE('¶ paragraph break removed');
   const NONE = { inserted: 0, deleted: 0, movedFrom: 0, movedTo: 0 };
@@ -132,10 +132,9 @@ describe('the note of a paragraph mark that came or went', () => {
     expect(engine.counts).toEqual(NONE);
   });
 
-  it('no note where the change the mark belongs to holds words: the words show it, and the mark is formatted as that change', () => {
+  it('no note where a whole paragraph of words came or went with its mark: the words show it, and the mark is formatted as that change', () => {
     expect(notes(convert(`<w:p>${mark('ins')}${ins('<w:t>New clause.</w:t>')}</w:p>${AFTER}`).xml)).toBe(0);
     expect(notes(convert(`<w:p>${mark('del')}${del('<w:delText>Old clause.</w:delText>')}</w:p>${AFTER}`, asWritten).xml)).toBe(0);
-    expect(notes(convert(`<w:p>${mark('ins')}<w:r><w:t>kept </w:t></w:r>${ins('<w:t>added at the end</w:t>')}</w:p>${AFTER}`).xml)).toBe(0);
     const moved = convert(
       `<w:p>${mark('del')}<w:moveFromRangeStart w:id="2" w:name="m"/><w:moveFrom w:id="3"><w:r><w:t>Clause.</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="2"/></w:p>` +
         `<w:p><w:r><w:t>Kept.</w:t></w:r></w:p><w:p>${mark('ins').replace('w:id="1"', 'w:id="4"')}<w:moveToRangeStart w:id="5" w:name="m"/><w:moveTo w:id="6"><w:r><w:t>Clause.</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="5"/></w:p>${AFTER}`,
@@ -146,12 +145,45 @@ describe('the note of a paragraph mark that came or went', () => {
     expect(moved.xml.match(/<w:pPr><w:rPr><w:/g)).toHaveLength(2);
   });
 
-  it('the words may stand in the next paragraph, or two paragraphs on: one change is one unbroken stretch, and an empty line inside it needs nothing', () => {
-    // A new paragraph break after words that stay, then a whole new clause: the same thing as a clause added.
+  it('a note wherever words changed beside the break and no whole paragraph came or went (found by the independent review)', () => {
+    // Words added at the end of a paragraph, and a new break after them: "kept" / "After." was one paragraph.
+    const tail = convert(`<w:p>${mark('ins')}<w:r><w:t>kept </w:t></w:r>${ins('<w:t>added at the end</w:t>')}</w:p>${AFTER}`);
+    expect(tail.xml).toContain(`<w:t>added at the end</w:t></w:r>${ADDED}</w:p>`);
+    expect(tail.counts).toEqual({ ...NONE, inserted: 1 });
+    expect(tail.formattingChanges).toBe(1);
+    // "A. B." became "A." and "However, B.": the new word is blue, and the break gets its own note.
+    const however = convert(`<w:p>${mark('ins')}<w:r><w:t>A.</w:t></w:r></w:p><w:p>${ins('<w:t>However, </w:t>')}<w:r><w:t>B.</w:t></w:r></w:p>`);
+    expect(however.xml).toBe(`<w:p>${PLAIN}<w:r><w:t>A.</w:t></w:r>${ADDED}</w:p><w:p><w:r>${INS}<w:t>However, </w:t></w:r><w:r><w:t>B.</w:t></w:r></w:p>`);
+    // "A. B." became "A. More." and "B.".
+    const more = convert(`<w:p>${mark('ins')}<w:r><w:t>A.</w:t></w:r>${ins('<w:t> More.</w:t>')}</w:p><w:p><w:r><w:t>B.</w:t></w:r></w:p>`);
+    expect(more.xml).toContain(`<w:t> More.</w:t></w:r>${ADDED}</w:p>`);
+    // One paragraph divided in two with a whole new clause set between the halves: two breaks came and one whole
+    // paragraph, so one break is shown by the clause and the other by a note.
     const { xml, counts } = convert(`<w:p>${mark('ins')}<w:r><w:t>Kept.</w:t></w:r></w:p><w:p>${mark('ins')}${ins('<w:t>New clause.</w:t>')}</w:p>${AFTER}`);
-    expect(xml).toBe(`<w:p><w:pPr>${INS}</w:pPr><w:r><w:t>Kept.</w:t></w:r></w:p><w:p><w:pPr>${INS}</w:pPr><w:r>${INS}<w:t>New clause.</w:t></w:r></w:p>${AFTER}`);
+    expect(xml).toBe(`<w:p>${PLAIN}<w:r><w:t>Kept.</w:t></w:r>${ADDED}</w:p><w:p><w:pPr>${INS}</w:pPr><w:r>${INS}<w:t>New clause.</w:t></w:r></w:p>${AFTER}`);
     expect(counts).toEqual({ ...NONE, inserted: 1 });
-    // Two clauses added with an empty line between them.
+    // A clause added, and an empty line after it that is no part of a block of added clauses: the line gets a note.
+    const trailing = convert(`<w:p><w:r><w:t>Kept.</w:t></w:r></w:p><w:p>${mark('ins')}${ins('<w:t>One.</w:t>')}</w:p><w:p>${mark('ins')}</w:p>${AFTER}`);
+    expect(trailing.xml).toContain(`<w:p>${PLAIN}${ADDED}</w:p>${AFTER}`);
+    expect(notes(trailing.xml)).toBe(1);
+  });
+
+  it('a break that moved with nothing else is said to be removed where it stood and added where it stands: no wording claims a move', () => {
+    const from = convert(`<w:p><w:pPr><w:rPr><w:moveFrom w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr><w:r><w:t>First.</w:t></w:r></w:p><w:p><w:r><w:t>Second.</w:t></w:r></w:p>`, asWritten);
+    expect(from.xml).toContain(`<w:t>First.</w:t></w:r>${REMOVED}</w:p>`);
+    const to = convert(`<w:p><w:pPr><w:rPr><w:moveTo w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr><w:r><w:t>First.</w:t></w:r></w:p><w:p><w:r><w:t>Second.</w:t></w:r></w:p>`, asWritten);
+    expect(to.xml).toContain(`<w:t>First.</w:t></w:r>${ADDED}</w:p>`);
+    expect(from.xml + to.xml).not.toMatch(/moved (from|to)/);
+  });
+
+  it('a note is a formatting change of its own, whatever shaded text stands before it', () => {
+    const shaded = '<w:r><w:rPr><w:b/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:rPr><w:t>Bold now.</w:t></w:r>';
+    const { xml, formattingChanges } = convert(`<w:p>${mark('ins')}${shaded}</w:p>${AFTER}`);
+    expect(notes(xml)).toBe(1);
+    expect(formattingChanges).toBe(2);
+  });
+
+  it('an empty line inside a block of added clauses needs nothing: the clauses on both sides show it', () => {
     const block = convert(`<w:p><w:r><w:t>Kept.</w:t></w:r></w:p><w:p>${mark('ins')}${ins('<w:t>One.</w:t>')}</w:p><w:p>${mark('ins')}</w:p><w:p>${mark('ins')}${ins('<w:t>Two.</w:t>')}</w:p>${AFTER}`);
     expect(notes(block.xml)).toBe(0);
     expect(block.xml).toContain(`<w:p><w:pPr>${INS}</w:pPr></w:p>`);
@@ -353,7 +385,7 @@ describe('cover page', () => {
       'Text moved from here',
       'Text moved to here',
       'Text whose formatting changed',
-      '¶ paragraph break added or removed (no words changed)',
+      '¶ paragraph break or table row added or removed',
       'Changes',
       'Insertions: 3',
       'Deletions: 2',

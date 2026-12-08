@@ -71,6 +71,8 @@ interface Style {
   leader: boolean;
   /** The type size the style itself states, in half-points. */
   size?: number;
+  /** The run properties the style itself states. */
+  runProperties?: XmlElement;
 }
 
 /** Whether paragraph properties set a tab stop that draws a leader. */
@@ -105,6 +107,7 @@ export class Styles {
           numbering: pPr && child(pPr, W, 'numPr'),
           leader: setsLeader(pPr),
           size: size ? Number(attribute(size, W, 'val')) : undefined,
+          runProperties: rPr,
         });
         const isDefault = attribute(node, W, 'default');
         if (type === 'paragraph' && isDefault !== undefined && !['0', 'false', 'off'].includes(isDefault)) this.defaultParagraphStyle = id;
@@ -120,6 +123,11 @@ export class Styles {
   /** The type size this style itself states (not one it inherits), in half-points. */
   sizeStatedBy(id: string): number | undefined {
     return this.styles.get(id)?.size;
+  }
+
+  /** The run properties this style itself states (not those it inherits). */
+  runPropertiesStatedBy(id: string): XmlElement | undefined {
+    return this.styles.get(id)?.runProperties;
   }
 
   /** A style and everything it is based on, nearest first. */

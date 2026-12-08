@@ -39,7 +39,7 @@ const DEL = '<w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr>';
 const INS = '<w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
 const SHADE = '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>';
 /** The note the Producer writes at a paragraph break that came or went with no word changed: its style, the shading, and what it says. */
-const NOTE_LOOK = `<w:rPr><w:rStyle w:val="RedlineParagraphSign"/>${SHADE}</w:rPr>`;
+const NOTE_LOOK = `<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:highlight w:val="none"/>${SHADE}</w:rPr>`;
 const note = (says: string, look = NOTE_LOOK): string => `<w:r>${look}<w:t xml:space="preserve">${says}</w:t></w:r>`;
 const NOTE_ADDED = note('¶ paragraph break added');
 const NOTE_REMOVED = note('¶ paragraph break removed');
@@ -502,8 +502,8 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
     id: 'static-break-note-not-shaded',
     description: 'A note is printed as ordinary text, without the shading that marks it as a note of the comparison.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/></w:rPr>'))),
-    caughtBy: ['completeness', 'cover-page'],
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:highlight w:val="none"/></w:rPr>'))),
+    caughtBy: ['completeness'],
   },
   {
     id: 'static-break-note-formatted-as-an-insertion',
@@ -559,7 +559,91 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
     description: 'A paragraph carries two notes.',
     pairId: 'paragraph-divided',
     damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, NOTE_ADDED + NOTE_ADDED)),
-    caughtBy: ['static-old', 'completeness'] // (a note that is not a proper note says nothing about its paragraph mark),
+    caughtBy: ['static-old', 'completeness', 'cover-page'] // (a note that is not a proper note says nothing about its paragraph mark; and each note is counted),
+  },
+  {
+    id: 'static-break-note-in-the-colour-of-its-shading',
+    description: "The note's style sets its words in the cream of its own shading, so the note cannot be seen.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:color w:val="000000"/>', '<w:color w:val="FFF2CC"/>')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-dressed-as-an-insertion-by-its-style',
+    description: "The note's style sets it in blue with a double underline, so it reads as words added to the contract.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:color w:val="000000"/><w:spacing w:val="0"/>', '<w:color w:val="0000FF"/><w:spacing w:val="0"/>')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-underlined-by-its-style',
+    description: "The note's style underlines it twice, the mark of an insertion.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:u w:val="none"/>', '<w:u w:val="double"/>')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-in-a-symbol-font',
+    description: "The note's style sets it in a font of signs, so its words print as symbols.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, /<w:rFonts [^>]*\/>/, '<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/>')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-font-left-to-the-paragraph',
+    description: "The note's style names no font, so a heading set in a font of signs would print the note as symbols.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, /<w:rFonts [^>]*\/>/, '')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-colour-left-to-the-paragraph',
+    description: "The note's style names no colour, so a paragraph of white type would print the note in white.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:color w:val="000000"/>', '')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-highlighted-black',
+    description: 'A note is highlighted in black, so it is blacked out.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', NOTE_LOOK.replace('<w:highlight w:val="none"/>', '<w:highlight w:val="black"/>')))),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-highlight-not-ruled-out',
+    description: 'A note does not say that it is not highlighted, so highlighting that reaches it from the paragraph would black it out.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', NOTE_LOOK.replace('<w:highlight w:val="none"/>', '')))),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-struck-by-its-style',
+    description: "The note's style strikes it through, the mark of a deletion.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:strike w:val="0"/>', '<w:strike/>')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-squeezed-to-nothing',
+    description: "The note's style squeezes its letters to a hundredth of their width.",
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:w w:val="100"/>', '<w:w w:val="1"/>')),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-blacked-out-by-a-pattern',
+    description: 'The shading of a note is a solid black pattern over its cream fill, so the note is blacked out.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', NOTE_LOOK.replace('w:val="clear" w:color="auto"', 'w:val="solid" w:color="000000"')))),
+    caughtBy: ['completeness'],
+  },
+  {
+    id: 'static-break-note-claims-a-move',
+    description: 'A paragraph break that was added is said to have been moved here: nothing in the documents moved.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break moved to here'))),
+    caughtBy: ['static-old', 'completeness'], // (no note says that: the words are read as words of the contract)
   },
   {
     id: 'static-break-note-in-a-link',
@@ -579,7 +663,7 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
     id: 'static-break-note-legend-missing',
     description: 'The cover page does not explain the note.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, /<w:p><w:pPr><w:pStyle w:val="RedlineCoverText"\/><\/w:pPr><w:r><w:rPr><w:shd [^>]*\/><\/w:rPr><w:t xml:space="preserve">¶ paragraph break added or removed[^<]*<\/w:t><\/w:r><\/w:p>/, '')),
+    damage: (f) => edit(f, DOC, (x) => swap(x, /<w:p><w:pPr><w:pStyle w:val="RedlineCoverText"\/><\/w:pPr><w:r><w:rPr><w:shd [^>]*\/><\/w:rPr><w:t xml:space="preserve">¶ paragraph break or table row added or removed<\/w:t><\/w:r><\/w:p>/, '')),
     caughtBy: ['cover-page'],
   },
   {
