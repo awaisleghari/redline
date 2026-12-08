@@ -34,8 +34,10 @@ export const INSERTED_LEGEND_ALTERNATIVE = 'Inserted text (shown in magenta, bec
 /** Style ids of the cover page. The Checker recognises the cover page by these. */
 export const COVER_STYLE = { title: 'RedlineCoverTitle', heading: 'RedlineCoverHeading', text: 'RedlineCoverText' } as const;
 
-/** The legend's line for the sign that shows a paragraph break which came or went (Stage 9). */
-export const PARAGRAPH_SIGN_LEGEND = `${PARAGRAPH_SIGN} A paragraph break inserted, deleted or moved (in the colour of that change)`;
+/** The legend's line for the note that shows a paragraph break which came or went (Stage 9): shaded, as the note is. */
+/** The font of the paragraph break note: one every copy of Word has, so that the note is never set in a paragraph's symbol font. */
+export const NOTE_FONT = 'Arial';
+export const PARAGRAPH_SIGN_LEGEND = `${PARAGRAPH_SIGN} paragraph break or table row added or removed`;
 
 export const LEGEND: Record<ChangeKind, string> = {
   inserted: 'Inserted text',
@@ -80,7 +82,7 @@ export function coverLines(content: CoverPageContent): { style: string; text: st
     { style: COVER_STYLE.heading, text: 'Legend' },
     ...(Object.keys(LEGEND) as ChangeKind[]).map((kind) => ({ style: COVER_STYLE.text, text: kind === 'inserted' && content.alternativeInsertionColor ? INSERTED_LEGEND_ALTERNATIVE : kind === 'deleted' && content.alternativeDeletionColor ? DELETED_LEGEND_ALTERNATIVE : LEGEND[kind], kind })),
     { style: COVER_STYLE.text, text: 'Text whose formatting changed', shaded: true },
-    { style: COVER_STYLE.text, text: PARAGRAPH_SIGN_LEGEND },
+    { style: COVER_STYLE.text, text: PARAGRAPH_SIGN_LEGEND, shaded: true },
     { style: COVER_STYLE.heading, text: 'Changes' },
     { style: COVER_STYLE.text, text: `Insertions: ${content.insertions}` },
     { style: COVER_STYLE.text, text: `Deletions: ${content.deletions}` },
@@ -117,8 +119,18 @@ export function coverStylesXml(basedOn: string | undefined): string {
   const oldNumber = `<w:style w:type="character" w:customStyle="1" w:styleId="${OLD_NUMBER_STYLE}"><w:name w:val="Redline Old Number"/><w:semiHidden/></w:style>`;
   // The note over wording whose layout changed (same-words.ts): small, kept with what follows, never numbered.
   const layoutNote = style(LAYOUT_NOTE_STYLE, 'Redline Layout Note', pPr(60, 60).replace('<w:keepNext w:val="0"/>', '<w:keepNext/>'), rPr(false, 18));
-  // The sign at the end of a paragraph whose mark came or went: likewise a style that changes nothing by itself.
-  const paragraphSign = `<w:style w:type="character" w:customStyle="1" w:styleId="${PARAGRAPH_SIGN_STYLE}"><w:name w:val="Redline Paragraph Sign"/><w:semiHidden/></w:style>`;
+  // The note's style states its whole look, so that nothing of the paragraph it stands in can reach it: a plain
+  // font (never the paragraph's symbol font), black, 9 point, upright, no underline, strike, border or
+  // effect, not hidden, not squeezed or raised. The Checker verifies that the style states each of these.
+  const off = (...names: string[]): string => names.map((name) => `<w:${name} w:val="0"/>`).join('');
+  const NOTE_LOOK =
+    `<w:rFonts w:ascii="${NOTE_FONT}" w:hAnsi="${NOTE_FONT}" w:eastAsia="${NOTE_FONT}" w:cs="${NOTE_FONT}"/>` +
+    off('b', 'i', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'vanish', 'webHidden') +
+    '<w:color w:val="000000"/><w:spacing w:val="0"/><w:w w:val="100"/><w:position w:val="0"/><w:sz w:val="18"/><w:szCs w:val="18"/>' +
+    '<w:u w:val="none"/><w:effect w:val="none"/><w:bdr w:val="nil"/><w:vertAlign w:val="baseline"/><w:em w:val="none"/><w:specVanish w:val="0"/>';
+  // The note at the end of a paragraph whose mark came or went: small, plain and black whatever the paragraph's
+  // own style says (a heading in capitals, white type on a dark table row, a style of hidden drafting notes).
+  const paragraphSign = `<w:style w:type="character" w:customStyle="1" w:styleId="${PARAGRAPH_SIGN_STYLE}"><w:name w:val="Redline Paragraph Sign"/><w:semiHidden/><w:rPr>${NOTE_LOOK}</w:rPr></w:style>`;
   return (
     oldNumber +
     paragraphSign +

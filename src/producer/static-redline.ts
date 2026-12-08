@@ -14,36 +14,51 @@
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import { NS } from '../common/namespaces';
 import { BIT, isWord, kid, kids, linkKey, paragraphsInCountingOrder, shownText, unitsOf, type LinkResolver, type OriginalInfo, type StyleSheet } from './original-reader';
-import { settleParagraphMarks } from './paragraph-marks';
+import { runPrints, settleParagraphMarks } from './paragraph-marks';
 import { LAYOUT_NOTE_STYLE, mergeRelinkedWords, noteLayoutChanges } from './same-words';
 
 const W = NS.w;
 
 /** Shading that marks unchanged text whose formatting changed. */
 export const FORMAT_CHANGE_FILL = 'FFF2CC';
+/** The namespace of equations (Office Math). */
+const MATH = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
+/** The least fixed height, in twentieths of a point, of a line that shows a paragraph break note in full. */
+const NOTE_ROOM = 240;
 /** Character style of the old clause number typed in front of a removed paragraph. */
 export const OLD_NUMBER_STYLE = 'RedlineOldNumber';
 /**
- * Character style of the sign printed at the end of a paragraph whose mark came or went (Stage 9). A paragraph
- * mark is not printed, so a clause divided in two or two joined, with no word changed, would otherwise show
- * nothing at all. The Checker recognises the sign by this style.
+ * Character style of the note that the static redline prints at the end of a paragraph whose mark came or went
+ * with no word changed (a clause divided in two, two joined, an empty line added or removed). A paragraph mark is
+ * not printed, so such a change would otherwise show nothing at all. The style states the note's whole look
+ * (cover-page.ts); the Checker recognises the note by it.
  */
 export const PARAGRAPH_SIGN_STYLE = 'RedlineParagraphSign';
 export const PARAGRAPH_SIGN = '¶';
-/** Run content that prints nothing: a run holding only these does not count as the last thing printed in a paragraph. */
-const PRINTS_NOTHING = new Set(['rPr', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak', 'annotationRef', 'commentReference']);
-/**
- * Looks of a paragraph mark that the sign must not take: hidden text would hide it, a symbol font would print
- * another sign, and shading is how the redline marks a change of formatting (the sign is not one).
- */
-const NOT_FOR_THE_SIGN = new Set(['rStyle', 'vanish', 'webHidden', 'specVanish', 'shd']);
-const SYMBOL_FONT = /symbol|dings|dingbat|marlett/i;
-/** The smallest size, in half-points, at which the sign is printed (a spacer line may be set in 1 point; a sign must be seen). */
-const SIGN_MIN_SIZE = 14;
-/** Text that Word shows: not empty, and not a blank that Word drops for want of xml:space="preserve". */
-const isShownText = (c: Element): boolean => isW(c, 't') && ((c.textContent ?? '').trim() !== '' || (c.getAttribute('xml:space') === 'preserve' && (c.textContent ?? '') !== ''));
 
 export type ChangeKind = 'inserted' | 'deleted' | 'movedFrom' | 'movedTo';
+
+/**
+ * What the note says, for each change of a paragraph mark. A change that consists of paragraph marks alone is a
+ * change of layout, not of words (owner's decision, 2026-12-08): it is said in words on the shading of a
+ * formatting change, and nothing about it is dressed as an insertion or a deletion.
+ */
+export const BREAK_NOTE = {
+  inserted: `${PARAGRAPH_SIGN} paragraph break added`,
+  deleted: `${PARAGRAPH_SIGN} paragraph break removed`,
+} as const;
+/** Markers between two paragraphs that hold no content: they do not keep the paragraphs apart. */
+/**
+ * What the note says where a whole table row came or went and holds no words that would show it (an empty row of
+ * a form, a row that holds only a clause number): once, in the row's first cell, in place of one note in every
+ * cell (found on real contracts: a row of ten empty cells printed the paragraph note ten times).
+ */
+export const ROW_NOTE: Partial<Record<ChangeKind, string>> = {
+  inserted: `${PARAGRAPH_SIGN} table row added`,
+  deleted: `${PARAGRAPH_SIGN} table row removed`,
+};
+
+const BETWEEN_PARAGRAPHS = /^(bookmarkStart|bookmarkEnd|proofErr|permStart|permEnd|commentRangeStart|commentRangeEnd|move(From|To)Range(Start|End))$/;
 
 export interface ChangeCounts {
   insertions: number;
@@ -173,6 +188,19 @@ function rename(element: Element, localName: string): Element {
 
 /** One piece of the document in reading order, for counting changes. */
 type Token = ChangeKind | 'unchanged' | 'boundary';
+
+/** A piece with what the settling of paragraph marks needs to know of it (see PartConverter.settleMarks). */
+interface Piece {
+  kind: Token;
+  /** The paragraph whose mark this piece is. */
+  mark?: Element;
+  /** The run this piece is. */
+  run?: Element;
+  /** The run itself holds text that is not blank. */
+  words: boolean;
+  /** For a run that holds text and nothing else: that text. */
+  plain?: string;
+}
 
 /** Choices about how the static redline is laid out (see the decisions log in PLAN.md). */
 export interface StaticRedlineStyleOptions {
@@ -446,8 +474,10 @@ function countShadedStretches(root: Element): number {
           const rPr = kid(child, 'rPr');
           if (!kids(child).some((c) => c !== rPr)) continue;
           const shaded = kid(rPr, 'shd')?.getAttributeNS(W, 'fill')?.toUpperCase() === FORMAT_CHANGE_FILL;
-          if (shaded && !shadedBefore) count++;
-          shadedBefore = shaded;
+          // (A paragraph break note is a change by itself, whatever shaded text stands before it.)
+          const note = kid(rPr, 'rStyle')?.getAttributeNS(W, 'val') === PARAGRAPH_SIGN_STYLE;
+          if (note || (shaded && !shadedBefore)) count++;
+          shadedBefore = shaded && !note;
         } else if (child.namespaceURI === W && ['hyperlink', 'sdt', 'sdtContent', 'smartTag', 'fldSimple', 'customXml'].includes((child as Element).localName ?? '')) visit(child as Element);
       }
     };
@@ -460,11 +490,10 @@ function countShadedStretches(root: Element): number {
 const PPR_BEFORE_NUMPR = new Set(['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl']);
 
 class PartConverter {
-  readonly tokens: Token[] = [];
+  /** Every run with content, every paragraph mark and every boundary, in reading order. */
+  private readonly pieces: Piece[] = [];
   /** Rows and cells that were themselves inserted or deleted. */
   private readonly cellChange = new Map<Element, ChangeKind>();
-  /** The last run of the paragraph being read that prints something: the change it shows, and whether it holds any text. */
-  private lastPrinted: { kind: ChangeKind | undefined; text: boolean } | undefined;
 
   constructor(
     private readonly options: StaticRedlineStyleOptions,
@@ -492,35 +521,312 @@ class PartConverter {
     paragraph.insertBefore(run, first ?? null);
   }
 
+  /** Print the note at the very end of a paragraph: its own character style, the shading of a formatting change, and what it says. */
   /**
-   * Print a paragraph sign at the very end of a paragraph, in the look of its mark (which already shows the
-   * change), so that a paragraph break that came or went can be seen on the page.
+   * A line of a fixed height too small for the note would cut it off, and so would a table row of any fixed height:
+   * a spacer row of 2 points in a signature table, or a row of one line whose narrow first cell wraps the note onto
+   * a second. Where the paragraph states such a line height, or a row around it (at any depth) a fixed height, that
+   * height becomes a least height, so the line or row grows to show the note.
    */
-  private addParagraphSign(paragraph: Element): void {
+  private makeRoomForNote(paragraph: Element): void {
+    const spacing = kid(kid(paragraph, 'pPr'), 'spacing');
+    if (spacing?.getAttributeNS(W, 'lineRule') === 'exact' && !(Number(spacing.getAttributeNS(W, 'line')) >= NOTE_ROOM)) {
+      spacing.setAttributeNS(W, `${spacing.prefix ?? 'w'}:lineRule`, 'atLeast');
+    }
+    for (let up: Node | null = paragraph.parentNode; up && up.nodeType === 1; up = up.parentNode) {
+      if (!isWord(up, 'tr')) continue;
+      const height = kid(kid(up as Element, 'trPr'), 'trHeight');
+      if (height?.getAttributeNS(W, 'hRule') === 'exact') height.setAttributeNS(W, `${height.prefix ?? 'w'}:hRule`, 'atLeast');
+    }
+  }
+
+  private addBreakNote(paragraph: Element, says: string): void {
     const doc = paragraph.ownerDocument!;
     const prefix = paragraph.prefix ?? 'w';
-    const make = (name: string): Element => doc.createElementNS(W, `${prefix}:${name}`);
+    const make = (name: string, attributes: Record<string, string> = {}): Element => {
+      const element = doc.createElementNS(W, `${prefix}:${name}`);
+      for (const [key, value] of Object.entries(attributes)) element.setAttributeNS(W, `${prefix}:${key}`, value);
+      return element;
+    };
+    this.makeRoomForNote(paragraph);
     const run = make('r');
-    const rPr = markProperties(paragraph).cloneNode(true) as Element;
-    for (const c of elementChildren(rPr)) {
-      if (!isW(c)) continue;
-      const symbolFont = c.localName === 'rFonts' && Array.from({ length: c.attributes.length }, (_, i) => c.attributes.item(i)!.value).some((font) => SYMBOL_FONT.test(font));
-      if (NOT_FOR_THE_SIGN.has(c.localName!) || symbolFont) rPr.removeChild(c);
-    }
-    // Shown whatever the paragraph's style says (a style of hidden drafting notes would hide it), and large enough to see.
-    setRunProperty(rPr, 'vanish', { val: '0' });
-    for (const size of ['sz', 'szCs']) {
-      const stated = childW(rPr, size)?.getAttributeNS(W, 'val');
-      if (stated && Number(stated) < SIGN_MIN_SIZE) setRunProperty(rPr, size, { val: String(SIGN_MIN_SIZE) });
-    }
-    const style = make('rStyle');
-    style.setAttributeNS(W, `${prefix}:val`, PARAGRAPH_SIGN_STYLE);
-    rPr.insertBefore(style, rPr.firstChild);
-    run.appendChild(rPr);
-    const text = make('t');
-    text.appendChild(doc.createTextNode(PARAGRAPH_SIGN));
-    run.appendChild(text);
+    const rPr = run.appendChild(make('rPr'));
+    rPr.appendChild(make('rStyle', { val: PARAGRAPH_SIGN_STYLE }));
+    // (Word's file format lets no style speak of highlighting, so the note says for itself that it has none.)
+    rPr.appendChild(make('highlight', { val: 'none' }));
+    rPr.appendChild(make('shd', { val: 'clear', color: 'auto', fill: FORMAT_CHANGE_FILL }));
+    const text = run.appendChild(make('t'));
+    text.setAttribute('xml:space', 'preserve');
+    text.appendChild(doc.createTextNode(says));
     paragraph.appendChild(run);
+  }
+
+  /**
+   * After the whole part is converted: how each changed paragraph mark is shown.
+   *
+   * A paragraph mark is not printed, so a paragraph break that came or went shows only through something else.
+   * What shows it is a whole paragraph that came or went with it (PLAN.md, Stage 9 revised):
+   *
+   *  - the mark's own paragraph is that change from end to end and holds words (a clause added or removed whole);
+   *  - or its own paragraph is that change and holds no words, and stands between such paragraphs of words (an
+   *    empty line inside an added block);
+   *  - or the paragraph after it is that change from end to end, holds words, and keeps a mark of its own that
+   *    did not change (a clause added at the end of a table cell);
+   *  - or it stands in a table row that is that change from end to end and holds words (the row came or went).
+   *
+   * Such a mark is formatted as the change, as its clause number then is. Any other changed mark (a clause
+   * divided in two, two joined, with or without a word changed beside the break; an empty line or a table row with
+   * no words that came or went) is a change of layout: it gets a note in words, on the shading of a formatting
+   * change, and is itself left unformatted, so that it counts as no insertion or deletion. A table row that is one
+   * change from end to end, holds no words, and would get a note at the end of every cell says so once instead.
+   *
+   * A note is itself unchanged text at the end of its paragraph, so giving one mark a note can leave another
+   * without what showed it: the marks are settled until nothing changes. The Checker judges the finished file by
+   * the same rule, in its own code (unshownParagraphMarks).
+   *
+   * The space beside such a break. Dividing a clause usually removes the space that stood between the two
+   * sentences, and joining two adds one. Ordinary spaces that came or went exactly at a noted break (a whole
+   * stretch of nothing else, of the opposite kind, directly before the mark or at the start of the next
+   * paragraph) are left out: the note stands for them, and the Checker does not compare spaces at that point.
+   */
+  settleMarks(): void {
+    const pieces = this.pieces;
+    interface Paragraph {
+      piece: Piece;
+      /** The pieces of the runs that are this paragraph's own (not those of a text box inside it). */
+      runs: Piece[];
+      /** The change the mark showed before it was given a note. */
+      noted?: ChangeKind;
+      /** The table rows the paragraph stands in, innermost first. */
+      rows: Element[];
+      /** Whether the paragraph holds an equation: content that is no run, so nothing here says whether it changed. */
+      equation: boolean;
+      /** What the paragraph stands directly in: the body, a table cell, a content control. */
+      parent: Node | null;
+    }
+    const isChange = (kind: Token): kind is ChangeKind => kind !== 'unchanged' && kind !== 'boundary';
+    const ancestor = (from: Element, names: string[]): Element | undefined => {
+      for (let up = from.parentNode as Element | null; up && up.nodeType === 1; up = up.parentNode as Element | null) if (isWord(up) && names.includes(up.localName!)) return up;
+      return undefined;
+    };
+    const rowsOf = (from: Element): Element[] => {
+      const rows: Element[] = [];
+      for (let row = ancestor(from, ['tr']); row; row = ancestor(row, ['tr'])) rows.push(row);
+      return rows;
+    };
+
+    // The paragraphs of each text (the part itself, each footnote, each text box), in reading order.
+    const paragraphOf = new Map<Element, Paragraph>();
+    const texts = new Map<Element | null, Paragraph[]>();
+    for (const piece of pieces) {
+      if (!piece.mark) continue;
+      const equations = piece.mark.getElementsByTagNameNS(MATH, 'oMath');
+      let equation = false;
+      for (let i = 0; i < equations.length && !equation; i++) equation = ancestor(equations.item(i) as Element, ['p']) === piece.mark;
+      const paragraph: Paragraph = { piece, runs: [], rows: rowsOf(piece.mark), equation, parent: piece.mark.parentNode };
+      paragraphOf.set(piece.mark, paragraph);
+      const text = ancestor(piece.mark, ['txbxContent', 'footnote', 'endnote', 'comment']) ?? null;
+      if (!texts.has(text)) texts.set(text, []);
+      texts.get(text)!.push(paragraph);
+    }
+    for (const piece of pieces) {
+      const home = piece.run && ancestor(piece.run, ['p']);
+      if (home) paragraphOf.get(home)?.runs.push(piece);
+    }
+    // What each table row holds: the kinds of everything in it, and whether any of it is words.
+    const rowHolds = new Map<Element, { kinds: Set<Token>; words: boolean }>();
+    for (const piece of pieces) {
+      const element = piece.mark ?? piece.run;
+      if (!element) continue;
+      for (const row of rowsOf(element)) {
+        if (!rowHolds.has(row)) rowHolds.set(row, { kinds: new Set(), words: false });
+        const holds = rowHolds.get(row)!;
+        holds.kinds.add(piece.kind);
+        if (piece.words) holds.words = true;
+      }
+    }
+    // (A row that holds an equation is not known to be one change from end to end.)
+    for (const paragraph of paragraphOf.values()) if (paragraph.equation) for (const row of paragraph.rows) rowHolds.get(row)?.kinds.add('unchanged');
+    // What went with a paragraph that went: text deleted and text moved away (a clause moved with a word of it
+    // dropped on the way is gone from end to end all the same). Likewise what came: inserted, and moved here.
+    const withKind = (kind: ChangeKind): Token[] => (kind === 'inserted' || kind === 'movedTo' ? ['inserted', 'movedTo'] : ['deleted', 'movedFrom']);
+    const isAll = (row: Element, kind: ChangeKind): boolean => {
+      const holds = rowHolds.get(row);
+      return !!holds && holds.kinds.size > 0 && [...holds.kinds].every((held) => withKind(kind).includes(held));
+    };
+
+    // A paragraph that is one change from end to end: every run of it, no note at its end, and nothing in it that
+    // is no run (an equation). `whole` takes a move and what was dropped or added on the way as one change (a clause
+    // of words is seen to have gone or come all the same); `exact` asks for the one kind and nothing else.
+    const allOf = (paragraph: Paragraph | undefined, kinds: Token[]): paragraph is Paragraph =>
+      !!paragraph && !paragraph.noted && !paragraph.equation && paragraph.runs.every((run) => kinds.includes(run.kind));
+    const whole = (paragraph: Paragraph | undefined, kind: ChangeKind): paragraph is Paragraph => allOf(paragraph, withKind(kind));
+    const exact = (paragraph: Paragraph | undefined, kind: ChangeKind): paragraph is Paragraph => allOf(paragraph, [kind]);
+    // Two paragraphs that follow one another directly: neighbours in the text, and in the same cell, body or control
+    // (never the last line of one table cell and the first of the next, or a line and the table after it).
+    const beside = (one: Paragraph | undefined, other: Paragraph | undefined): boolean => !!one && !!other && one.parent === other.parent;
+    const wordy = (paragraph: Paragraph): boolean => paragraph.runs.some((run) => run.words);
+    const shown = (list: Paragraph[], at: number, kind: ChangeKind): boolean => {
+      const own = list[at]!;
+      if (own.rows.some((row) => isAll(row, kind) && rowHolds.get(row)!.words)) return true;
+      if (whole(own, kind) && wordy(own)) return true;
+      if (exact(own, kind)) {
+        // An empty line inside a block: paragraphs of words of this very change directly before and after it,
+        // nothing but such empty lines between. (Not a block that moved: an empty line set into a moved block is new,
+        // and the green clauses around it would not show that.)
+        const blank = (paragraph: Paragraph | undefined): boolean => exact(paragraph, kind) && !wordy(paragraph) && paragraph.piece.kind === kind;
+        let before = at;
+        while (beside(list[before - 1], list[before]) && blank(list[before - 1])) before--;
+        let after = at;
+        while (beside(list[after], list[after + 1]) && blank(list[after + 1])) after++;
+        const first = beside(list[before - 1], list[before]) ? list[before - 1] : undefined;
+        const last = beside(list[after], list[after + 1]) ? list[after + 1] : undefined;
+        if (exact(first, kind) && wordy(first) && first.piece.kind === kind && exact(last, kind) && wordy(last)) return true;
+      }
+      // The paragraph directly after it came or went whole, and keeps a mark of its own that this change did not touch.
+      const next = beside(own, list[at + 1]) ? list[at + 1] : undefined;
+      return exact(next, kind) && wordy(next) && next.piece.kind !== kind;
+    };
+    for (let settled = false; !settled; ) {
+      settled = true;
+      for (const list of texts.values()) {
+        const unshown = list.filter((paragraph, at) => isChange(paragraph.piece.kind) && !shown(list, at, paragraph.piece.kind));
+        for (const paragraph of unshown) {
+          paragraph.noted = paragraph.piece.kind as ChangeKind;
+          paragraph.piece.kind = 'unchanged';
+          // (The row the mark stands in is no longer one change from end to end.)
+          for (const row of paragraph.rows) rowHolds.get(row)!.kinds.add('unchanged');
+          settled = false;
+        }
+      }
+    }
+
+    // A table row that came or went whole, holds no words, and has a note due at the end of every cell: the row
+    // says so once, at the end of its first cell. (A cell exists for as long as its last paragraph mark does.)
+    const rowNote = new Map<Paragraph, string | undefined>();
+    const rowsSeen = new Set<Element>();
+    for (const paragraph of paragraphOf.values()) {
+      const row = paragraph.rows[0];
+      const kind = paragraph.noted;
+      if (!row || !kind || rowsSeen.has(row)) continue;
+      rowsSeen.add(row);
+      const says = ROW_NOTE[kind];
+      const ends = this.cellEndsOf(row)?.map((end) => paragraphOf.get(end));
+      if (!says || !ends || !ends.every((end): end is Paragraph => !!end && end.noted === kind)) continue;
+      // Everything in the row is that change (so the row came or went whole), and none of it is words.
+      const inRow = [...paragraphOf.values()].filter((other) => other.rows.includes(row));
+      if (!inRow.every((other) => (other.noted ?? other.piece.kind) === kind && other.runs.every((run) => run.kind === kind && !run.words))) continue;
+      ends.forEach((end, index) => rowNote.set(end, index === 0 ? says : undefined));
+    }
+
+    const gone = new Set<Piece>();
+    const nextParagraph = (paragraph: Element): Element | undefined => {
+      let next: Node | null = paragraph.nextSibling;
+      while (next && (next.nodeType !== 1 || (isW(next) && BETWEEN_PARAGRAPHS.test((next as Element).localName!)))) next = next.nextSibling;
+      return isW(next, 'p') ? next : undefined;
+    };
+    pieces.forEach((piece, at) => {
+      const settledAs = piece.mark && paragraphOf.get(piece.mark);
+      if (!settledAs) return;
+      const kind = settledAs.noted;
+      // A mark that the words show: formatted as the change.
+      if (!kind) {
+        if (isChange(piece.kind)) applyChangeStyle(markProperties(piece.mark!), piece.kind, this.options);
+        return;
+      }
+      const paragraph = piece.mark!;
+      if (rowNote.has(settledAs)) {
+        const says = rowNote.get(settledAs);
+        if (says) this.addBreakNote(paragraph, says);
+        return;
+      }
+      const opposite: Token | undefined = kind === 'inserted' ? 'deleted' : kind === 'deleted' ? 'inserted' : undefined;
+      if (opposite) {
+        // A whole stretch of the opposite kind, on one side of the mark, that is spaces of `home` and nothing else.
+        const spacesOnly = (from: number, step: 1 | -1, home: Element | undefined): Piece[] => {
+          const found: Piece[] = [];
+          let k = from;
+          for (; pieces[k] && pieces[k]!.kind === opposite; k += step) {
+            const one = pieces[k]!;
+            if (one.mark || !/^ +$/.test(one.plain ?? '') || !home || one.run!.parentNode !== home) return [];
+            found.push(one);
+          }
+          return found;
+        };
+        // The spaces at the start of the next paragraph stay where, in the document that lacks this break, they are
+        // all that the next line holds of its text: left out, the paragraph would end on a line that shows none of
+        // it. (Found by the second review, on a table cell whose line lost its last space and gained a line below.)
+        const following = nextParagraph(paragraph);
+        let after = spacesOnly(at + 1, 1, following);
+        const absentWithBreak: Token[] = kind === 'inserted' ? ['inserted', 'movedTo'] : ['deleted', 'movedFrom'];
+        // (Text that is printed: a run that holds a comment mark and nothing else shows nothing on the line.)
+        const stays = (run: Piece): boolean => !after.includes(run) && !gone.has(run) && !absentWithBreak.includes(run.kind) && runPrints(run.run!);
+        if (!following || !paragraphOf.get(following)?.runs.some(stays)) after = [];
+        for (const one of [...spacesOnly(at - 1, -1, paragraph), ...after]) {
+          if (gone.has(one)) continue;
+          gone.add(one);
+          one.run!.parentNode!.removeChild(one.run!);
+        }
+      }
+      // (A paragraph break does not move by itself: one that the engine calls moved came here, or went from there.)
+      this.addBreakNote(paragraph, BREAK_NOTE[kind === 'movedFrom' ? 'deleted' : kind === 'movedTo' ? 'inserted' : kind]);
+    });
+    // A changed run that holds an empty piece of text and nothing else (the engine writes one in a paragraph it
+    // adds empty) prints nothing. Where nothing printed is marked with it, it goes: it would be counted as a change.
+    for (let i = 0; i < pieces.length; ) {
+      const kind = pieces[i]!.kind;
+      let j = i + 1;
+      while (j < pieces.length && pieces[j]!.kind === kind) j++;
+      if (isChange(kind) && pieces.slice(i, j).every((piece) => piece.run && piece.plain === '')) {
+        for (const piece of pieces.slice(i, j)) {
+          if (gone.has(piece)) continue;
+          gone.add(piece);
+          piece.run!.parentNode!.removeChild(piece.run!);
+        }
+      }
+      i = j;
+    }
+    if (gone.size > 0) this.pieces.splice(0, pieces.length, ...pieces.filter((piece) => !gone.has(piece)));
+  }
+
+  /** The paragraph that ends a table cell: the last thing in it, looking into a content control that wraps it. */
+  private cellEndOf(cell: Element): Element | undefined {
+    const blocks = kids(cell).filter((c: Element): boolean => isWord(c, 'p') || isWord(c, 'tbl') || isWord(c, 'sdt'));
+    const last = blocks[blocks.length - 1];
+    if (!last || !isWord(last)) return undefined;
+    if ((last as Element).localName === 'p') return last;
+    if ((last as Element).localName !== 'sdt') return undefined;
+    const content = kids(last).find((c: Element): boolean => isWord(c, 'sdtContent'));
+    return content ? this.cellEndOf(content) : undefined;
+  }
+
+  /**
+   * The paragraph that ends each cell of a row, in reading order. Undefined where the row is not built in the plain
+   * way (a cell in some other wrapper, a cell that does not end in a paragraph): such a row keeps a note for each mark.
+   */
+  private cellEndsOf(row: Element): Element[] | undefined {
+    const ends: Element[] = [];
+    for (const child of kids(row)) {
+      const name: string = isWord(child) ? (child as Element).localName! : '';
+      let cells: Element[];
+      if (name === 'tc') cells = [child];
+      else if (name === 'sdt') {
+        cells = kids(child).filter((c: Element): boolean => isWord(c, 'sdtContent')).flatMap((c) => kids(c));
+        if (cells.some((c: Element): boolean => !isWord(c, 'tc'))) return undefined;
+      } else if (name === 'trPr' || name === 'tblPrEx' || BETWEEN_PARAGRAPHS.test(name)) continue;
+      else return undefined;
+      for (const cell of cells) {
+        const end = this.cellEndOf(cell);
+        if (!end) return undefined;
+        ends.push(end);
+      }
+    }
+    return ends.length > 0 ? ends : undefined;
+  }
+
+  /** The pieces' kinds in reading order, for counting (after settleMarks). */
+  get tokens(): Token[] {
+    return this.pieces.map((piece) => piece.kind);
   }
 
   /** Within each unbroken group of insertions and deletions, put the deletions first. */
@@ -644,9 +950,9 @@ class PartConverter {
       case 'footnote':
       case 'endnote':
       case 'comment':
-        this.tokens.push('boundary');
+        this.pieces.push({ kind: 'boundary', words: false });
         this.convert(element, kind);
-        this.tokens.push('boundary');
+        this.pieces.push({ kind: 'boundary', words: false });
         return;
       default:
         this.convert(element, kind);
@@ -669,15 +975,15 @@ class PartConverter {
       else if (child.localName === 'delInstrText') rename(child, 'instrText');
     }
     if (kind) applyChangeStyle(runProperties(run), kind, this.options);
-    if (hasContent) this.tokens.push(kind ?? 'unchanged');
-    // What this run prints, for the paragraph's account of what it printed last (see addParagraphSign). A run holding
-    // only a blank counts: it is what stands before the mark. A run inside this one (a phonetic guide) does not.
-    const before = this.lastPrinted;
-    const printed = elementChildren(run).filter((c) => !isW(c) || !PRINTS_NOTHING.has(c.localName!));
-    const mine = printed.length > 0 ? { kind, text: printed.some(isShownText) } : undefined;
+    if (hasContent) {
+      // (Not type guards: a failed test must not narrow the element's type away.)
+      const isText = (c: Element): boolean => isW(c, 't');
+      const content = elementChildren(run).filter((c: Element): boolean => !isW(c, 'rPr'));
+      const text = content.filter(isText).map((c) => c.textContent ?? '').join('');
+      this.pieces.push({ kind: kind ?? 'unchanged', run, words: text.trim() !== '', plain: content.every(isText) ? text : undefined });
+    }
     // Text boxes and other nested content inside the run.
     for (const child of elementChildren(run)) if (!isW(child, 'rPr')) this.convert(child, kind);
-    this.lastPrinted = mine ?? before;
   }
 
   private visitParagraph(paragraph: Element, kind: ChangeKind | undefined): void {
@@ -688,8 +994,10 @@ class PartConverter {
 
     // A table cell exists for exactly as long as its last paragraph mark does. So the last mark of a cell that
     // came or went (itself, or with its row) shows that change, whatever the paragraph's own flag says.
-    const cell = paragraph.parentNode as Element;
-    if (!kind && isWord(cell, 'tc') && markKind !== 'movedFrom' && markKind !== 'movedTo' && kids(cell).filter((c) => isWord(c, 'p') || isWord(c, 'tbl')).pop() === paragraph) {
+    // (The paragraph may stand in a content control inside its cell.)
+    let cell = paragraph.parentNode as Element;
+    while (cell && isWord(cell) && ['sdt', 'sdtContent'].includes(cell.localName!) && cell.parentNode) cell = cell.parentNode as Element;
+    if (!kind && isWord(cell, 'tc') && markKind !== 'movedFrom' && markKind !== 'movedTo' && this.cellEndOf(cell) === paragraph) {
       // The cell's row: its parent, or further up when the cell sits in a content control (a tick-box cell) or custom XML wrapper.
       let row = cell.parentNode as Element | null;
       while (row && isWord(row) && ['sdt', 'sdtContent', 'customXml'].includes(row.localName!)) row = row.parentNode as Element | null;
@@ -698,23 +1006,16 @@ class PartConverter {
 
     if (pPr) this.convert(pPr, kind);
     if (this.options.deletionBeforeInsertion) this.putDeletionsFirst(paragraph);
-    // (A paragraph may stand inside another's run, in a text box: each keeps its own account of what it printed last.)
-    const outer = this.lastPrinted;
-    this.lastPrinted = undefined;
     for (const child of elementChildren(paragraph)) if (!isW(child, 'pPr')) this.visit(child, kind);
-    const last = this.lastPrinted as { kind: ChangeKind | undefined; text: boolean } | undefined; // set by visitRun meanwhile
-    this.lastPrinted = outer;
 
-    if (markKind) applyChangeStyle(markProperties(paragraph), markKind, this.options);
-    // A mark that came or went shows only through marked text standing just before it. Where there is none, it gets a sign.
-    if (markKind && !(last && last.text && last.kind === markKind)) this.addParagraphSign(paragraph);
     // A removed paragraph gives up its automatic number, and shows the number it had.
     if (markKind === 'deleted' || markKind === 'movedFrom') {
       const label = this.oldNumberOf.get(paragraph);
       if (this.options.showOldNumbers && label) this.addOldNumber(paragraph, label, markKind);
       if (this.options.unnumberRemovedParagraphs) this.removeNumbering(paragraph);
     }
-    this.tokens.push(markKind ?? 'unchanged');
+    // How the mark itself is shown (as the change, or by a note) is settled once the whole part is read: settleMarks.
+    this.pieces.push({ kind: markKind ?? 'unchanged', mark: paragraph, words: false });
   }
 }
 
@@ -763,5 +1064,6 @@ export function convertPart(xml: string, options: StaticRedlineStyleOptions = DE
   if (original && options.markFormattingChanges) markFormattingChanges(root, original);
   const converter = new PartConverter(options, numbers);
   converter.convert(root, undefined);
+  converter.settleMarks();
   return { xml: new XMLSerializer().serializeToString(document), counts: countTokens(converter.tokens), formattingChanges: countShadedStretches(root) };
 }

@@ -69,6 +69,12 @@ interface Style {
   numbering?: XmlElement;
   /** Whether the style sets a tab stop that draws a leader (dots, a line). */
   leader: boolean;
+  /** The type size the style itself states, in half-points. */
+  size?: number;
+  /** The style's own definition. */
+  element: XmlElement;
+  /** The name the style is listed under. */
+  name: string;
 }
 
 /** Whether paragraph properties set a tab stop that draws a leader. */
@@ -77,8 +83,16 @@ function setsLeader(pPr: XmlElement | undefined): boolean {
   return !!tabs && tabs.children.some((tab) => is(tab, W, 'tab') && !['none', undefined].includes(attribute(tab, W, 'leader')));
 }
 
+/** The name a style definition is listed under, as programs compare names: without regard to case. */
+function nameOf(style: XmlElement): string {
+  const name = child(style, W, 'name');
+  return ((name && attribute(name, W, 'val')) ?? '').trim().toLowerCase();
+}
+
 export class Styles {
   private readonly styles = new Map<string, Style>();
+  /** Every style definition in the style sheet, in order: its id and its name. */
+  private readonly definitions: { id: string; name: string }[] = [];
   private defaults: Stated = { mask: 0, value: 0 };
   private defaultParagraphStyle: string | undefined;
 
@@ -94,12 +108,18 @@ export class Styles {
         const type = attribute(node, W, 'type') ?? 'paragraph';
         const basedOn = child(node, W, 'basedOn');
         const pPr = child(node, W, 'pPr');
+        const rPr = child(node, W, 'rPr');
+        const size = rPr && child(rPr, W, 'sz');
+        this.definitions.push({ id, name: nameOf(node) });
         this.styles.set(id, {
           type,
           basedOn: basedOn && attribute(basedOn, W, 'val'),
           stated: stated(child(node, W, 'rPr')),
           numbering: pPr && child(pPr, W, 'numPr'),
           leader: setsLeader(pPr),
+          size: size ? Number(attribute(size, W, 'val')) : undefined,
+          element: node,
+          name: nameOf(node),
         });
         const isDefault = attribute(node, W, 'default');
         if (type === 'paragraph' && isDefault !== undefined && !['0', 'false', 'off'].includes(isDefault)) this.defaultParagraphStyle = id;
@@ -110,6 +130,25 @@ export class Styles {
   /** Does the document's own style sheet define this style? */
   defines(id: string): boolean {
     return this.styles.has(id);
+  }
+
+  /** The type size this style itself states (not one it inherits), in half-points. */
+  sizeStatedBy(id: string): number | undefined {
+    return this.styles.get(id)?.size;
+  }
+
+  /**
+   * Is this style defined once, under a name no other style has? Of two definitions with one id, or two styles
+   * with one name, programs do not agree on which one counts.
+   */
+  definedUnambiguously(id: string): boolean {
+    const name = this.styles.get(id)?.name;
+    return !!name && this.definitions.filter((one) => one.id === id).length === 1 && this.definitions.filter((one) => one.name === name).length === 1;
+  }
+
+  /** The definition of this style, as the style sheet writes it. */
+  definitionOf(id: string): XmlElement | undefined {
+    return this.styles.get(id)?.element;
   }
 
   /** A style and everything it is based on, nearest first. */

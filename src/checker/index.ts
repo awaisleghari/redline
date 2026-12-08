@@ -12,8 +12,9 @@ import { completenessFailure, coverageNote, unreadText } from './completeness';
 import { NS } from '../common/namespaces';
 import type { XmlElement } from './xml';
 import { DELETED_COLOUR, FORMAT, INSERTED_COLOUR, usesDeletionLook, usesInsertionLook, type ChangeColours } from './formatting';
-import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, formatMarksFailure, formattingFailure, leftoverTrackedChanges, numberingFailure, oldNumberFailure, otherFormsFailure } from './detail-checks';
+import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, unshownParagraphMarks, formatMarksFailure, formattingFailure, leftoverTrackedChanges, numberingFailure, oldNumberFailure, otherFormsFailure } from './detail-checks';
 import { alignLayoutNotes, type Aligned } from './layout-notes';
+import { foldSpacesAtNotedBreaks } from './break-notes';
 import { DocxPackage, PackageError } from './package';
 import { compareChangedPages, marginsOf } from './changed-pages';
 import { PdfError, readPdf } from './pdf';
@@ -197,8 +198,8 @@ export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
 
 /**
  * The letters, digits and brackets of a text, each with how often it occurs (capitals and compatibility forms folded
- * together). The paragraph sign is counted with them: the redline prints one where a paragraph break came or went
- * with no word changed, and a PDF that lost it would show nothing of that change (Stage 9).
+ * together). The paragraph sign is counted with them: the note the redline prints where a paragraph break came or
+ * went with no word changed begins with one, and a PDF that lost the note would show nothing of that change (Stage 9).
  */
 function inventory(text: Iterable<string>, into = new Map<string, number>()): Map<string, number> {
   for (const piece of text) {
@@ -377,12 +378,19 @@ export async function checkStaticRedline(input: StaticCheckInput): Promise<Check
   // claim does not hold, every check that reads the old side fails with that finding.
   let lined: Aligned | CheckFailure | undefined;
   const onOldSide = (check: (original: Story[], old: Story[]) => CheckFailure | undefined): CheckFailure | undefined => {
-    lined ??= alignLayoutNotes(originalText().stories, oldSide().stories);
+    if (!lined) {
+      lined = alignLayoutNotes(originalText().stories, oldSide().stories);
+      // And where a paragraph break that a note stands for is joined: the spaces at that very place (break-notes.ts).
+      if (!('message' in lined)) lined = { original: foldSpacesAtNotedBreaks(lined.original, lined.output), output: lined.output };
+    }
     return 'message' in lined ? lined : check(lined.original, lined.output);
   };
+  // The modified document, lined up with the redline's new side in the same way.
+  let linedNew: Story[] | undefined;
+  const modifiedLined = (): Story[] => (linedNew ??= foldSpacesAtNotedBreaks(modifiedText().stories, newSide().stories));
 
   const checks: CheckResult[] = [
-    guarded('static-new', () => verdict('static-new', compareStories(modifiedText().stories, newSide().stories, 'modified document') ?? compareLinks(modifiedText().links, newSide().links, 'modified document') ?? compareInks(modifiedText().inks, newSide().inks, 'modified document') ?? compareShapeTypes(modifiedText().missingShapeTypes, newSide().missingShapeTypes, 'modified document'), hadTrackedChanges(modified) ? ACCEPTED_READING.modified : undefined)),
+    guarded('static-new', () => verdict('static-new', compareStories(modifiedLined(), newSide().stories, 'modified document') ?? compareLinks(modifiedText().links, newSide().links, 'modified document') ?? compareInks(modifiedText().inks, newSide().inks, 'modified document') ?? compareShapeTypes(modifiedText().missingShapeTypes, newSide().missingShapeTypes, 'modified document'), hadTrackedChanges(modified) ? ACCEPTED_READING.modified : undefined)),
     // (The original's links are verified with the formatting marks: a kept word shows only the link it has now. See formatMarksFailure.)
     guarded('static-old', () => verdict('static-old', onOldSide((before, old) => compareStories(before, old, 'original document')) ?? compareInks(originalText().inks, oldSide().inks, 'original document') ?? compareShapeTypes(originalText().missingShapeTypes, oldSide().missingShapeTypes, 'original document'), hadTrackedChanges(original) ? ACCEPTED_READING.original : undefined)),
     guarded('no-tracked-changes', () => verdict('no-tracked-changes', firstOf(leftoverTrackedChanges(output)))),
@@ -396,14 +404,15 @@ export async function checkStaticRedline(input: StaticCheckInput): Promise<Check
       const expectation = { originalName: input.originalName, modifiedName: input.modifiedName, comparedAt: input.comparedAt, trackedChangesIn, alternativeInsertionColour, alternativeDeletionColour } as const;
       return verdict('cover-page', coverPageFailure(newSide().cover, newSide().coverLooks, expectation, counts), note);
     }),
-    guarded('formatting', () => verdict('formatting', formattingFailure(modifiedText().stories, newSide().stories, true))),
+    guarded('formatting', () => verdict('formatting', formattingFailure(modifiedLined(), newSide().stories, true))),
     guarded('format-marks', () => verdict('format-marks', onOldSide((before, old) => formatMarksFailure(before, old, newSide().stories)))),
-    guarded('numbering', () => verdict('numbering', numberingFailure(modifiedText().stories, newSide().stories) ?? otherFormsFailure(modifiedText().otherForms, newSide().otherForms) ?? otherFormsFailure(originalText().otherForms, oldSide().otherForms, 'original') ?? onOldSide((before, old) => oldNumberFailure(before, old)))),
+    guarded('numbering', () => verdict('numbering', numberingFailure(modifiedLined(), newSide().stories) ?? otherFormsFailure(modifiedText().otherForms, newSide().otherForms) ?? otherFormsFailure(originalText().otherForms, oldSide().otherForms, 'original') ?? onOldSide((before, old) => oldNumberFailure(before, old)))),
     guarded('completeness', () => {
       const problems = [
         ...unreadText(original, [originalText()], 'original document', deletedSide(original), true),
         ...unreadText(modified, [modifiedText()], 'modified document', deletedSide(modified), true),
         ...unreadText(output, [newSide(), oldSide()], 'output'),
+        ...unshownParagraphMarks(output, colours),
       ];
       const failure = completenessFailure(problems);
       return failure ? fail('completeness', failure) : pass('completeness', coverageNote(newSide().stories));

@@ -494,20 +494,23 @@ test.describe('reading the redline', () => {
     await page.locator('#viewer').evaluate((viewer) => viewer.scrollTo(0, viewer.scrollHeight / 2));
     await expect(counter).not.toHaveText(/^1 \//);
     await expect(page.locator('#doc .rl-cur')).toHaveCount(0);
-    const here = Number((await counter.textContent())!.split(' / ')[0]);
+    // It is the change nearest the top third of the view (worked out here independently). The counter is brought up
+    // to date just after the scrolling comes to rest, so the two are compared until they agree, not at one instant.
+    const nearest = (): Promise<number> =>
+      page.evaluate(() => {
+        const viewer = document.getElementById('viewer')!;
+        const line = viewer.getBoundingClientRect().top + viewer.clientHeight / 3;
+        const firstOf = new Map<number, number>();
+        for (const mark of Array.from(document.getElementById('doc')!.shadowRoot!.querySelectorAll<HTMLElement>('[data-chg]'))) {
+          const number = Number(mark.dataset.chg);
+          if (!firstOf.has(number)) firstOf.set(number, Math.abs(mark.getBoundingClientRect().top - line));
+        }
+        return [...firstOf.entries()].sort((a, b) => a[1] - b[1])[0]![0];
+      });
+    const shown = async (): Promise<number> => Number((await counter.textContent())!.split(' / ')[0]);
+    await expect.poll(async () => (await shown()) - (await nearest())).toBe(0);
+    const here = await shown();
     expect(here).toBeGreaterThan(10);
-    // It is the change nearest the top third of the view (worked out here independently).
-    const nearest = await page.evaluate(() => {
-      const viewer = document.getElementById('viewer')!;
-      const line = viewer.getBoundingClientRect().top + viewer.clientHeight / 3;
-      const firstOf = new Map<number, number>();
-      for (const mark of Array.from(document.getElementById('doc')!.shadowRoot!.querySelectorAll<HTMLElement>('[data-chg]'))) {
-        const number = Number(mark.dataset.chg);
-        if (!firstOf.has(number)) firstOf.set(number, Math.abs(mark.getBoundingClientRect().top - line));
-      }
-      return [...firstOf.entries()].sort((a, b) => a[1] - b[1])[0]![0];
-    });
-    expect(here).toBe(nearest);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(counter).toHaveText(new RegExp(`^${here + 1} /`));
     await expect(page.locator(`#doc [data-chg="${here + 1}"]`).first()).toHaveClass(/rl-cur/);
@@ -1370,36 +1373,39 @@ test.describe('the PDF of the changed pages only', () => {
     expect(await downloadReport(page)).toContain('Some text of the redline may be missing from this PDF.');
   });
 
-  test('a clause divided in two with no word changed: a paragraph sign shows it, one can step to it, and its page is a changed page in the viewer and in the PDF', async ({ page }) => {
+  test('a clause divided in two with no word changed: a shaded note says so, one can step to it, and its page is a changed page in the viewer and in the PDF', async ({ page }) => {
     const errors = watchForErrors(page);
     // Clause 150 of 300 becomes two paragraphs; every word stays as it was (the blank between the halves stays with the first).
     const [first, second] = [`${clause(150).split(', and ')[0]!}, `, `and ${clause(150).split(', and ')[1]!}`];
     const blocks = (divided: boolean) => Array.from({ length: 300 }, (_, i) => i + 1).flatMap((n) => (n === 150 && divided ? [first, second] : [clause(n)]).map((text) => ({ kind: 'p' as const, text })));
     await compare(page, await buildDocx({ blocks: blocks(false) }), await buildDocx({ blocks: blocks(true) }));
 
-    // The viewer: the one change is the sign, at the end of the first half, marked as an insertion.
+    // The viewer: the one change is the note, at the end of the first half, on the shading of a formatting change.
+    // Nothing is marked as inserted or deleted.
     await expect(page.locator('#changes-total')).toHaveText('1');
-    const sign = page.locator('#doc .rl-ins', { hasText: '¶' });
+    // (The legend on the cover page shows a note as well: it says more, and is not a change one steps to.)
+    const sign = page.locator('#doc .rl-fmt', { hasText: /^¶ paragraph break added$/ });
     await expect(sign).toHaveCount(1);
-    await expect(sign).toHaveText('¶');
-    expect(await sign.evaluate((element) => element.closest('p')?.textContent ?? '')).toBe(`${first}¶`);
+    await expect(sign).toHaveText('¶ paragraph break added');
+    expect(await sign.evaluate((element) => element.closest('p')?.textContent ?? '')).toBe(`${first}¶ paragraph break added`);
+    expect(await sign.evaluate((element) => element.closest('p')!.querySelectorAll('.rl-ins, .rl-del').length)).toBe(0);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(page.locator('#change-counter')).toHaveText('1 / 1');
     await expect(sign).toBeInViewport();
-    // Changed pages only: the cover page and the page of the sign.
+    // Changed pages only: the cover page and the page of the note.
     await page.getByRole('button', { name: /^changed pages/ }).click();
     const shown = await readSheets(page);
     expect(shown.filter((sheet) => sheet.shown).length).toBe(2);
-    expect(shown.filter((sheet) => sheet.shown)[1]!.words).toContain('¶');
+    expect(shown.filter((sheet) => sheet.shown)[1]!.words).toContain('¶paragraphbreakadded');
     await expect(sign).toBeVisible();
 
-    // The PDF of the changed pages: the cover page and the one page on which the sign is printed.
+    // The PDF of the changed pages: the cover page and the one page on which the note is printed.
     const file = await download(page, 'pdf-changed');
     await expect(page.locator('#pdf-status')).toHaveText(/^The PDF of the changed pages is ready: 2 of the PDF's \d+ pages\.$/);
     const extract = await readPdf(file.bytes);
     expect(extract.pages).toBe(2);
     const kept = extract.chars.filter((char) => char.page === 2).map((char) => char.c).join('');
-    expect(kept).toContain('¶');
+    expect(kept.replace(/\s+/g, '')).toContain('¶paragraphbreakadded');
     expect(kept.replace(/\s+/g, '')).toContain(first.replace(/\s+/g, ''));
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#rl-checklist [data-passed="false"]')).toHaveCount(0);
