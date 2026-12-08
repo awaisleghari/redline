@@ -43,6 +43,9 @@ const NOTE_LOOK = `<w:rPr><w:rStyle w:val="RedlineParagraphSign"/>${SHADE}</w:rP
 const note = (says: string, look = NOTE_LOOK): string => `<w:r>${look}<w:t xml:space="preserve">${says}</w:t></w:r>`;
 const NOTE_ADDED = note('¶ paragraph break added');
 const NOTE_REMOVED = note('¶ paragraph break removed');
+const ROW_ADDED = note('¶ table row added');
+/** An empty paragraph whose mark is left plain, as the Producer leaves each cell of a row that carries a row note. */
+const PLAIN_EMPTY = '<w:p><w:pPr><w:rPr/></w:pPr></w:p>';
 const NOTE_STYLE = /<w:style\b[^>]*w:styleId="RedlineParagraphSign"[^>]*>.*?<\/w:style>/s;
 /** Change one thing inside the note's style. */
 const inNoteStyle = (xml: string, from: string | RegExp, to: string): string => xml.replace(NOTE_STYLE, (style) => swap(style, from, to));
@@ -599,6 +602,75 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
     pairId: 'one-word-change',
     damage: (f) => edit(f, DOC, (x) => swap(x, /<w:t xml:space="preserve">This Agreement is governed by<\/w:t>|<w:t( xml:space="preserve")?>This Agreement is governed by the laws of England and Wales\.<\/w:t>/, `<w:t xml:space="preserve">This Agreement is governed by</w:t></w:r>${NOTE_REMOVED}</w:p><w:p><w:r><w:t xml:space="preserve">the laws of England and Wales.</w:t>`)),
     caughtBy: ['static-old', 'cover-page'],
+  },
+  // ----- the note of a table row that came or went and holds no words -----
+  {
+    id: 'static-row-note-missing',
+    description: 'An empty row was added to a table, and no note says so: nothing at all is printed for the change.',
+    pairId: 'empty-table-row-added',
+    damage: (f) => edit(f, DOC, (x) => swap(x, ROW_ADDED, '')),
+    caughtBy: ['static-old', 'cover-page'],
+  },
+  {
+    id: 'static-row-note-wrong-kind',
+    description: 'A table row that was added carries the note of one that was removed.',
+    pairId: 'empty-table-row-added',
+    damage: (f) => edit(f, DOC, (x) => swap(x, ROW_ADDED, note('¶ table row removed'))),
+    caughtBy: ['static-new', 'static-old'],
+  },
+  {
+    id: 'static-row-note-in-second-cell',
+    description: 'The note of a table row stands in its second cell, not its first.',
+    pairId: 'empty-table-row-added',
+    damage: (f) =>
+      edit(f, DOC, (x) => {
+        const without = swap(x, ROW_ADDED, '');
+        if (without.split(PLAIN_EMPTY).length - 1 !== 2) throw new Error('broken case: expected the two empty cells of the added row');
+        const second = without.lastIndexOf(PLAIN_EMPTY);
+        return without.slice(0, second) + PLAIN_EMPTY.replace('</w:p>', `${ROW_ADDED}</w:p>`) + without.slice(second + PLAIN_EMPTY.length);
+      }),
+    caughtBy: ['static-old', 'completeness'],
+  },
+  {
+    id: 'static-row-note-outside-a-table',
+    description: 'The note of a table row stands at the end of an ordinary paragraph.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, ROW_ADDED)),
+    caughtBy: ['static-old', 'completeness'],
+  },
+  {
+    id: 'static-row-note-on-a-row-that-stayed',
+    description: 'A note says a table row was removed, on a row of words that is in both documents: read at its word, the modified table would lose the row.',
+    pairId: 'table-cell-change',
+    damage: (f) => edit(f, DOC, (x) => swap(x, /(<w:t xml:space="preserve">Hosting<\/w:t><\/w:r>)(<\/w:p><\/w:tc>)/, `$1${note('¶ table row removed')}$2`)),
+    caughtBy: ['completeness', 'cover-page'], // (the text reads the same with the note or without: what is wrong is what the note says)
+  },
+  {
+    id: 'static-break-note-before-a-table',
+    description: 'A note says a paragraph break was removed at the end of a paragraph that a table follows, where no break can be removed.',
+    pairId: 'table-cell-change',
+    damage: (f) => edit(f, DOC, (x) => swap(x, /(<\/w:r>)(<\/w:p><w:tbl>)/, `$1${NOTE_REMOVED}$2`)),
+    caughtBy: ['completeness', 'cover-page'],
+  },
+  {
+    id: 'static-break-note-at-the-end-of-a-cell',
+    description: 'A note says a paragraph break was added at the end of a table cell whose words are in both documents.',
+    pairId: 'table-cell-change',
+    damage: (f) => edit(f, DOC, (x) => swap(x, /(<w:t xml:space="preserve">Hosting<\/w:t><\/w:r>)(<\/w:p><\/w:tc>)/, `$1${NOTE_ADDED}$2`)),
+    caughtBy: ['completeness', 'cover-page'],
+  },
+  {
+    id: 'static-row-note-over-plain-words',
+    description: 'A removed table row shows its words as ordinary text, with only a note in the first cell to say the row is gone.',
+    pairId: 'table-row-deleted',
+    damage: (f) =>
+      edit(f, DOC, (x) => {
+        const table = /<w:tbl>.*<\/w:tbl>/s.exec(x)![0];
+        if (table.split(DEL).length - 1 !== 4) throw new Error('broken case: expected two struck cells, each a text and a paragraph mark');
+        const plain = table.split(DEL).join('<w:rPr/>');
+        return x.replace(table, swap(plain, '<w:r><w:rPr/><w:t xml:space="preserve">Support</w:t></w:r>', `<w:r><w:t xml:space="preserve">Support</w:t></w:r>${note('¶ table row removed')}`));
+      }),
+    caughtBy: ['static-new', 'completeness', 'cover-page'],
   },
 ];
 

@@ -198,8 +198,8 @@ export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
 
 /**
  * The letters, digits and brackets of a text, each with how often it occurs (capitals and compatibility forms folded
- * together). The paragraph sign is counted with them: the redline prints one where a paragraph break came or went
- * with no word changed, and a PDF that lost it would show nothing of that change (Stage 9).
+ * together). The paragraph sign is counted with them: the note the redline prints where a paragraph break came or
+ * went with no word changed begins with one, and a PDF that lost the note would show nothing of that change (Stage 9).
  */
 function inventory(text: Iterable<string>, into = new Map<string, number>()): Map<string, number> {
   for (const piece of text) {

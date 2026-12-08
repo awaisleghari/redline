@@ -46,6 +46,16 @@ export const BREAK_NOTE: Record<ChangeKind, string> = {
   movedTo: `${PARAGRAPH_SIGN} paragraph break moved to here`,
 };
 /** Markers between two paragraphs that hold no content: they do not keep the paragraphs apart. */
+/**
+ * What the note says where a whole table row came or went and holds no words that would show it (an empty row of
+ * a form, a row that holds only a clause number): once, in the row's first cell, in place of one note in every
+ * cell (found on real contracts: a row of ten empty cells printed the paragraph note ten times).
+ */
+export const ROW_NOTE: Partial<Record<ChangeKind, string>> = {
+  inserted: `${PARAGRAPH_SIGN} table row added`,
+  deleted: `${PARAGRAPH_SIGN} table row removed`,
+};
+
 const BETWEEN_PARAGRAPHS = /^(bookmarkStart|bookmarkEnd|proofErr|permStart|permEnd|commentRangeStart|commentRangeEnd|move(From|To)Range(Start|End))$/;
 
 export interface ChangeCounts {
@@ -508,7 +518,7 @@ class PartConverter {
   }
 
   /** Print the note at the very end of a paragraph: its own character style, the shading of a formatting change, and what it says. */
-  private addBreakNote(paragraph: Element, kind: ChangeKind): void {
+  private addBreakNote(paragraph: Element, says: string): void {
     const doc = paragraph.ownerDocument!;
     const prefix = paragraph.prefix ?? 'w';
     const make = (name: string, attributes: Record<string, string> = {}): Element => {
@@ -522,7 +532,7 @@ class PartConverter {
     rPr.appendChild(make('shd', { val: 'clear', color: 'auto', fill: FORMAT_CHANGE_FILL }));
     const text = run.appendChild(make('t'));
     text.setAttribute('xml:space', 'preserve');
-    text.appendChild(doc.createTextNode(BREAK_NOTE[kind]));
+    text.appendChild(doc.createTextNode(says));
     paragraph.appendChild(run);
   }
 
@@ -573,8 +583,29 @@ class PartConverter {
       while (next && (next.nodeType !== 1 || (isW(next) && BETWEEN_PARAGRAPHS.test((next as Element).localName!)))) next = next.nextSibling;
       return isW(next, 'p') ? next : undefined;
     };
+    // A table row that came or went whole, every cell of which would get a note: the row says so once, in its
+    // first cell. (A cell exists for as long as its last paragraph mark does, so those marks are the row.)
+    const notedAs = new Map<Element, ChangeKind>(noted.map(({ piece, kind }) => [piece.mark!, kind]));
+    const rowNote = new Map<Element, string | undefined>();
+    const rowsSeen = new Set<Element>();
+    for (const { piece, kind } of noted) {
+      const row = this.rowOfCellEnd(piece.mark!);
+      if (!row || rowsSeen.has(row)) continue;
+      rowsSeen.add(row);
+      const says = ROW_NOTE[kind];
+      if (!says || this.cellChange.get(row) !== kind) continue;
+      const ends = this.cellEndsOf(row);
+      if (!ends || !ends.every((end) => notedAs.get(end) === kind)) continue;
+      ends.forEach((end, index) => rowNote.set(end, index === 0 ? says : undefined));
+    }
     for (const { piece, kind, at } of noted) {
       const paragraph = piece.mark!;
+      if (rowNote.has(paragraph)) {
+        const says = rowNote.get(paragraph);
+        if (says) this.addBreakNote(paragraph, says);
+        piece.kind = 'unchanged';
+        continue;
+      }
       const opposite: Token | undefined = kind === 'inserted' ? 'deleted' : kind === 'deleted' ? 'inserted' : undefined;
       if (opposite) {
         // A whole stretch of the opposite kind, on one side of the mark, that is spaces of `home` and nothing else.
@@ -594,10 +625,44 @@ class PartConverter {
           one.run!.parentNode!.removeChild(one.run!);
         }
       }
-      this.addBreakNote(paragraph, kind);
+      this.addBreakNote(paragraph, BREAK_NOTE[kind]);
       piece.kind = 'unchanged';
     }
     if (gone.size > 0) this.pieces.splice(0, pieces.length, ...pieces.filter((piece) => !gone.has(piece)));
+  }
+
+  /** The row of the cell that this paragraph ends (it is the last thing in a cell), if it is one. */
+  private rowOfCellEnd(paragraph: Element): Element | undefined {
+    const cell = paragraph.parentNode as Element | null;
+    if (!cell || !isWord(cell, 'tc') || kids(cell).filter((c) => isWord(c, 'p') || isWord(c, 'tbl')).pop() !== paragraph) return undefined;
+    // A cell may sit in a content control (a tick-box cell).
+    let row = cell.parentNode as Element | null;
+    while (row && isWord(row) && ['sdt', 'sdtContent'].includes(row.localName!)) row = row.parentNode as Element | null;
+    return row && isWord(row, 'tr') ? row : undefined;
+  }
+
+  /**
+   * The last paragraph of each cell of a row, in reading order. Undefined where the row is not built in the plain
+   * way (a cell in some other wrapper, a cell that does not end in a paragraph): such a row keeps a note for each mark.
+   */
+  private cellEndsOf(row: Element): Element[] | undefined {
+    const ends: Element[] = [];
+    for (const child of kids(row)) {
+      const name: string = isWord(child) ? (child as Element).localName! : '';
+      let cells: Element[];
+      if (name === 'tc') cells = [child];
+      else if (name === 'sdt') {
+        cells = kids(child).filter((c: Element): boolean => isWord(c, 'sdtContent')).flatMap((c) => kids(c));
+        if (cells.some((c: Element): boolean => !isWord(c, 'tc'))) return undefined;
+      } else if (name === 'trPr' || name === 'tblPrEx' || BETWEEN_PARAGRAPHS.test(name)) continue;
+      else return undefined;
+      for (const cell of cells) {
+        const end = kids(cell).filter((c) => isWord(c, 'p') || isWord(c, 'tbl')).pop();
+        if (!end || !isWord(end, 'p')) return undefined;
+        ends.push(end);
+      }
+    }
+    return ends.length > 0 ? ends : undefined;
   }
 
   /** The pieces' kinds in reading order, for counting (after settleMarks). */

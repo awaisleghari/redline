@@ -534,7 +534,7 @@ export const EXTRA_PAIR_SPECS: PairSpec[] = [
  * tracked changes the engine writes for them are not pinned down here.
  */
 export const CHECK_ONLY_PAIRS: { id: string; description: string; original: DocSpec; modified: DocSpec }[] = [
-  // Stage 9: changes of a paragraph mark alone. Nothing is printed for them but the paragraph sign.
+  // Stage 9: changes of a paragraph mark alone. Nothing is printed for them but a shaded note that says so.
   {
     id: 'paragraph-divided',
     description: 'One clause is divided into two, with no word changed.',
@@ -564,6 +564,12 @@ export const CHECK_ONLY_PAIRS: { id: string; description: string; original: DocS
     description: 'An empty row is added to a table.',
     original: { blocks: [p(PARTIES), { kind: 'table', rows: FEE_TABLE }, p(GOVERNING_LAW)] },
     modified: { blocks: [p(PARTIES), { kind: 'table', rows: [FEE_TABLE[0]!, FEE_TABLE[1]!, ['', ''], FEE_TABLE[2]!] }, p(GOVERNING_LAW)] },
+  },
+  {
+    id: 'empty-table-row-removed',
+    description: 'An empty row is removed from a table.',
+    original: { blocks: [p(PARTIES), { kind: 'table', rows: [FEE_TABLE[0]!, FEE_TABLE[1]!, ['', ''], FEE_TABLE[2]!] }, p(GOVERNING_LAW)] },
+    modified: { blocks: [p(PARTIES), { kind: 'table', rows: FEE_TABLE }, p(GOVERNING_LAW)] },
   },
   {
     id: 'table-inserted',

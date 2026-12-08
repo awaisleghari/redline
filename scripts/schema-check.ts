@@ -30,7 +30,7 @@ try {
   await initialize();
   const pairs: { id: string; original: Uint8Array; modified: Uint8Array }[] = [];
   for (const spec of ALL_PAIR_SPECS) pairs.push({ id: spec.id, ...(await buildPair(spec)) });
-  // ...and the pairs whose changes are of paragraph marks alone, so that the paragraph sign is validated as well (Stage 9).
+  // ...and the pairs whose changes are of paragraph marks alone, so that the paragraph break note is validated as well (Stage 9).
   for (const { id } of CHECK_ONLY_PAIRS.filter((pair) => /paragraph|empty/.test(pair.id))) pairs.push({ id, ...(await buildPair(pairById(id))) });
   pairs.push({ id: 'large-contract', ...(await buildLargeContract()) });
   for (const pair of pairs) {

@@ -76,8 +76,9 @@ describe('a change of paragraph marks alone shows as a shaded note in words, and
     ['paragraphs-joined', [{ says: REMOVED, before: SERVICES }], 1],
     ['empty-paragraph-added', [{ says: ADDED, before: '' }], 1],
     ['empty-paragraph-removed', [{ says: REMOVED, before: '' }], 1],
-    // (A row of empty cells: nothing in it could show the change, so each cell says so.)
-    ['empty-table-row-added', [{ says: ADDED, before: '' }, { says: ADDED, before: '' }], 2],
+    // (A row of empty cells: nothing in it could show the change, so the row says so, once, in its first cell.)
+    ['empty-table-row-added', [{ says: '¶ table row added', before: '' }], 1],
+    ['empty-table-row-removed', [{ says: '¶ table row removed', before: '' }], 1],
   ] as const)('%s: both Word files pass every check; the note stands where expected, nothing is coloured, and it is counted as a formatting change', async (id, expected, formattingChanges) => {
     const pair = await buildPair(pairById(id));
     const xml = await partOf(await redlineOf(pair.original, pair.modified));

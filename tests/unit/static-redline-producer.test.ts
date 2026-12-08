@@ -238,16 +238,44 @@ describe('the note of a paragraph mark that came or went', () => {
     expect(inner).toContain(`<w:t>in the box</w:t></w:r>${ADDED}</w:p><w:p><w:r><w:t>second</w:t>`);
   });
 
-  it('a table row that was added: its empty cells need nothing where another cell holds words; a row of empty cells says so in each', () => {
-    const row = (first: string): string => `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:trPr><w:ins w:id="5"/></w:trPr><w:tc>${first}</w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>${AFTER}`;
-    const words = convert(row(`<w:p>${mark('ins')}${ins('<w:t>words</w:t>')}</w:p>`));
+  it('a table row that was added or removed: its empty cells need nothing where another cell holds words; a row with no words says so once, in its first cell', () => {
+    const ROW_ADDED = NOTE('¶ table row added');
+    const ROW_REMOVED = NOTE('¶ table row removed');
+    const KEPT = '<w:tr><w:tc><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:tc></w:tr>';
+    const table = (flag: string, cells: string): string => `<w:tbl>${KEPT}<w:tr><w:trPr><w:${flag} w:id="5"/></w:trPr>${cells}</w:tr></w:tbl>${AFTER}`;
+    const words = convert(table('ins', `<w:tc><w:p>${mark('ins')}${ins('<w:t>words</w:t>')}</w:p></w:tc><w:tc><w:p/></w:tc>`));
     expect(notes(words.xml)).toBe(0);
     expect(words.xml).toContain(`<w:tc><w:p><w:pPr>${INS}</w:pPr></w:p></w:tc>`);
     expect(words.counts).toEqual({ ...NONE, inserted: 1 });
-    const empty = convert(row('<w:p/>'));
-    expect(empty.xml).toContain(`<w:tc><w:p>${ADDED}</w:p></w:tc><w:tc><w:p>${ADDED}</w:p></w:tc>`);
+    // No words anywhere in the row: one note, and no paragraph mark of the row formatted as a change.
+    const empty = convert(table('ins', '<w:tc><w:p/></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc>'));
+    expect(empty.xml).toContain(`<w:tr><w:trPr/><w:tc><w:p>${ROW_ADDED}</w:p></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>`);
     expect(empty.counts).toEqual(NONE);
-    expect(empty.formattingChanges).toBe(2);
+    expect(empty.formattingChanges).toBe(1);
+    const removed = convert(table('del', '<w:tc><w:p/></w:tc><w:tc><w:p/></w:tc>'), asWritten);
+    expect(removed.xml).toContain(`<w:tr><w:trPr/><w:tc><w:p>${ROW_REMOVED}</w:p></w:tc><w:tc><w:p/></w:tc></w:tr>`);
+    expect(removed.counts).toEqual(NONE);
+    // A cell in a content control (a tick-box cell) is a cell of the row like any other.
+    const control = convert(table('ins', '<w:sdt><w:sdtPr/><w:sdtContent><w:tc><w:p/></w:tc></w:sdtContent></w:sdt><w:tc><w:p/></w:tc>'));
+    expect(control.xml).toContain(`<w:tc><w:p>${ROW_ADDED}</w:p></w:tc></w:sdtContent></w:sdt><w:tc><w:p/></w:tc>`);
+    expect(notes(control.xml)).toBe(1);
+    // A tab or a blank in the row is no word: the row still says so itself, and the tab stays marked as what it is.
+    const tab = convert(table('ins', `<w:tc><w:p>${mark('ins')}${ins('<w:tab/>')}</w:p></w:tc><w:tc><w:p/></w:tc>`));
+    expect(notes(tab.xml)).toBe(1);
+    expect(tab.xml).toContain(`<w:tc><w:p>${PLAIN}<w:r>${INS}<w:tab/></w:r>${ROW_ADDED}</w:p></w:tc>`);
+    // An empty line above the last one in a cell is a paragraph break of its own: it keeps its own note.
+    const lines = convert(table('ins', `<w:tc><w:p>${mark('ins')}</w:p><w:p/></w:tc><w:tc><w:p/></w:tc>`));
+    expect(lines.xml).toContain(`<w:tc><w:p>${PLAIN}${ADDED}</w:p><w:p>${ROW_ADDED}</w:p></w:tc><w:tc><w:p/></w:tc>`);
+    expect(lines.formattingChanges).toBe(2);
+    // A table inside the row came with it: each of its rows says so, and then the outer row.
+    const INNER = '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>';
+    const nested = convert(table('ins', `<w:tc>${INNER}<w:p/></w:tc><w:tc><w:p/></w:tc>`));
+    expect(nested.xml).toContain(`<w:tc><w:tbl><w:tr><w:tc><w:p>${ROW_ADDED}</w:p></w:tc></w:tr></w:tbl><w:p>${ROW_ADDED}</w:p></w:tc><w:tc><w:p/></w:tc>`);
+    // An empty line added to a cell of a row that stays is a paragraph break, not a row.
+    const line = convert(`<w:tbl><w:tr><w:tc><w:p>${mark('ins')}<w:r><w:t>kept</w:t></w:r></w:p><w:p/></w:tc></w:tr></w:tbl>${AFTER}`);
+    // (Which of the two marks is the new one is settled in one form beforehand, paragraph-marks.ts: the cell's last mark is the cell.)
+    expect(line.xml).toContain(`<w:t>kept</w:t></w:r></w:p><w:p>${PLAIN}${ADDED}</w:p></w:tc>`);
+    expect(notes(line.xml)).toBe(1);
   });
 });
 

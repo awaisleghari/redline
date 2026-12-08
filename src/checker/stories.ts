@@ -117,6 +117,16 @@ export const BREAK_NOTE: Readonly<Record<string, StaticKind>> = {
 };
 
 /**
+ * The note of a whole table row that came or went and holds no words that would show it: it stands once, at the
+ * end of the row's first cell, and claims that change of the last paragraph mark of every cell of the row (a cell
+ * exists for as long as its last paragraph mark does, so those marks are the row). The text checks verify the claim.
+ */
+export const ROW_NOTE: Readonly<Record<string, StaticKind>> = {
+  '¶ table row added': 'inserted',
+  '¶ table row removed': 'deleted',
+};
+
+/**
  * In a static redline: a note of the redline's own, saying that the wording after it is unchanged and only its
  * layout changed (see layout-notes.ts). `at` is the place in the story's entries where the noted wording begins.
  * Either the next `count` paragraphs were a table in the original, or the table that follows was `count` paragraphs.
@@ -337,6 +347,13 @@ interface Context {
   oldNumber: string;
   /** Whether the last paragraph read had its mark removed in this view. */
   lastMarkRemoved: boolean;
+  /** In a static redline: the last paragraph mark read is dropped in this view on the word of a note (a paragraph break note, or its row's note). */
+  lastMarkNoted: boolean;
+  /**
+   * In a static redline, while a table cell is read: the paragraph that ends the cell, whether the cell is the
+   * first of its row, and what the row's note (ROW_NOTE), if the row carries one, claims of that paragraph's mark.
+   */
+  cellEnd?: { paragraph: XmlElement; first: boolean; rowKind?: StaticKind };
   /** Where, in the text being assembled, a paragraph break that a note stands for has been joined (see Para.joins). */
   joins: number[];
   /** Paragraphs of text boxes met while reading this story. */
@@ -370,14 +387,14 @@ interface Source {
   /**
    * The reading's own list of problems. A form of a drawing that is read only to compare it with the other form
    * keeps its problems to itself; what is wrong with one of the redline's own additions (an old clause number, a
-   * paragraph sign) is reported here, whichever form it stands in: such a run reads as nothing, so words kept in
+   * paragraph break note) is reported here, whichever form it stands in: such a run reads as nothing, so words kept in
    * one would otherwise be seen by nobody (review finding, Stage 9).
    */
   rootProblems: string[];
 }
 
 function newContext(view: View, problems: string[], source: Source): Context {
-  return { view, paragraphs: [], pending: '', meta: '', code: 0, spans: [], layoutNotes: [], topLevel: false, paragraphStyle: undefined, oldNumber: '', lastMarkRemoved: false, joins: [], textBoxes: [], notes: [], sections: [], sectionEnds: [], problems, source };
+  return { view, paragraphs: [], pending: '', meta: '', code: 0, spans: [], layoutNotes: [], topLevel: false, paragraphStyle: undefined, oldNumber: '', lastMarkRemoved: false, lastMarkNoted: false, joins: [], textBoxes: [], notes: [], sections: [], sectionEnds: [], problems, source };
 }
 
 /** Record text being emitted, with the current character code, and hand it back. */
@@ -420,7 +437,7 @@ function readRun(run: XmlElement, context: Context): string {
       // document's text. It may hold one of its wordings and nothing else (or it would be a place to keep words out
       // of the comparison); where it may stand, and how it must look, is verified with its paragraph (breakNoteProblems).
       const content = run.children.filter((c) => !w(c, 'rPr'));
-      if (content.length !== 1 || !w(content[0]!, 't') || content[0]!.children.length > 0 || !Object.hasOwn(BREAK_NOTE, textOf(content[0]!))) {
+      if (content.length !== 1 || !w(content[0]!, 't') || content[0]!.children.length > 0 || !(Object.hasOwn(BREAK_NOTE, textOf(content[0]!)) || Object.hasOwn(ROW_NOTE, textOf(content[0]!)))) {
         const problem = 'A paragraph break note holds something other than what such a note says.';
         if (!context.source.rootProblems.includes(problem)) context.source.rootProblems.push(problem);
       }
@@ -905,7 +922,33 @@ function breakNoteOf(paragraph: XmlElement, formatKind: StaticKind | undefined, 
   // The size is the style's to state: left to the paragraph, a note in a spacer line set in 1 point could not be read.
   else if (!((styles.sizeStatedBy(STATIC_STYLE.paragraphSign) ?? 0) >= NOTE_MIN_SIZE)) problem('A paragraph break note is set too small to be read.');
   const content = note.children.filter((c) => !w(c, 'rPr'));
-  return notes.length === 1 && content.length === 1 && w(content[0]!, 't') ? BREAK_NOTE[textOf(content[0]!)] : undefined;
+  if (notes.length !== 1 || content.length !== 1 || !w(content[0]!, 't')) return undefined;
+  const says = textOf(content[0]!);
+  if (Object.hasOwn(ROW_NOTE, says)) {
+    // A row's note speaks for every cell of its row, so it has one place: the end of the row's first cell.
+    if (context.cellEnd?.paragraph === paragraph && context.cellEnd.first) return ROW_NOTE[says];
+    problem('A table row note stands somewhere other than at the end of the first cell of its row.');
+    return undefined;
+  }
+  return BREAK_NOTE[says];
+}
+
+/** What the note at the end of this paragraph says, when it is one note holding one piece of text (how it must look and stand is verified by breakNoteOf). */
+function noteTextOf(paragraph: XmlElement): string | undefined {
+  const notes = paragraph.children.filter((run) => {
+    const rPr = w(run, 'r') ? child(run, W, 'rPr') : undefined;
+    const style = rPr && child(rPr, W, 'rStyle');
+    return !!style && attribute(style, W, 'val') === STATIC_STYLE.paragraphSign;
+  });
+  const content = notes.length === 1 ? notes[0]!.children.filter((c) => !w(c, 'rPr')) : [];
+  return content.length === 1 && w(content[0]!, 't') ? textOf(content[0]!) : undefined;
+}
+
+/** The paragraph that ends a table cell: the last thing in it, when that is a paragraph. */
+function cellEndOf(cell: XmlElement): XmlElement | undefined {
+  const blocks = cell.children.filter((c) => w(c, 'p') || w(c, 'tbl'));
+  const last = blocks[blocks.length - 1];
+  return last && w(last, 'p') ? last : undefined;
 }
 
 function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlElement[] = [], index = 0): void {
@@ -927,7 +970,10 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
   // In a static redline a paragraph mark that came or went says so by its formatting, or (where the change is of
   // paragraph marks alone) is left plain and has a note in words say so.
   const formatKind = markup !== 'static' ? undefined : staticKindOf(markProperties, context.source.colours);
-  const noteKind = markup === 'static' && context.view !== 'all' ? breakNoteOf(paragraph, formatKind, context) : undefined;
+  const ownNote = markup === 'static' && context.view !== 'all' ? breakNoteOf(paragraph, formatKind, context) : undefined;
+  // The note of a table row speaks for the mark that ends each of the row's cells.
+  const rowKind = markup === 'static' && context.view !== 'all' && context.cellEnd?.paragraph === paragraph ? context.cellEnd.rowKind : undefined;
+  const noteKind = ownNote ?? rowKind;
   const markKind = formatKind ?? noteKind;
   context.paragraphStyle = undefined;
 
@@ -954,8 +1000,9 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
   }
   context.pending += text;
   context.lastMarkRemoved = markRemoved;
+  context.lastMarkNoted = markRemoved && !formatKind && !!noteKind;
   // A break that a note stands for, joined in this view: spaces at exactly this place are not compared (break-notes.ts).
-  if (markRemoved && !formatKind && noteKind) context.joins.push(context.pending.length);
+  if (markRemoved && !formatKind && ownNote && !rowKind) context.joins.push(context.pending.length);
   if (markRemoved) return; // this paragraph joins the next one in this view
   closeParagraph(context, number, removed, listed, numbering.bulletOf(numPr), markKind);
   if (styles.hasLeaderTab(properties)) context.paragraphs[context.paragraphs.length - 1]!.leader = true;
@@ -1042,6 +1089,14 @@ function readBlocks(container: XmlElement, context: Context): void {
 
 /** Text whose paragraph mark was removed with nothing after it to join: keep it, never lose it. */
 function flushPending(context: Context): void {
+  // Text that stands, in this view, before a paragraph mark the view drops, with nothing after the mark for it to
+  // join (a table follows, or the cell or the text ends): the mark cannot have come or gone, whatever is said of
+  // it. Said by the mark's formatting, that prints nothing. Said by a note, it is a false statement in words on
+  // the page, and the comparison of the text would not see it: the text reads the same with the note or without.
+  if (context.pending !== '' && context.lastMarkRemoved && context.lastMarkNoted) {
+    const problem = 'A note says that a paragraph break or a table row came or went, at a place where the text beside it shows that it did not.';
+    if (!context.source.rootProblems.includes(problem)) context.source.rootProblems.push(problem);
+  }
   if (context.pending !== '' || context.oldNumber !== '') closeParagraph(context, '', true);
 }
 
@@ -1067,7 +1122,10 @@ function readRow(row: XmlElement, context: Context): void {
     }
   }
   // Read the cells first: in a static redline a row is gone exactly when every one of its cells is gone.
-  const kept = cells.map((cell) => readCell(cell, context)).filter((cell): cell is Context => cell !== undefined);
+  // In a static redline a row may say in its first cell that the whole row came or went (ROW_NOTE).
+  const says = context.source.markup === 'static' && context.view !== 'all' && cells[0] && cellEndOf(cells[0]) ? noteTextOf(cellEndOf(cells[0])!) : undefined;
+  const rowKind = says !== undefined && Object.hasOwn(ROW_NOTE, says) ? ROW_NOTE[says] : undefined;
+  const kept = cells.map((cell, index) => readCell(cell, context, { first: index === 0, rowKind })).filter((cell): cell is Context => cell !== undefined);
   if (kept.length === 0 && context.source.markup === 'static' && cells.length > 0) return;
   context.paragraphs.push(marker(MARK.row));
   const rowProperties = child(row, W, 'trPr');
@@ -1083,11 +1141,13 @@ function readRow(row: XmlElement, context: Context): void {
 }
 
 /** Read one cell. Returns undefined when the cell does not exist in this view. */
-function readCell(cell: XmlElement, context: Context): Context | undefined {
+function readCell(cell: XmlElement, context: Context, inRow: { first: boolean; rowKind?: StaticKind }): Context | undefined {
   if (context.source.markup === 'tracked' && removedIn(child(cell, W, 'tcPr'), context.view, ['cellIns'], ['cellDel'])) return undefined;
   // A cell is its own scope for joining paragraphs: text never leaks out of a cell.
   const inner = newContext(context.view, context.problems, context.source);
   inner.code = context.code & CHAR.changed;
+  const end = cellEndOf(cell);
+  if (end) inner.cellEnd = { paragraph: end, ...inRow };
   readBlocks(cell, inner);
   // In a static redline there are no flags on rows and cells: a cell is gone
   // in this view exactly when its last paragraph's mark is (Word never lets a
