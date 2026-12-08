@@ -44,8 +44,8 @@ export type ChangeKind = 'inserted' | 'deleted' | 'movedFrom' | 'movedTo';
  * formatting change, and nothing about it is dressed as an insertion or a deletion.
  */
 export const BREAK_NOTE = {
-  inserted: `${PARAGRAPH_SIGN} paragraph break added`,
-  deleted: `${PARAGRAPH_SIGN} paragraph break removed`,
+  inserted: `${PARAGRAPH_SIGN} break added`,
+  deleted: `${PARAGRAPH_SIGN} break removed`,
 } as const;
 /** Markers between two paragraphs that hold no content: they do not keep the paragraphs apart. */
 /**

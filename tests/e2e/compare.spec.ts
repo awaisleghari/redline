@@ -1384,10 +1384,10 @@ test.describe('the PDF of the changed pages only', () => {
     // Nothing is marked as inserted or deleted.
     await expect(page.locator('#changes-total')).toHaveText('1');
     // (The legend on the cover page shows a note as well: it says more, and is not a change one steps to.)
-    const sign = page.locator('#doc .rl-fmt', { hasText: /^¶ paragraph break added$/ });
+    const sign = page.locator('#doc .rl-fmt', { hasText: /^¶ break added$/ });
     await expect(sign).toHaveCount(1);
-    await expect(sign).toHaveText('¶ paragraph break added');
-    expect(await sign.evaluate((element) => element.closest('p')?.textContent ?? '')).toBe(`${first}¶ paragraph break added`);
+    await expect(sign).toHaveText('¶ break added');
+    expect(await sign.evaluate((element) => element.closest('p')?.textContent ?? '')).toBe(`${first}¶ break added`);
     expect(await sign.evaluate((element) => element.closest('p')!.querySelectorAll('.rl-ins, .rl-del').length)).toBe(0);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(page.locator('#change-counter')).toHaveText('1 / 1');
@@ -1396,7 +1396,7 @@ test.describe('the PDF of the changed pages only', () => {
     await page.getByRole('button', { name: /^changed pages/ }).click();
     const shown = await readSheets(page);
     expect(shown.filter((sheet) => sheet.shown).length).toBe(2);
-    expect(shown.filter((sheet) => sheet.shown)[1]!.words).toContain('¶paragraphbreakadded');
+    expect(shown.filter((sheet) => sheet.shown)[1]!.words).toContain('¶breakadded');
     await expect(sign).toBeVisible();
 
     // The PDF of the changed pages: the cover page and the one page on which the note is printed.
@@ -1405,7 +1405,7 @@ test.describe('the PDF of the changed pages only', () => {
     const extract = await readPdf(file.bytes);
     expect(extract.pages).toBe(2);
     const kept = extract.chars.filter((char) => char.page === 2).map((char) => char.c).join('');
-    expect(kept.replace(/\s+/g, '')).toContain('¶paragraphbreakadded');
+    expect(kept.replace(/\s+/g, '')).toContain('¶breakadded');
     expect(kept.replace(/\s+/g, '')).toContain(first.replace(/\s+/g, ''));
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#rl-checklist [data-passed="false"]')).toHaveCount(0);

@@ -96,8 +96,8 @@ describe('static redline conversion', () => {
 describe('the note of a paragraph mark that came or went', () => {
   // The note: its own style, the shading of a formatting change, and what it says. Nothing else.
   const NOTE = (says: string): string => `<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:highlight w:val="none"/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:rPr><w:t xml:space="preserve">${says}</w:t></w:r>`;
-  const ADDED = NOTE('¶ paragraph break added');
-  const REMOVED = NOTE('¶ paragraph break removed');
+  const ADDED = NOTE('¶ break added');
+  const REMOVED = NOTE('¶ break removed');
   const NONE = { inserted: 0, deleted: 0, movedFrom: 0, movedTo: 0 };
   const mark = (flag: string, more = ''): string => `<w:pPr><w:rPr><w:${flag} w:id="1"/>${more}</w:rPr></w:pPr>`;
   /** A paragraph mark left plain: the note says what happened to it. */
@@ -395,7 +395,7 @@ describe('cover page', () => {
       'Text moved from here',
       'Text moved to here',
       'Text whose formatting changed',
-      '¶ paragraph break or table row added or removed',
+      '¶ paragraph break or table row changed',
       'Changes',
       'Insertions: 3',
       'Deletions: 2',

@@ -459,7 +459,7 @@ export const DELETED_LEGEND = { standard: 'Deleted text', alternative: 'Deleted 
 export const INSERTED_LEGEND = { standard: 'Inserted text', alternative: 'Inserted text (shown in magenta, because this document itself contains blue double-underlined text)' } as const;
 
 /** The legend's line for the note that shows a paragraph break which came or went: shaded, as the note is. */
-export const PARAGRAPH_SIGN_LEGEND = '¶ paragraph break or table row added or removed';
+export const PARAGRAPH_SIGN_LEGEND = '¶ paragraph break or table row changed';
 
 /** What the cover page must say when an upload came with tracked changes of its own (and must not say otherwise). */
 export const ACCEPTED_NOTE_EXPECTED = {

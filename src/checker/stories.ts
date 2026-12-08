@@ -110,8 +110,8 @@ export const PARAGRAPH_SIGN = '¶';
  * paragraphs of the original and of the modified document must come out exactly.
  */
 export const BREAK_NOTE: Readonly<Record<string, StaticKind>> = {
-  '¶ paragraph break added': 'inserted',
-  '¶ paragraph break removed': 'deleted',
+  '¶ break added': 'inserted',
+  '¶ break removed': 'deleted',
 };
 
 /**

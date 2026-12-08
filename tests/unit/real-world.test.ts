@@ -1092,7 +1092,7 @@ describe('the one line of a cell replaced by an empty line', () => {
     expect(mirrored ? underlined : struck).toHaveLength(2);
     expect(mirrored ? struck : underlined).toHaveLength(0);
     expect(cell.match(/<w:rStyle w:val="RedlineParagraphSign"\/>/g)).toHaveLength(1);
-    expect(cell.endsWith(`<w:t xml:space="preserve">¶ paragraph break ${mirrored ? 'removed' : 'added'}</w:t></w:r></w:p></w:tc>`)).toBe(true);
+    expect(cell.endsWith(`<w:t xml:space="preserve">¶ break ${mirrored ? 'removed' : 'added'}</w:t></w:r></w:p></w:tc>`)).toBe(true);
     expect(made.counts).toEqual(mirrored ? { insertions: 1, deletions: 0, moves: 0, formattingChanges: 1 } : { insertions: 0, deletions: 1, moves: 0, formattingChanges: 1 });
   });
 });
