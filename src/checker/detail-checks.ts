@@ -11,6 +11,8 @@ import { CHAR, FORM_READING, isStructureMark, linkAt, STATIC_STYLE, type Para, t
 import { attribute, child, descendants, is, type XmlElement } from './xml';
 
 const W = NS.w;
+/** The namespace of equations (Office Math). */
+const MATH = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
 const FORMAT_BITS = FORMAT_MASK;
 /** Strikethrough is how deleted and moved-from text is shown, so it is not compared on such text. */
 const STRIKES = FORMAT.strike | FORMAT.doubleStrike;
@@ -287,6 +289,12 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
     const walk = (element: XmlElement): void => {
       for (const node of element.children) {
         if (node.ns !== W) {
+          // An equation is content that is no run: nothing here says whether it changed, so the paragraph and the
+          // table rows it stands in are not known to be one change from end to end.
+          if (node.ns === MATH && node.name === 'oMath') {
+            open.paragraphs[open.paragraphs.length - 1]?.runs.push({ kind: 'unchanged', words: false });
+            for (const row of open.rows) row.kinds.add('unchanged');
+          }
           walk(node);
           continue;
         }
@@ -384,6 +392,9 @@ export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = ST
  *    formatted as that change;
  *  - or it stands in a table row everything in which is that change, and which holds words.
  *
+ * "That change" takes in a move: a paragraph whose words are partly moved away and partly deleted went from end to
+ * end, and one whose words are partly moved here and partly inserted came from end to end.
+ *
  * Any other mark formatted as a change (a clause divided in two or two joined, whether or not a word changed
  * beside the break; an empty line or a row with no words that came or went) would print nothing to show that the
  * break came or went, on paper or in the PDF: there the redline must say it with a note instead (stories.ts) and
@@ -391,26 +402,29 @@ export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = ST
  * in one is never "that change from end to end".
  */
 export function unshownParagraphMarks(pkg: DocxPackage, colours: ChangeColours = STANDARD_COLOURS): string[] {
-  const whole = (paragraph: StaticParagraph | undefined, kind: StaticKind): paragraph is StaticParagraph => !!paragraph && paragraph.runs.every((run) => run.kind === kind);
+  // What went with a paragraph that went: text deleted and text moved away (a clause moved with a word of it
+  // dropped on the way is gone from end to end all the same). Likewise what came: text inserted and text moved here.
+  const with_ = (kind: StaticKind): readonly (StaticKind | 'unchanged')[] => (kind === 'inserted' || kind === 'movedTo' ? ['inserted', 'movedTo'] : ['deleted', 'movedFrom']);
+  const whole = (paragraph: StaticParagraph | undefined, kind: StaticKind): paragraph is StaticParagraph => !!paragraph && paragraph.runs.every((run) => with_(kind).includes(run.kind));
   const words = (paragraph: StaticParagraph): boolean => paragraph.runs.some((run) => run.words);
   for (const { texts } of staticPieces(pkg, colours)) {
     for (const text of texts) {
       for (const [at, own] of text.entries()) {
         const kind = own.kind;
         if (kind === 'unchanged') continue;
-        if (own.rows.some((row) => row.words && row.kinds.size === 1 && row.kinds.has(kind))) continue;
+        if (own.rows.some((row) => row.words && [...row.kinds].every((held) => with_(kind).includes(held)))) continue;
         if (whole(own, kind) && words(own)) continue;
         if (whole(own, kind)) {
-          const emptyLine = (paragraph: StaticParagraph | undefined): boolean => whole(paragraph, kind) && !words(paragraph) && paragraph.kind === kind;
+          const emptyLine = (paragraph: StaticParagraph | undefined): boolean => whole(paragraph, kind) && !words(paragraph) && with_(kind).includes(paragraph.kind);
           let before = at - 1;
           while (emptyLine(text[before])) before--;
           let after = at + 1;
           while (emptyLine(text[after])) after++;
           const [first, last] = [text[before], text[after]];
-          if (whole(first, kind) && words(first) && first.kind === kind && whole(last, kind) && words(last)) continue;
+          if (whole(first, kind) && words(first) && with_(kind).includes(first.kind) && whole(last, kind) && words(last)) continue;
         }
         const next = text[at + 1];
-        if (whole(next, kind) && words(next) && next.kind !== kind) continue;
+        if (whole(next, kind) && words(next) && !with_(kind).includes(next.kind)) continue;
         return ['A paragraph mark is marked as a change, and nothing printed shows that the paragraph break came or went: no whole paragraph of words came or went with it, and no note says so.'];
       }
     }

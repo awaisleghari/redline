@@ -18,7 +18,7 @@ import { NS } from '../common/namespaces';
 import { FORMAT, STANDARD_COLOURS, staticKindOf, Styles, type ChangeColours, type StaticKind } from './formatting';
 import { Numbering } from './numbering';
 import { DocxPackage } from './package';
-import { attribute, child, is, type XmlElement } from './xml';
+import { attribute, child, descendants, is, type XmlElement } from './xml';
 
 /**
  * 'accepted' and 'rejected' are the two documents a redline stands for. 'all'
@@ -871,6 +871,8 @@ function readLayoutNote(paragraph: XmlElement, context: Context): void {
 
 /** The smallest size, in half-points, at which a paragraph break note may be set: it is there to be read. */
 const NOTE_MIN_SIZE = 14;
+/** The least fixed height, in twentieths of a point, of a line or a table row in which a note can be read. */
+const NOTE_MIN_ROOM = 200;
 
 /** The runs of a paragraph, in reading order, that are its own: not those of a text box drawn inside it. */
 function ownRuns(element: XmlElement, into: XmlElement[] = []): XmlElement[] {
@@ -913,19 +915,32 @@ function breakNoteOf(paragraph: XmlElement, formatKind: StaticKind | undefined, 
   if (runs.slice(runs.indexOf(note) + 1).some((run) => run.children.some((c) => !w(c, 'rPr')))) problem('A paragraph break note is not the last thing in its paragraph.');
   const shading = child(rPr, W, 'shd');
   // (The shading is a plain fill: a pattern in a colour of its own could black the note out.)
-  if (!shading || attribute(shading, W, 'fill')?.toUpperCase() !== STATIC_STYLE.shadeFill || attribute(shading, W, 'val') !== 'clear') problem('A paragraph break note is not shaded.');
+  // Nor may a theme colour stand in for the fill.
+  const plainFill =
+    !!shading &&
+    attribute(shading, W, 'fill')?.toUpperCase() === STATIC_STYLE.shadeFill &&
+    attribute(shading, W, 'val') === 'clear' &&
+    attribute(shading, W, 'color') === 'auto' &&
+    shading.attributes.size === 3;
+  if (!plainFill) problem('A paragraph break note is not shaded.');
   // Highlighting is the one thing a style may not speak of in Word's file format, so the note says for itself that
   // it has none: highlighting that reached it some other way could black it out.
   const highlight = child(rPr, W, 'highlight');
-  if (!highlight || attribute(highlight, W, 'val') !== 'none') problem('A paragraph break note does not say that it is not highlighted, so highlighting could black it out.');
+  if (!highlight || attribute(highlight, W, 'val') !== 'none' || highlight.attributes.size !== 1) problem('A paragraph break note does not say that it is not highlighted, so highlighting could black it out.');
   // Nothing but its style, that and the shading: no colour, size or strike of its own that could make it unreadable or dress it as a change.
-  if (rPr.children.some((c) => c !== shading && c !== highlight && !w(c, 'rStyle'))) problem('A paragraph break note is formatted in a way of its own (colour, size or the like), which a note may not be.');
+  if (rPr.children.length !== 3 || rPr.children.some((c) => c !== shading && c !== highlight && !w(c, 'rStyle'))) problem('A paragraph break note is formatted in a way of its own (colour, size or the like), which a note may not be.');
   if (styles.formatOf(rPr, context.paragraphStyle) & (FORMAT.hidden | FORMAT.strike | FORMAT.doubleStrike)) problem('A paragraph break note is hidden or struck through.');
   if (!styles.defines(STATIC_STYLE.paragraphSign)) problem("A paragraph break note uses a style that the document's style sheet does not define.");
   // The size is the style's to state: left to the paragraph, a note in a spacer line set in 1 point could not be read.
   else if (!((styles.sizeStatedBy(STATIC_STYLE.paragraphSign) ?? 0) >= NOTE_MIN_SIZE)) problem('A paragraph break note is set too small to be read.');
-  else if (!statesPlainLook(styles.runPropertiesStatedBy(STATIC_STYLE.paragraphSign))) {
+  else if (!statesPlainLook(styles.definitionOf(STATIC_STYLE.paragraphSign))) {
     problem('The style of a paragraph break note does not state a plain, readable look of its own, so the paragraph it stands in could make the note unreadable or dress it as a change.');
+  }
+  // A line of a fixed height too small for the note would cut it off.
+  const paragraphProperties = child(paragraph, W, 'pPr');
+  const lineSpacing = paragraphProperties && child(paragraphProperties, W, 'spacing');
+  if (lineSpacing && attribute(lineSpacing, W, 'lineRule') === 'exact' && !(Number(attribute(lineSpacing, W, 'line')) >= NOTE_MIN_ROOM)) {
+    problem('A paragraph break note stands in a line of a fixed height too small to show it.');
   }
   const content = note.children.filter((c) => !w(c, 'rPr'));
   if (notes.length !== 1 || content.length !== 1 || !w(content[0]!, 't')) return undefined;
@@ -942,43 +957,67 @@ function breakNoteOf(paragraph: XmlElement, formatKind: StaticKind | undefined, 
 /** Fonts that print signs in place of letters. */
 const SYMBOL_FONT = /symbol|dings|marlett|mt extra|zapf|bookshelf/i;
 
+const isOff = (value: string | undefined): boolean => ['0', 'false', 'off'].includes(value ?? '');
+/** What the definition of the note's style may hold besides its run properties. */
+const NOTE_STYLE_PARTS = new Set(['name', 'semiHidden', 'uiPriority', 'unhideWhenUsed', 'rPr']);
+/** Run properties the note's style must state, and state as off. */
+const NOTE_LOOK_OFF = ['strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'vanish', 'webHidden', 'specVanish'];
+/** Run properties the note's style may state either way: none of them makes a note unreadable. */
+const NOTE_LOOK_FREE = new Set(['b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'noProof']);
+/** Run properties the note's style must state, each with what its value must be. */
+const NOTE_LOOK_VALUE: Record<string, (value: string) => boolean> = {
+  // A dark colour: each of red, green and blue at a third of full strength at most.
+  color: (value) => /^[0-9A-Fa-f]{6}$/.test(value) && [0, 2, 4].every((at) => parseInt(value.slice(at, at + 2), 16) <= 0x55),
+  sz: (value) => Number(value) >= NOTE_MIN_SIZE,
+  szCs: (value) => Number(value) >= NOTE_MIN_SIZE,
+  u: (value) => value === 'none',
+  effect: (value) => value === 'none',
+  bdr: (value) => value === 'nil' || value === 'none',
+  vertAlign: (value) => value === 'baseline',
+  spacing: (value) => value === '0',
+  position: (value) => value === '0',
+  w: (value) => value === '100',
+  em: (value) => value === 'none',
+};
+
 /**
- * Does a character style itself state a plain, readable look? A note carries nothing but this style and its
- * shading, so whatever the style leaves unsaid comes from the paragraph the note stands in: a heading set in a
- * symbol font, white type, black highlighting, type squeezed to nothing. Each of these must be stated, and plain:
- * a font of letters, a dark colour, no underline (the mark of an insertion), border or effect, not
- * hidden, struck through, squeezed, spread or raised.
+ * Does the note's character style itself state a plain, readable look, and nothing else? A note carries nothing
+ * but this style, "no highlight" and its shading, so whatever the style leaves unsaid comes from the paragraph the
+ * note stands in: a heading set in a symbol font, white type, type squeezed to nothing. So the style is held to a
+ * closed list. It is a character style based on no other; each property stands in it once; each is one of those
+ * named above with the value asked for there (a font of letters named outright, a dark colour, no underline, strike,
+ * border or effect, not hidden, squeezed, spread or raised; and, since Word's file format lets no style say whether
+ * its text is right-to-left or complex-script type, a font of letters and a readable size for that case too); and
+ * nothing else stands in it, of Word's own or of any extension (a second colour after the first, a fit-to-width, a
+ * text fill of "none").
  */
-function statesPlainLook(rPr: XmlElement | undefined): boolean {
-  if (!rPr) return false;
-  const value = (name: string): string | undefined => {
-    const stated = child(rPr, W, name);
-    return stated ? (attribute(stated, W, 'val') ?? '') : undefined;
-  };
-  const off = (name: string): boolean => ['0', 'false', 'off'].includes(value(name) ?? '');
-  const fonts = child(rPr, W, 'rFonts');
-  const fontOk = (slot: string): boolean => {
-    const font = fonts && attribute(fonts, W, slot);
-    return !!font && !SYMBOL_FONT.test(font) && attribute(fonts!, W, `${slot}Theme`) === undefined;
-  };
-  const colour = child(rPr, W, 'color');
-  const hex = colour ? (attribute(colour, W, 'val') ?? '') : '';
-  const dark = /^[0-9A-Fa-f]{6}$/.test(hex) && [0, 2, 4].every((at) => parseInt(hex.slice(at, at + 2), 16) <= 0x55);
-  return (
-    fontOk('ascii') &&
-    fontOk('hAnsi') &&
-    !!colour &&
-    dark &&
-    attribute(colour, W, 'themeColor') === undefined &&
-    ['strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'vanish', 'webHidden', 'specVanish'].every(off) &&
-    value('u') === 'none' &&
-    value('effect') === 'none' &&
-    ['nil', 'none'].includes(value('bdr') ?? '') &&
-    value('vertAlign') === 'baseline' &&
-    value('spacing') === '0' &&
-    value('position') === '0' &&
-    value('w') === '100'
-  );
+function statesPlainLook(style: XmlElement | undefined): boolean {
+  if (!style || attribute(style, W, 'type') !== 'character') return false;
+  const once = (elements: XmlElement[]): boolean => new Set(elements.map((c) => c.name)).size === elements.length;
+  if (style.children.some((c) => c.ns !== W || !NOTE_STYLE_PARTS.has(c.name)) || !once(style.children)) return false;
+  const rPr = child(style, W, 'rPr');
+  if (!rPr || rPr.children.some((c) => c.ns !== W) || !once(rPr.children)) return false;
+  const stated = new Set<string>();
+  for (const property of rPr.children) {
+    const names = [...property.attributes.keys()];
+    if (property.name === 'rFonts') {
+      // Each font named outright (no theme font, no hint), and none of them a font of signs.
+      const slots = ['ascii', 'hAnsi', 'eastAsia', 'cs'].map((slot) => `${W}|${slot}`);
+      if (names.some((name) => !slots.includes(name))) return false;
+      if ([...property.attributes.values()].some((font) => font.trim() === '' || SYMBOL_FONT.test(font))) return false;
+      if (!['ascii', 'hAnsi', 'cs'].every((slot) => attribute(property, W, slot) !== undefined)) return false;
+    } else {
+      if (names.some((name) => name !== `${W}|val`)) return false;
+      const value = attribute(property, W, 'val');
+      if (NOTE_LOOK_OFF.includes(property.name)) {
+        if (!isOff(value)) return false;
+      } else if (Object.hasOwn(NOTE_LOOK_VALUE, property.name)) {
+        if (value === undefined || !NOTE_LOOK_VALUE[property.name]!(value)) return false;
+      } else if (!NOTE_LOOK_FREE.has(property.name)) return false;
+    }
+    stated.add(property.name);
+  }
+  return ['rFonts', ...NOTE_LOOK_OFF, ...Object.keys(NOTE_LOOK_VALUE)].every((name) => stated.has(name));
 }
 
 /** What the note at the end of this paragraph says, when it is one note holding one piece of text (how it must look and stand is verified by breakNoteOf). */
@@ -1110,6 +1149,8 @@ function readBlocks(container: XmlElement, context: Context): void {
       }
       case 'customXml':
       case 'smartTag':
+        // (As at a table and a content control: what stands in such a wrapper does not follow a noted break directly.)
+        if (context.pending === '') context.joins = [];
         readBlocks(node, context);
         break;
       case 'ins':
@@ -1182,6 +1223,20 @@ function readRow(row: XmlElement, context: Context): void {
   const says = context.source.markup === 'static' && context.view !== 'all' && cells[0] && cellEndOf(cells[0]) ? noteTextOf(cellEndOf(cells[0])!) : undefined;
   const rowKind = says !== undefined && Object.hasOwn(ROW_NOTE, says) ? ROW_NOTE[says] : undefined;
   const kept = cells.map((cell, index) => readCell(cell, context, { first: index === 0, rowKind })).filter((cell): cell is Context => cell !== undefined);
+  // A row of a fixed height too small for a note would cut off any note that stands in it.
+  if (context.source.markup === 'static') {
+    const rowProperties = child(row, W, 'trPr');
+    const height = rowProperties && child(rowProperties, W, 'trHeight');
+    if (height && attribute(height, W, 'hRule') === 'exact' && !(Number(attribute(height, W, 'val')) >= NOTE_MIN_ROOM)) {
+      const isNote = (run: XmlElement): boolean => {
+        const rPr = w(run, 'r') ? child(run, W, 'rPr') : undefined;
+        const style = rPr && child(rPr, W, 'rStyle');
+        return !!style && attribute(style, W, 'val') === STATIC_STYLE.paragraphSign;
+      };
+      const problem = 'A paragraph break note stands in a table row of a fixed height too small to show it.';
+      if ([...descendants(row)].some(isNote) && !context.source.rootProblems.includes(problem)) context.source.rootProblems.push(problem);
+    }
+  }
   // What a row's note says must be so: in the reading where the row is said to be absent, nothing of it remains.
   if (rowKind && staticDropped(rowKind, context.view) && kept.length > 0) {
     const problem = 'A note says that a table row came or went, and the row stands in both documents.';

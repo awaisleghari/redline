@@ -176,6 +176,127 @@ describe('cases found by the independent review of the stage', () => {
   });
 });
 
+describe('cases found by the second independent review of the revised stage', () => {
+  const run = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (...runs: string[]): string => `<w:p>${runs.join('')}</w:p>`;
+  const tc = (...blocks: string[]): string => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${blocks.join('')}</w:tc>`;
+  const tr = (cells: string[], properties = ''): string => `<w:tr>${properties}${cells.join('')}</w:tr>`;
+  const tbl = (...rows: string[]): string => `<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>${rows.join('')}</w:tbl>`;
+  const change = (tag: string, id: number): string => `<w:${tag} w:id="${id}" w:author="Redline" w:date="2026-12-07T00:00:00Z"`;
+  const markOf = (tag: string, id: number): string => `<w:pPr><w:rPr>${change(tag, id)}/></w:rPr></w:pPr>`;
+  const STRUCK_SPACE = '<w:r><w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr><w:t xml:space="preserve"> </w:t></w:r>';
+  let base: Uint8Array;
+  const withBody = (blocks: string): Promise<Uint8Array> => edited(base, (xml) => xml.replace(/<w:p>(?:(?!<w:p>).)*?REPLACE.*?<\/w:p>/s, blocks));
+  /** The static redline of a tracked-changes file written by hand, which must pass every check. */
+  const fromTracked = async (original: string, modified: string, tracked: string): Promise<{ original: Uint8Array; modified: Uint8Array; redline: Uint8Array }> => {
+    const files = { original: await withBody(original), modified: await withBody(modified) };
+    const made = await makeStaticRedline(await withBody(tracked), files.original, COVER);
+    expect(await failures(files.original, files.modified, made.docx)).toEqual([]);
+    return { ...files, redline: made.docx };
+  };
+
+  beforeAll(async () => {
+    base = await buildDocx({ blocks: [{ kind: 'p', text: 'Intro.' }, { kind: 'p', text: 'REPLACE' }, { kind: 'p', text: 'End.' }] });
+  });
+
+  it('the last space of a table cell goes and a line comes below it: the redline passes, and the struck space is not left out where it is all its line holds', async () => {
+    const cell = (...lines: string[]): string => tbl(tr([tc(...lines.map((line) => (line === '' ? p() : p(run(line))))), tc(p(run('b')))]));
+    for (const [before, after] of [
+      [['Alpha stays. '], ['Alpha stays.', '']],
+      [['Alpha stays.', ''], ['Alpha stays. ']],
+      [['Alpha stays. '], ['Alpha stays.', 'New']],
+      [['Alpha stays.  '], ['Alpha stays.', '']],
+    ] as const) {
+      const xml = await partOf(await redlineOf(await withBody(cell(...before)), await withBody(cell(...after))));
+      expect(notesIn(xml).length, `${JSON.stringify(before)} to ${JSON.stringify(after)}`).toBeGreaterThan(0);
+    }
+    // The same by hand, in the body: a new break, then a paragraph that held one space and went.
+    const { redline } = await fromTracked(
+      p(run('Alpha.'), run(' ')) + p(run('Gamma.')),
+      p(run('Alpha.')) + p(run('Gamma.')),
+      `<w:p>${markOf('ins', 1)}${run('Alpha.')}</w:p><w:p>${markOf('del', 2)}${change('del', 3)}><w:r><w:delText xml:space="preserve"> </w:delText></w:r></w:del></w:p>${p(run('Gamma.'))}`,
+    );
+    expect(await partOf(redline)).toContain(STRUCK_SPACE);
+  });
+
+  it('a space deleted at the start of a paragraph inside a custom XML wrapper: a noted break before the wrapper does not excuse it', async () => {
+    const wrapped = (inner: string): string => `<w:customXml w:uri="urn:x" w:element="clause">${inner}</w:customXml>`;
+    const { original, modified, redline } = await fromTracked(
+      p(run('Alpha stays.')) + wrapped(p(run(' After.'))),
+      p(run('Alpha stays.')) + p() + wrapped(p(run('After.'))),
+      p(run('Alpha stays.')) + `<w:p>${markOf('ins', 1)}</w:p>` + wrapped(`<w:p>${change('del', 2)}><w:r><w:delText xml:space="preserve"> </w:delText></w:r></w:del>${run('After.')}</w:p>`),
+    );
+    expect(await partOf(redline)).toContain(STRUCK_SPACE);
+    const wrong = await edited(redline, (x) => x.replace(STRUCK_SPACE, '').replace('Deletions: 1', 'Deletions: 0'));
+    expect((await failures(original, modified, wrong)).map((f) => f.id)).toContain('static-old');
+  });
+
+  it('words added after an equation, and a new break: the equation is no part of the change, so the break gets its note', async () => {
+    const equation = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>P=A×B</m:t></m:r></m:oMath>';
+    const added = ' where A is the price.';
+    const { original, modified, redline } = await fromTracked(
+      p(equation, run('Beta stays.')),
+      p(equation, run(added)) + p(run('Beta stays.')),
+      `<w:p>${markOf('ins', 1)}${equation}${change('ins', 2)}>${run(added)}</w:ins></w:p>${p(run('Beta stays.'))}`,
+    );
+    const xml = await partOf(redline);
+    expect(notesIn(xml).map((note) => note.says)).toEqual(['¶ paragraph break added']);
+    // The mark coloured as inserted in place of the note: the paragraph is not new from end to end, and it is caught.
+    const coloured = await edited(redline, (x) =>
+      x
+        .replace(/<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/>.*?<\/w:r>/s, '')
+        .replace(/<w:pPr><w:rPr\/><\/w:pPr>(<m:oMath)/, '<w:pPr><w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:pPr>$1')
+        .replace('Formatting changes: 1', 'Formatting changes: 0'),
+    );
+    expect((await failures(original, modified, coloured)).map((f) => f.message).join(' ')).toMatch(/nothing printed shows that the paragraph break came or went/);
+  });
+
+  it('a row flagged as added on the row alone, its cells holding their paragraph in a content control: one row note', async () => {
+    const control = (inner: string): string => `<w:sdt><w:sdtPr><w:id w:val="77"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const first = tr([tc(p(run('a'))), tc(p(run('b')))]);
+    const { redline } = await fromTracked(
+      tbl(first),
+      tbl(first, tr([tc(control(p())), tc(control(p()))])),
+      tbl(first, tr([tc(control(p())), tc(control(p()))], `<w:trPr>${change('ins', 1)}/></w:trPr>`)),
+    );
+    expect(notesIn(await partOf(redline))).toEqual([{ says: '¶ table row added', before: '' }]);
+  });
+
+  it('a clause moved with one word of it changed: its words show that it went and came, and no note is printed', async () => {
+    const para = (text: string) => ({ kind: 'p' as const, text });
+    const moved = (skill: string): string => `The Supplier shall provide the Services with reasonable skill and ${skill} and in accordance with good industry practice at all times during the term.`;
+    const fees = 'The Customer shall pay the Fees within thirty days of the date of each invoice issued under this Agreement.';
+    const notice = 'Either party may terminate this Agreement on ninety days written notice to the other party.';
+    const law = 'This Agreement is governed by the laws of England and Wales.';
+    const original = await buildDocx({ blocks: [para(moved('care')), para(fees), para(notice), para(law)] });
+    const modified = await buildDocx({ blocks: [para(fees), para(notice), para(moved('diligence')), para(law)] });
+    const xml = await partOf(await redlineOf(original, modified));
+    expect(xml).toContain('<w:color w:val="008000"/>');
+    expect(notesIn(xml)).toEqual([]);
+  });
+
+  it('a note due in a spacer row or a line of a fixed height of a point or two: the row or line may grow, so the note can be read; left fixed, it is caught', async () => {
+    const first = tr([tc(p(run('a'))), tc(p(run('b')))]);
+    const thin = '<w:trPr><w:trHeight w:val="40" w:hRule="exact"/></w:trPr>';
+    const row = { original: await withBody(tbl(first)), modified: await withBody(tbl(first, tr([tc(p()), tc(p())], thin))) };
+    const rowRedline = await redlineOf(row.original, row.modified);
+    const rowXml = await partOf(rowRedline);
+    expect(notesIn(rowXml)).toEqual([{ says: '¶ table row added', before: '' }]);
+    expect(rowXml).toMatch(/<w:trHeight w:val="40" w:hRule="atLeast"\/>/);
+    const fixedRow = await edited(rowRedline, (x) => x.replace('w:hRule="atLeast"', 'w:hRule="exact"'));
+    expect((await failures(row.original, row.modified, fixedRow)).map((f) => f.message).join(' ')).toMatch(/table row of a fixed height too small to show it/);
+
+    const tight = '<w:pPr><w:spacing w:line="20" w:lineRule="exact"/></w:pPr>';
+    const line = { original: await withBody(p(run('Alpha stays.')) + p(run('Gamma stays.'))), modified: await withBody(p(run('Alpha stays.')) + `<w:p>${tight}</w:p>` + p(run('Gamma stays.'))) };
+    const lineRedline = await redlineOf(line.original, line.modified);
+    const lineXml = await partOf(lineRedline);
+    expect(notesIn(lineXml).map((note) => note.says)).toEqual(['¶ paragraph break added']);
+    expect(lineXml).not.toMatch(/w:lineRule="exact"/);
+    const fixedLine = await edited(lineRedline, (x) => x.replace('w:lineRule="atLeast"', 'w:lineRule="exact"'));
+    expect((await failures(line.original, line.modified, fixedLine)).map((f) => f.message).join(' ')).toMatch(/line of a fixed height too small to show it/);
+  });
+});
+
 /**
  * The Producer must print a note wherever the Checker asks for one, and never one the Checker refuses: the two
  * decide separately, each by its own reading. Random tracked-changes files, written by hand as Word writes them:

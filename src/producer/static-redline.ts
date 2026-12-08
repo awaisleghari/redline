@@ -21,6 +21,10 @@ const W = NS.w;
 
 /** Shading that marks unchanged text whose formatting changed. */
 export const FORMAT_CHANGE_FILL = 'FFF2CC';
+/** The namespace of equations (Office Math). */
+const MATH = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
+/** The least fixed height, in twentieths of a point, of a line or a table row that shows a paragraph break note in full. */
+const NOTE_ROOM = 240;
 /** Character style of the old clause number typed in front of a removed paragraph. */
 export const OLD_NUMBER_STYLE = 'RedlineOldNumber';
 /**
@@ -518,6 +522,26 @@ class PartConverter {
   }
 
   /** Print the note at the very end of a paragraph: its own character style, the shading of a formatting change, and what it says. */
+  /**
+   * A line or a table row of a fixed height too small for the note (a spacer row of 2 points in a signature table)
+   * would cut the note off. Where the paragraph or its row states such a height, it becomes a least height, so the
+   * line or row grows to show the note.
+   */
+  private makeRoomForNote(paragraph: Element): void {
+    const spacing = kid(kid(paragraph, 'pPr'), 'spacing');
+    if (spacing?.getAttributeNS(W, 'lineRule') === 'exact' && Number(spacing.getAttributeNS(W, 'line')) < NOTE_ROOM) {
+      spacing.setAttributeNS(W, `${spacing.prefix ?? 'w'}:lineRule`, 'atLeast');
+    }
+    for (let up: Node | null = paragraph.parentNode; up && up.nodeType === 1; up = up.parentNode) {
+      if (!isWord(up, 'tr')) continue;
+      const height = kid(kid(up as Element, 'trPr'), 'trHeight');
+      if (height?.getAttributeNS(W, 'hRule') === 'exact' && Number(height.getAttributeNS(W, 'val')) < NOTE_ROOM) {
+        height.setAttributeNS(W, `${height.prefix ?? 'w'}:hRule`, 'atLeast');
+      }
+      break;
+    }
+  }
+
   private addBreakNote(paragraph: Element, says: string): void {
     const doc = paragraph.ownerDocument!;
     const prefix = paragraph.prefix ?? 'w';
@@ -526,6 +550,7 @@ class PartConverter {
       for (const [key, value] of Object.entries(attributes)) element.setAttributeNS(W, `${prefix}:${key}`, value);
       return element;
     };
+    this.makeRoomForNote(paragraph);
     const run = make('r');
     const rPr = run.appendChild(make('rPr'));
     rPr.appendChild(make('rStyle', { val: PARAGRAPH_SIGN_STYLE }));
@@ -576,6 +601,8 @@ class PartConverter {
       noted?: ChangeKind;
       /** The table rows the paragraph stands in, innermost first. */
       rows: Element[];
+      /** Whether the paragraph holds an equation: content that is no run, so nothing here says whether it changed. */
+      equation: boolean;
     }
     const isChange = (kind: Token): kind is ChangeKind => kind !== 'unchanged' && kind !== 'boundary';
     const ancestor = (from: Element, names: string[]): Element | undefined => {
@@ -593,7 +620,10 @@ class PartConverter {
     const texts = new Map<Element | null, Paragraph[]>();
     for (const piece of pieces) {
       if (!piece.mark) continue;
-      const paragraph: Paragraph = { piece, runs: [], rows: rowsOf(piece.mark) };
+      const equations = piece.mark.getElementsByTagNameNS(MATH, 'oMath');
+      let equation = false;
+      for (let i = 0; i < equations.length && !equation; i++) equation = ancestor(equations.item(i) as Element, ['p']) === piece.mark;
+      const paragraph: Paragraph = { piece, runs: [], rows: rowsOf(piece.mark), equation };
       paragraphOf.set(piece.mark, paragraph);
       const text = ancestor(piece.mark, ['txbxContent', 'footnote', 'endnote', 'comment']) ?? null;
       if (!texts.has(text)) texts.set(text, []);
@@ -615,13 +645,20 @@ class PartConverter {
         if (piece.words) holds.words = true;
       }
     }
+    // (A row that holds an equation is not known to be one change from end to end.)
+    for (const paragraph of paragraphOf.values()) if (paragraph.equation) for (const row of paragraph.rows) rowHolds.get(row)?.kinds.add('unchanged');
+    // What went with a paragraph that went: text deleted and text moved away (a clause moved with a word of it
+    // dropped on the way is gone from end to end all the same). Likewise what came: inserted, and moved here.
+    const withKind = (kind: ChangeKind): Token[] => (kind === 'inserted' || kind === 'movedTo' ? ['inserted', 'movedTo'] : ['deleted', 'movedFrom']);
     const isAll = (row: Element, kind: ChangeKind): boolean => {
       const holds = rowHolds.get(row);
-      return !!holds && holds.kinds.size === 1 && holds.kinds.has(kind);
+      return !!holds && holds.kinds.size > 0 && [...holds.kinds].every((held) => withKind(kind).includes(held));
     };
 
-    // A paragraph that is one change from end to end: every run of it, and no note at its end.
-    const whole = (paragraph: Paragraph | undefined, kind: ChangeKind): paragraph is Paragraph => !!paragraph && !paragraph.noted && paragraph.runs.every((run) => run.kind === kind);
+    // A paragraph that is one change from end to end: every run of it, no note at its end, and nothing in it that
+    // is no run (an equation).
+    const whole = (paragraph: Paragraph | undefined, kind: ChangeKind): paragraph is Paragraph =>
+      !!paragraph && !paragraph.noted && !paragraph.equation && paragraph.runs.every((run) => withKind(kind).includes(run.kind));
     const wordy = (paragraph: Paragraph): boolean => paragraph.runs.some((run) => run.words);
     const shown = (list: Paragraph[], at: number, kind: ChangeKind): boolean => {
       const own = list[at]!;
@@ -629,17 +666,17 @@ class PartConverter {
       if (whole(own, kind)) {
         if (wordy(own)) return true;
         // An empty line inside a block: paragraphs of words that came or went on both sides, nothing else between.
-        const blank = (paragraph: Paragraph | undefined): boolean => whole(paragraph, kind) && !wordy(paragraph) && paragraph.piece.kind === kind;
+        const blank = (paragraph: Paragraph | undefined): boolean => whole(paragraph, kind) && !wordy(paragraph) && withKind(kind).includes(paragraph.piece.kind);
         let before = at - 1;
         while (blank(list[before])) before--;
         let after = at + 1;
         while (blank(list[after])) after++;
         const [first, last] = [list[before], list[after]];
-        if (whole(first, kind) && wordy(first) && first.piece.kind === kind && whole(last, kind) && wordy(last)) return true;
+        if (whole(first, kind) && wordy(first) && withKind(kind).includes(first.piece.kind) && whole(last, kind) && wordy(last)) return true;
       }
       // The paragraph after it came or went whole, and keeps a mark of its own that this change did not touch.
       const next = list[at + 1];
-      return whole(next, kind) && wordy(next) && next.piece.kind !== kind;
+      return whole(next, kind) && wordy(next) && !withKind(kind).includes(next.piece.kind);
     };
     for (let settled = false; !settled; ) {
       settled = true;
@@ -707,7 +744,15 @@ class PartConverter {
           }
           return found;
         };
-        for (const one of [...spacesOnly(at - 1, -1, paragraph), ...spacesOnly(at + 1, 1, nextParagraph(paragraph))]) {
+        // The spaces at the start of the next paragraph stay where, in the document that lacks this break, they are
+        // all that the next line holds of its text: left out, the paragraph would end on a line that shows none of
+        // it. (Found by the second review, on a table cell whose line lost its last space and gained a line below.)
+        const following = nextParagraph(paragraph);
+        let after = spacesOnly(at + 1, 1, following);
+        const absentWithBreak: Token[] = kind === 'inserted' ? ['inserted', 'movedTo'] : ['deleted', 'movedFrom'];
+        const stays = (run: Piece): boolean => !after.includes(run) && !gone.has(run) && !absentWithBreak.includes(run.kind) && run.plain !== '';
+        if (!following || !paragraphOf.get(following)?.runs.some(stays)) after = [];
+        for (const one of [...spacesOnly(at - 1, -1, paragraph), ...after]) {
           if (gone.has(one)) continue;
           gone.add(one);
           one.run!.parentNode!.removeChild(one.run!);
@@ -939,8 +984,10 @@ class PartConverter {
 
     // A table cell exists for exactly as long as its last paragraph mark does. So the last mark of a cell that
     // came or went (itself, or with its row) shows that change, whatever the paragraph's own flag says.
-    const cell = paragraph.parentNode as Element;
-    if (!kind && isWord(cell, 'tc') && markKind !== 'movedFrom' && markKind !== 'movedTo' && kids(cell).filter((c) => isWord(c, 'p') || isWord(c, 'tbl')).pop() === paragraph) {
+    // (The paragraph may stand in a content control inside its cell.)
+    let cell = paragraph.parentNode as Element;
+    while (cell && isWord(cell) && ['sdt', 'sdtContent'].includes(cell.localName!) && cell.parentNode) cell = cell.parentNode as Element;
+    if (!kind && isWord(cell, 'tc') && markKind !== 'movedFrom' && markKind !== 'movedTo' && this.cellEndOf(cell) === paragraph) {
       // The cell's row: its parent, or further up when the cell sits in a content control (a tick-box cell) or custom XML wrapper.
       let row = cell.parentNode as Element | null;
       while (row && isWord(row) && ['sdt', 'sdtContent', 'customXml'].includes(row.localName!)) row = row.parentNode as Element | null;
