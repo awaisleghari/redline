@@ -494,20 +494,23 @@ test.describe('reading the redline', () => {
     await page.locator('#viewer').evaluate((viewer) => viewer.scrollTo(0, viewer.scrollHeight / 2));
     await expect(counter).not.toHaveText(/^1 \//);
     await expect(page.locator('#doc .rl-cur')).toHaveCount(0);
-    const here = Number((await counter.textContent())!.split(' / ')[0]);
+    // It is the change nearest the top third of the view (worked out here independently). The counter is brought up
+    // to date just after the scrolling comes to rest, so the two are compared until they agree, not at one instant.
+    const nearest = (): Promise<number> =>
+      page.evaluate(() => {
+        const viewer = document.getElementById('viewer')!;
+        const line = viewer.getBoundingClientRect().top + viewer.clientHeight / 3;
+        const firstOf = new Map<number, number>();
+        for (const mark of Array.from(document.getElementById('doc')!.shadowRoot!.querySelectorAll<HTMLElement>('[data-chg]'))) {
+          const number = Number(mark.dataset.chg);
+          if (!firstOf.has(number)) firstOf.set(number, Math.abs(mark.getBoundingClientRect().top - line));
+        }
+        return [...firstOf.entries()].sort((a, b) => a[1] - b[1])[0]![0];
+      });
+    const shown = async (): Promise<number> => Number((await counter.textContent())!.split(' / ')[0]);
+    await expect.poll(async () => (await shown()) - (await nearest())).toBe(0);
+    const here = await shown();
     expect(here).toBeGreaterThan(10);
-    // It is the change nearest the top third of the view (worked out here independently).
-    const nearest = await page.evaluate(() => {
-      const viewer = document.getElementById('viewer')!;
-      const line = viewer.getBoundingClientRect().top + viewer.clientHeight / 3;
-      const firstOf = new Map<number, number>();
-      for (const mark of Array.from(document.getElementById('doc')!.shadowRoot!.querySelectorAll<HTMLElement>('[data-chg]'))) {
-        const number = Number(mark.dataset.chg);
-        if (!firstOf.has(number)) firstOf.set(number, Math.abs(mark.getBoundingClientRect().top - line));
-      }
-      return [...firstOf.entries()].sort((a, b) => a[1] - b[1])[0]![0];
-    });
-    expect(here).toBe(nearest);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(counter).toHaveText(new RegExp(`^${here + 1} /`));
     await expect(page.locator(`#doc [data-chg="${here + 1}"]`).first()).toHaveClass(/rl-cur/);
