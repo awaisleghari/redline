@@ -69,6 +69,8 @@ interface Style {
   numbering?: XmlElement;
   /** Whether the style sets a tab stop that draws a leader (dots, a line). */
   leader: boolean;
+  /** The type size the style itself states, in half-points. */
+  size?: number;
 }
 
 /** Whether paragraph properties set a tab stop that draws a leader. */
@@ -94,12 +96,15 @@ export class Styles {
         const type = attribute(node, W, 'type') ?? 'paragraph';
         const basedOn = child(node, W, 'basedOn');
         const pPr = child(node, W, 'pPr');
+        const rPr = child(node, W, 'rPr');
+        const size = rPr && child(rPr, W, 'sz');
         this.styles.set(id, {
           type,
           basedOn: basedOn && attribute(basedOn, W, 'val'),
           stated: stated(child(node, W, 'rPr')),
           numbering: pPr && child(pPr, W, 'numPr'),
           leader: setsLeader(pPr),
+          size: size ? Number(attribute(size, W, 'val')) : undefined,
         });
         const isDefault = attribute(node, W, 'default');
         if (type === 'paragraph' && isDefault !== undefined && !['0', 'false', 'off'].includes(isDefault)) this.defaultParagraphStyle = id;
@@ -110,6 +115,11 @@ export class Styles {
   /** Does the document's own style sheet define this style? */
   defines(id: string): boolean {
     return this.styles.has(id);
+  }
+
+  /** The type size this style itself states (not one it inherits), in half-points. */
+  sizeStatedBy(id: string): number | undefined {
+    return this.styles.get(id)?.size;
   }
 
   /** A style and everything it is based on, nearest first. */

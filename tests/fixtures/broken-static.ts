@@ -38,10 +38,14 @@ function swap(xml: string, from: string | RegExp, to: string): string {
 const DEL = '<w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr>';
 const INS = '<w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
 const SHADE = '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>';
-/** The paragraph sign as the Producer writes it at a paragraph break that was added, and the look of one at a break that was removed. */
-const SIGN_INS = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:vanish w:val="0"/><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>';
-const SIGN_DEL = '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/><w:strike/><w:vanish w:val="0"/><w:color w:val="FF0000"/></w:rPr>';
-const SIGN_RUN = `<w:r>${SIGN_INS}<w:t>¶</w:t></w:r>`;
+/** The note the Producer writes at a paragraph break that came or went with no word changed: its style, the shading, and what it says. */
+const NOTE_LOOK = `<w:rPr><w:rStyle w:val="RedlineParagraphSign"/>${SHADE}</w:rPr>`;
+const note = (says: string, look = NOTE_LOOK): string => `<w:r>${look}<w:t xml:space="preserve">${says}</w:t></w:r>`;
+const NOTE_ADDED = note('¶ paragraph break added');
+const NOTE_REMOVED = note('¶ paragraph break removed');
+const NOTE_STYLE = /<w:style\b[^>]*w:styleId="RedlineParagraphSign"[^>]*>.*?<\/w:style>/s;
+/** Change one thing inside the note's style. */
+const inNoteStyle = (xml: string, from: string | RegExp, to: string): string => xml.replace(NOTE_STYLE, (style) => swap(style, from, to));
 
 export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
   // ----- check 3: the two documents must be recoverable from the formatting -----
@@ -441,97 +445,160 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
     damage: (f) => edit(f, DOC, (x) => swap(x, /<w:commentRangeEnd w:id="0" ?\/>/, '')),
     caughtBy: ['structure'],
   },
-  // ----- Stage 9: the sign of a paragraph mark that came or went -----
+  // ----- Stage 9 (revised): the note at a paragraph break that came or went with no word changed -----
   {
-    id: 'static-paragraph-sign-missing',
-    description: 'A clause was divided in two with no word changed, and no paragraph sign shows it: nothing at all is printed for the change.',
+    id: 'static-break-note-missing',
+    description: 'A clause was divided in two with no word changed, and no note says so: nothing at all is printed for the change.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, '')),
-    caughtBy: ['completeness'],
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, '')),
+    caughtBy: ['static-old', 'cover-page'],
   },
   {
-    id: 'static-paragraph-sign-on-unchanged-mark',
-    description: 'A paragraph sign stands at the end of a paragraph whose mark did not change.',
+    id: 'static-break-note-missing-where-clauses-were-joined',
+    description: 'Two clauses were joined into one with no word changed, and no note says so.',
+    pairId: 'paragraphs-joined',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_REMOVED, '')),
+    caughtBy: ['static-new', 'cover-page'],
+  },
+  {
+    id: 'static-break-mark-coloured-and-no-note',
+    description: 'A paragraph break that was added is shown only by formatting the paragraph mark as an insertion, which prints nothing: no note, and no inserted word beside it.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, `<w:pPr><w:rPr/></w:pPr><w:r><w:t>The Supplier shall provide the Services with reasonable skill and care.</w:t></w:r>${NOTE_ADDED}`, `<w:pPr>${INS}</w:pPr><w:r><w:t>The Supplier shall provide the Services with reasonable skill and care.</w:t></w:r>`)),
+    caughtBy: ['static-old', 'completeness', 'cover-page'] // (the old wording also loses the space the note stood for),
+  },
+  {
+    id: 'static-empty-paragraph-coloured-and-no-note',
+    description: 'An empty paragraph that was added is shown only by formatting its paragraph mark as an insertion: both wordings can be read from the redline, and nothing is printed.',
+    pairId: 'empty-paragraph-added',
+    damage: (f) => edit(f, DOC, (x) => swap(x, `<w:p><w:pPr><w:rPr/></w:pPr>${NOTE_ADDED}</w:p>`, `<w:p><w:pPr>${INS}</w:pPr></w:p>`)),
+    caughtBy: ['completeness', 'cover-page'],
+  },
+  {
+    id: 'static-break-note-on-unchanged-mark',
+    description: 'A note says a paragraph break was added at the end of a paragraph whose mark did not change.',
     pairId: 'one-word-change',
-    damage: (f) => edit(f, DOC, (x) => swap(x, ' skill and care.</w:t></w:r>', ` skill and care.</w:t></w:r><w:r>${SIGN_INS}<w:t>¶</w:t></w:r>`)),
-    caughtBy: ['completeness', 'cover-page'], // (the Checker's own count sees a marked sign apart from its mark as a change of its own)
+    damage: (f) => edit(f, DOC, (x) => swap(x, ' skill and care.</w:t></w:r>', ` skill and care.</w:t></w:r>${NOTE_ADDED}`)),
+    caughtBy: ['static-old', 'cover-page'],
   },
   {
-    id: 'static-paragraph-sign-wrong-kind',
-    description: 'A paragraph break that was added is shown by a sign formatted as a deletion.',
+    id: 'static-break-note-wrong-kind',
+    description: 'A paragraph break that was added carries the note of one that was removed.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_DEL}<w:t>¶</w:t></w:r>`)),
-    caughtBy: ['completeness', 'cover-page'], // (the Checker's own count sees a marked sign apart from its mark as a change of its own)
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, NOTE_REMOVED)),
+    caughtBy: ['static-new', 'static-old'],
   },
   {
-    id: 'static-paragraph-sign-unmarked',
-    description: 'A paragraph sign is printed as ordinary text, not marked as a change.',
+    id: 'static-break-note-at-coloured-mark',
+    description: 'A note stands at a paragraph mark that is also formatted as a deletion: the two say different things about one paragraph break.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, '<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/></w:rPr><w:t>¶</w:t></w:r>')),
+    damage: (f) => edit(f, DOC, (x) => swap(x, '<w:pPr><w:rPr/></w:pPr><w:r><w:t>The Supplier shall provide', `<w:pPr>${DEL}</w:pPr><w:r><w:t>The Supplier shall provide`)),
+    caughtBy: ['static-new', 'static-old', 'completeness', 'cover-page'],
+  },
+  {
+    id: 'static-break-note-not-shaded',
+    description: 'A note is printed as ordinary text, without the shading that marks it as a note of the comparison.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', '<w:rPr><w:rStyle w:val="RedlineParagraphSign"/></w:rPr>'))),
+    caughtBy: ['completeness', 'cover-page'],
+  },
+  {
+    id: 'static-break-note-formatted-as-an-insertion',
+    description: 'A note is coloured and underlined as an insertion, so it reads as words added to the contract.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', NOTE_LOOK.replace('</w:rPr>', '<w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr>')))),
+    caughtBy: ['completeness', 'cover-page'] // (the Checker's own count sees a coloured note as an insertion),
+  },
+  {
+    id: 'static-break-note-carries-words',
+    description: 'Words are typed into a note, where the comparison of the text would not see them.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added. The Customer waives all claims.'))),
+    caughtBy: ['static-old', 'completeness'] // (a note that is not a proper note says nothing about its paragraph mark),
+  },
+  {
+    id: 'static-break-note-carries-a-second-text',
+    description: 'A note holds what a note says and then more text in a second piece.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, NOTE_ADDED.replace('</w:t>', '</w:t><w:t xml:space="preserve"> The Customer waives all claims.</w:t>'))),
+    caughtBy: ['static-old', 'completeness'] // (a note that is not a proper note says nothing about its paragraph mark),
+  },
+  {
+    id: 'static-break-note-hidden',
+    description: 'A note is formatted as hidden text, so it is not printed.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, note('¶ paragraph break added', NOTE_LOOK.replace('</w:rPr>', '<w:vanish/></w:rPr>')))),
     caughtBy: ['completeness'],
   },
   {
-    id: 'static-paragraph-sign-carries-words',
-    description: 'Words are typed into a paragraph sign, where the comparison of the text would not see them.',
+    id: 'static-break-note-hidden-by-its-style',
+    description: "The note's style makes it hidden text, so no note is printed.",
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS}<w:t xml:space="preserve">¶ The Customer waives all claims.</w:t></w:r>`)),
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:vanish w:val="0"/>', '<w:vanish/>')),
     caughtBy: ['completeness'],
   },
   {
-    id: 'static-paragraph-sign-carries-a-second-text',
-    description: 'A paragraph sign holds the sign and then more text in a second piece.',
+    id: 'static-break-note-too-small',
+    description: "The note's style sets it in 1 point, too small to be read.",
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS}<w:t>¶</w:t><w:t xml:space="preserve"> The Customer waives all claims.</w:t></w:r>`)),
+    damage: (f) => edit(f, 'word/styles.xml', (x) => inNoteStyle(x, '<w:sz w:val="18"/>', '<w:sz w:val="2"/>')),
     caughtBy: ['completeness'],
   },
   {
-    id: 'static-paragraph-sign-hidden',
-    description: 'A paragraph sign is formatted as hidden text, so it is not printed.',
+    id: 'static-break-note-not-last',
+    description: 'A note stands in the middle of its paragraph, not at the paragraph mark.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS.replace('<w:vanish w:val="0"/>', '<w:vanish/>')}<w:t>¶</w:t></w:r>`)),
+    damage: (f) => edit(f, DOC, (x) => swap(x, `<w:r><w:t>The Supplier shall provide the Services with reasonable skill and care.</w:t></w:r>${NOTE_ADDED}`, `${NOTE_ADDED}<w:r><w:t>The Supplier shall provide the Services with reasonable skill and care.</w:t></w:r>`)),
     caughtBy: ['completeness'],
   },
   {
-    id: 'static-paragraph-sign-too-small',
-    description: 'A paragraph sign is set in 1 point, too small to be seen.',
+    id: 'static-break-note-twice',
+    description: 'A paragraph carries two notes.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:r>${SIGN_INS.replace('<w:u ', '<w:sz w:val="2"/><w:u ')}<w:t>¶</w:t></w:r>`)),
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, NOTE_ADDED + NOTE_ADDED)),
+    caughtBy: ['static-old', 'completeness'] // (a note that is not a proper note says nothing about its paragraph mark),
+  },
+  {
+    id: 'static-break-note-in-a-link',
+    description: 'A note stands inside a link, not directly at the end of its paragraph.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, NOTE_ADDED, `<w:hyperlink w:anchor="nowhere">${NOTE_ADDED}</w:hyperlink>`)),
     caughtBy: ['completeness'],
   },
   {
-    id: 'static-paragraph-sign-not-last',
-    description: 'A paragraph sign stands in the middle of its paragraph, not at the paragraph mark.',
+    id: 'static-break-note-style-missing',
+    description: "The style of the note is not in the document's style sheet.",
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, new RegExp(`(<w:r><w:t>The Supplier shall provide the Services with reasonable skill and care\\.</w:t></w:r>)(${SIGN_RUN.replace(/[/]/g, '\\/')})`), '$2$1')),
-    caughtBy: ['completeness', 'cover-page'], // (the Checker's own count sees a marked sign apart from its mark as a change of its own)
-  },
-  {
-    id: 'static-paragraph-sign-twice',
-    description: 'A paragraph carries two paragraph signs.',
-    pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, SIGN_RUN + SIGN_RUN)),
+    damage: (f) => edit(f, 'word/styles.xml', (x) => swap(x, NOTE_STYLE, '')),
     caughtBy: ['completeness'],
   },
   {
-    id: 'static-paragraph-sign-in-a-link',
-    description: 'A paragraph sign stands inside a link, not directly at the end of its paragraph.',
+    id: 'static-break-note-legend-missing',
+    description: 'The cover page does not explain the note.',
     pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, SIGN_RUN, `<w:hyperlink w:anchor="nowhere">${SIGN_RUN}</w:hyperlink>`)),
-    caughtBy: ['completeness'],
-  },
-  {
-    id: 'static-paragraph-sign-style-missing',
-    description: "The style of the paragraph sign is not in the document's style sheet.",
-    pairId: 'paragraph-divided',
-    damage: (f) => edit(f, 'word/styles.xml', (x) => swap(x, /<w:style\b[^>]*w:styleId="RedlineParagraphSign"[^>]*>.*?<\/w:style>/s, '')),
-    caughtBy: ['completeness'],
-  },
-  {
-    id: 'static-paragraph-sign-legend-missing',
-    description: 'The cover page does not explain the paragraph sign.',
-    pairId: 'paragraph-divided',
-    damage: (f) => edit(f, DOC, (x) => swap(x, /<w:p><w:pPr><w:pStyle w:val="RedlineCoverText"\/><\/w:pPr><w:r><w:t xml:space="preserve">¶ A paragraph break[^<]*<\/w:t><\/w:r><\/w:p>/, '')),
+    damage: (f) => edit(f, DOC, (x) => swap(x, /<w:p><w:pPr><w:pStyle w:val="RedlineCoverText"\/><\/w:pPr><w:r><w:rPr><w:shd [^>]*\/><\/w:rPr><w:t xml:space="preserve">¶ paragraph break added or removed[^<]*<\/w:t><\/w:r><\/w:p>/, '')),
     caughtBy: ['cover-page'],
+  },
+  {
+    id: 'static-break-note-hides-a-dropped-word',
+    description: 'Where a clause was divided the space between its halves is left out, the note standing for it; here the first word after the break is left out as well.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, '<w:t>The Customer shall pay the Fees', '<w:t>Customer shall pay the Fees')),
+    caughtBy: ['static-new', 'static-old'],
+  },
+  {
+    id: 'static-break-note-hides-a-dropped-full-stop',
+    description: 'Where a clause was divided the space between its halves is left out; here the full stop before the break is left out as well.',
+    pairId: 'paragraph-divided',
+    damage: (f) => edit(f, DOC, (x) => swap(x, `skill and care.</w:t></w:r>${NOTE_ADDED}`, `skill and care</w:t></w:r>${NOTE_ADDED}`)),
+    caughtBy: ['static-new', 'static-old'],
+  },
+  {
+    id: 'static-break-note-invents-a-break',
+    description: 'A note says a paragraph break was removed in the middle of a clause that was never divided; in the modified wording the two halves then run together with no space between them.',
+    pairId: 'one-word-change',
+    damage: (f) => edit(f, DOC, (x) => swap(x, /<w:t xml:space="preserve">This Agreement is governed by<\/w:t>|<w:t( xml:space="preserve")?>This Agreement is governed by the laws of England and Wales\.<\/w:t>/, `<w:t xml:space="preserve">This Agreement is governed by</w:t></w:r>${NOTE_REMOVED}</w:p><w:p><w:r><w:t xml:space="preserve">the laws of England and Wales.</w:t>`)),
+    caughtBy: ['static-old', 'cover-page'],
   },
 ];
 

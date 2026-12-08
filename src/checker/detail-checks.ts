@@ -220,33 +220,35 @@ export interface StaticCounts {
   moveDestinations: number;
 }
 
-/**
- * The Checker's own count of the changes in a static redline, read from the
- * formatting alone. Definition (PLAN.md): reading each part in order, a change
- * is an unbroken stretch of text and paragraph marks of one kind; a move is
- * counted once, at its origin; a formatting change is an unbroken stretch of
- * shaded runs within one paragraph. The cover page itself is not counted.
- */
-export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = STANDARD_COLOURS): StaticCounts {
-  const counts: Record<StaticKind, number> = { inserted: 0, deleted: 0, movedFrom: 0, movedTo: 0 };
-  let formattingChanges = 0;
+/** One piece of a static redline in reading order: a run with content, a paragraph mark, or a boundary between notes. */
+interface StaticPiece {
+  kind: StaticKind | 'unchanged' | 'boundary';
+  /** The piece is a paragraph mark. */
+  mark: boolean;
+  /** The piece is a run that itself holds text which is not blank. */
+  words: boolean;
+}
 
+/**
+ * A static redline's parts, each as its pieces in reading order with the change each is formatted as, and its
+ * formatting changes (unbroken stretches of shaded runs within one paragraph). The cover page is left out.
+ */
+function staticPieces(pkg: DocxPackage, colours: ChangeColours): { pieces: StaticPiece[]; formattingChanges: number }[] {
+  const parts: { pieces: StaticPiece[]; formattingChanges: number }[] = [];
   const isCover = (paragraph: XmlElement): boolean => {
     const pPr = child(paragraph, W, 'pPr');
     const style = pPr && child(pPr, W, 'pStyle');
     return !!style && (attribute(style, W, 'val') ?? '').startsWith(STATIC_STYLE.coverPrefix);
   };
+  const shownText = (node: XmlElement): string => (node.preserveSpace ? node.text : node.text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
 
   for (const partName of pkg.partNames) {
     if (!partName.endsWith('.xml') || partName === '[Content_Types].xml') continue;
     const root = pkg.xml(partName);
     if (root.ns !== W || !['document', 'hdr', 'ftr', 'footnotes', 'endnotes', 'comments'].includes(root.name)) continue;
 
-    let previous: StaticKind | 'unchanged' | 'boundary' = 'boundary';
-    const token = (kind: StaticKind | 'unchanged' | 'boundary'): void => {
-      if (kind !== previous && kind !== 'unchanged' && kind !== 'boundary') counts[kind]++;
-      previous = kind;
-    };
+    const pieces: StaticPiece[] = [];
+    let formattingChanges = 0;
     const walk = (element: XmlElement): void => {
       for (const node of element.children) {
         if (node.ns !== W) {
@@ -271,26 +273,74 @@ export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = ST
           runs(node);
           walk(node);
           const pPr = child(node, W, 'pPr');
-          token(staticKindOf(pPr && child(pPr, W, 'rPr'), colours) ?? 'unchanged');
+          pieces.push({ kind: staticKindOf(pPr && child(pPr, W, 'rPr'), colours) ?? 'unchanged', mark: true, words: false });
         } else if (node.name === 'r') {
           const rPr = child(node, W, 'rPr');
           const runStyle = rPr && child(rPr, W, 'rStyle');
           // The old number typed in front of a removed clause belongs to that clause's change; it is not counted on its own.
           if (runStyle && attribute(runStyle, W, 'val') === STATIC_STYLE.oldNumber) continue;
-          if (node.children.some((x) => x !== rPr)) token(staticKindOf(rPr, colours) ?? 'unchanged');
+          if (node.children.some((x) => x !== rPr)) {
+            const words = node.children.some((x) => is(x, W, 't') && shownText(x).trim() !== '');
+            pieces.push({ kind: staticKindOf(rPr, colours) ?? 'unchanged', mark: false, words });
+          }
           walk(node);
         } else if (node.name === 'footnote' || node.name === 'endnote' || node.name === 'comment') {
-          token('boundary');
+          pieces.push({ kind: 'boundary', mark: false, words: false });
           walk(node);
-          token('boundary');
+          pieces.push({ kind: 'boundary', mark: false, words: false });
         } else if (node.name !== 'pPr' && node.name !== 'rPr') {
           walk(node);
         }
       }
     };
     walk(root);
+    parts.push({ pieces, formattingChanges });
+  }
+  return parts;
+}
+
+/**
+ * The Checker's own count of the changes in a static redline, read from the
+ * formatting alone. Definition (PLAN.md): reading each part in order, a change
+ * is an unbroken stretch of text and paragraph marks of one kind; a move is
+ * counted once, at its origin; a formatting change is an unbroken stretch of
+ * shaded runs within one paragraph. The cover page itself is not counted.
+ */
+export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = STANDARD_COLOURS): StaticCounts {
+  const counts: Record<StaticKind, number> = { inserted: 0, deleted: 0, movedFrom: 0, movedTo: 0 };
+  let formattingChanges = 0;
+  for (const part of staticPieces(pkg, colours)) {
+    formattingChanges += part.formattingChanges;
+    let previous: StaticPiece['kind'] = 'boundary';
+    for (const { kind } of part.pieces) {
+      if (kind !== previous && kind !== 'unchanged' && kind !== 'boundary') counts[kind]++;
+      previous = kind;
+    }
   }
   return { insertions: counts.inserted, deletions: counts.deleted, moves: counts.movedFrom, formattingChanges, moveDestinations: counts.movedTo };
+}
+
+/**
+ * A paragraph mark is not printed. One that is formatted as a change (and is counted as part of one) is shown only
+ * by the words of that change: so the unbroken stretch of that kind it belongs to must hold words. A stretch of
+ * paragraph marks alone (a clause divided in two, two joined, an empty line that came or went) would print
+ * nothing to show its change, on paper or in the PDF: there the redline must say it with a paragraph break note
+ * instead (stories.ts), and leave the mark plain.
+ */
+export function unshownParagraphMarks(pkg: DocxPackage, colours: ChangeColours = STANDARD_COLOURS): string[] {
+  for (const { pieces } of staticPieces(pkg, colours)) {
+    for (let i = 0; i < pieces.length; ) {
+      const kind = pieces[i]!.kind;
+      let j = i + 1;
+      while (j < pieces.length && pieces[j]!.kind === kind) j++;
+      const stretch = pieces.slice(i, j);
+      if (kind !== 'unchanged' && kind !== 'boundary' && stretch.some((piece) => piece.mark) && !stretch.some((piece) => piece.words)) {
+        return ['A paragraph mark is marked as a change with no words marked the same way beside it, and no note says so: nothing would be printed to show that change.'];
+      }
+      i = j;
+    }
+  }
+  return [];
 }
 
 export interface CoverExpectation {
@@ -308,8 +358,8 @@ export interface CoverExpectation {
 export const DELETED_LEGEND = { standard: 'Deleted text', alternative: 'Deleted text (shown in dark orange, because this document itself contains red struck-through text)' } as const;
 export const INSERTED_LEGEND = { standard: 'Inserted text', alternative: 'Inserted text (shown in magenta, because this document itself contains blue double-underlined text)' } as const;
 
-/** The legend's line for the sign that shows a paragraph break which came or went. */
-export const PARAGRAPH_SIGN_LEGEND = '¶ A paragraph break inserted, deleted or moved (in the colour of that change)';
+/** The legend's line for the note that shows a paragraph break which came or went: shaded, as the note is. */
+export const PARAGRAPH_SIGN_LEGEND = '¶ paragraph break added or removed (no words changed)';
 
 /** What the cover page must say when an upload came with tracked changes of its own (and must not say otherwise). */
 export const ACCEPTED_NOTE_EXPECTED = {
@@ -363,7 +413,7 @@ export function coverPageFailure(cover: string[], coverLooks: string[], expectat
   }
   // The legend must show each style as it really is, and no line may be hidden or dressed as a change.
   const looks = expected.map((line) =>
-    line === insertedLegend ? 'inserted' : line === deletedLegend ? 'deleted' : line === 'Text moved from here' ? 'movedFrom' : line === 'Text moved to here' ? 'movedTo' : line === 'Text whose formatting changed' ? 'shaded' : line === '' ? '' : 'plain',
+    line === insertedLegend ? 'inserted' : line === deletedLegend ? 'deleted' : line === 'Text moved from here' ? 'movedFrom' : line === 'Text moved to here' ? 'movedTo' : line === 'Text whose formatting changed' || line === PARAGRAPH_SIGN_LEGEND ? 'shaded' : line === '' ? '' : 'plain',
   );
   for (let i = 0; i < looks.length; i++) {
     if (looks[i] === coverLooks[i]) continue;

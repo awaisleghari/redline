@@ -24,26 +24,29 @@ export const FORMAT_CHANGE_FILL = 'FFF2CC';
 /** Character style of the old clause number typed in front of a removed paragraph. */
 export const OLD_NUMBER_STYLE = 'RedlineOldNumber';
 /**
- * Character style of the sign printed at the end of a paragraph whose mark came or went (Stage 9). A paragraph
- * mark is not printed, so a clause divided in two or two joined, with no word changed, would otherwise show
- * nothing at all. The Checker recognises the sign by this style.
+ * Character style of the note that the static redline prints at the end of a paragraph whose mark came or went
+ * with no word changed (a clause divided in two, two joined, an empty line added or removed). A paragraph mark is
+ * not printed, so such a change would otherwise show nothing at all. The style states the note's whole look
+ * (cover-page.ts); the Checker recognises the note by it.
  */
 export const PARAGRAPH_SIGN_STYLE = 'RedlineParagraphSign';
 export const PARAGRAPH_SIGN = '¶';
-/** Run content that prints nothing: a run holding only these does not count as the last thing printed in a paragraph. */
-const PRINTS_NOTHING = new Set(['rPr', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak', 'annotationRef', 'commentReference']);
-/**
- * Looks of a paragraph mark that the sign must not take: hidden text would hide it, a symbol font would print
- * another sign, and shading is how the redline marks a change of formatting (the sign is not one).
- */
-const NOT_FOR_THE_SIGN = new Set(['rStyle', 'vanish', 'webHidden', 'specVanish', 'shd']);
-const SYMBOL_FONT = /symbol|dings|dingbat|marlett/i;
-/** The smallest size, in half-points, at which the sign is printed (a spacer line may be set in 1 point; a sign must be seen). */
-const SIGN_MIN_SIZE = 14;
-/** Text that Word shows: not empty, and not a blank that Word drops for want of xml:space="preserve". */
-const isShownText = (c: Element): boolean => isW(c, 't') && ((c.textContent ?? '').trim() !== '' || (c.getAttribute('xml:space') === 'preserve' && (c.textContent ?? '') !== ''));
 
 export type ChangeKind = 'inserted' | 'deleted' | 'movedFrom' | 'movedTo';
+
+/**
+ * What the note says, for each change of a paragraph mark. A change that consists of paragraph marks alone is a
+ * change of layout, not of words (owner's decision, 2026-12-08): it is said in words on the shading of a
+ * formatting change, and nothing about it is dressed as an insertion or a deletion.
+ */
+export const BREAK_NOTE: Record<ChangeKind, string> = {
+  inserted: `${PARAGRAPH_SIGN} paragraph break added`,
+  deleted: `${PARAGRAPH_SIGN} paragraph break removed`,
+  movedFrom: `${PARAGRAPH_SIGN} paragraph break moved from here`,
+  movedTo: `${PARAGRAPH_SIGN} paragraph break moved to here`,
+};
+/** Markers between two paragraphs that hold no content: they do not keep the paragraphs apart. */
+const BETWEEN_PARAGRAPHS = /^(bookmarkStart|bookmarkEnd|proofErr|permStart|permEnd|commentRangeStart|commentRangeEnd|move(From|To)Range(Start|End))$/;
 
 export interface ChangeCounts {
   insertions: number;
@@ -173,6 +176,19 @@ function rename(element: Element, localName: string): Element {
 
 /** One piece of the document in reading order, for counting changes. */
 type Token = ChangeKind | 'unchanged' | 'boundary';
+
+/** A piece with what the settling of paragraph marks needs to know of it (see PartConverter.settleMarks). */
+interface Piece {
+  kind: Token;
+  /** The paragraph whose mark this piece is. */
+  mark?: Element;
+  /** The run this piece is. */
+  run?: Element;
+  /** The run itself holds text that is not blank. */
+  words: boolean;
+  /** For a run that holds text and nothing else: that text. */
+  plain?: string;
+}
 
 /** Choices about how the static redline is laid out (see the decisions log in PLAN.md). */
 export interface StaticRedlineStyleOptions {
@@ -460,11 +476,10 @@ function countShadedStretches(root: Element): number {
 const PPR_BEFORE_NUMPR = new Set(['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl']);
 
 class PartConverter {
-  readonly tokens: Token[] = [];
+  /** Every run with content, every paragraph mark and every boundary, in reading order. */
+  private readonly pieces: Piece[] = [];
   /** Rows and cells that were themselves inserted or deleted. */
   private readonly cellChange = new Map<Element, ChangeKind>();
-  /** The last run of the paragraph being read that prints something: the change it shows, and whether it holds any text. */
-  private lastPrinted: { kind: ChangeKind | undefined; text: boolean } | undefined;
 
   constructor(
     private readonly options: StaticRedlineStyleOptions,
@@ -492,35 +507,102 @@ class PartConverter {
     paragraph.insertBefore(run, first ?? null);
   }
 
-  /**
-   * Print a paragraph sign at the very end of a paragraph, in the look of its mark (which already shows the
-   * change), so that a paragraph break that came or went can be seen on the page.
-   */
-  private addParagraphSign(paragraph: Element): void {
+  /** Print the note at the very end of a paragraph: its own character style, the shading of a formatting change, and what it says. */
+  private addBreakNote(paragraph: Element, kind: ChangeKind): void {
     const doc = paragraph.ownerDocument!;
     const prefix = paragraph.prefix ?? 'w';
-    const make = (name: string): Element => doc.createElementNS(W, `${prefix}:${name}`);
+    const make = (name: string, attributes: Record<string, string> = {}): Element => {
+      const element = doc.createElementNS(W, `${prefix}:${name}`);
+      for (const [key, value] of Object.entries(attributes)) element.setAttributeNS(W, `${prefix}:${key}`, value);
+      return element;
+    };
     const run = make('r');
-    const rPr = markProperties(paragraph).cloneNode(true) as Element;
-    for (const c of elementChildren(rPr)) {
-      if (!isW(c)) continue;
-      const symbolFont = c.localName === 'rFonts' && Array.from({ length: c.attributes.length }, (_, i) => c.attributes.item(i)!.value).some((font) => SYMBOL_FONT.test(font));
-      if (NOT_FOR_THE_SIGN.has(c.localName!) || symbolFont) rPr.removeChild(c);
-    }
-    // Shown whatever the paragraph's style says (a style of hidden drafting notes would hide it), and large enough to see.
-    setRunProperty(rPr, 'vanish', { val: '0' });
-    for (const size of ['sz', 'szCs']) {
-      const stated = childW(rPr, size)?.getAttributeNS(W, 'val');
-      if (stated && Number(stated) < SIGN_MIN_SIZE) setRunProperty(rPr, size, { val: String(SIGN_MIN_SIZE) });
-    }
-    const style = make('rStyle');
-    style.setAttributeNS(W, `${prefix}:val`, PARAGRAPH_SIGN_STYLE);
-    rPr.insertBefore(style, rPr.firstChild);
-    run.appendChild(rPr);
-    const text = make('t');
-    text.appendChild(doc.createTextNode(PARAGRAPH_SIGN));
-    run.appendChild(text);
+    const rPr = run.appendChild(make('rPr'));
+    rPr.appendChild(make('rStyle', { val: PARAGRAPH_SIGN_STYLE }));
+    rPr.appendChild(make('shd', { val: 'clear', color: 'auto', fill: FORMAT_CHANGE_FILL }));
+    const text = run.appendChild(make('t'));
+    text.setAttribute('xml:space', 'preserve');
+    text.appendChild(doc.createTextNode(BREAK_NOTE[kind]));
     paragraph.appendChild(run);
+  }
+
+  /**
+   * After the whole part is converted: how each changed paragraph mark is shown.
+   *
+   * A paragraph mark is not printed. Changes are unbroken stretches of text and paragraph marks of one kind, and a
+   * mark in a stretch that holds words is shown by those words (a paragraph added whole, an empty line inside an
+   * added block, an empty cell of an added row): the mark is formatted as the change, as its clause number then is.
+   *
+   * A stretch that holds paragraph marks and no words (a clause divided in two, two joined, an empty line that came
+   * or went) would show nothing at all. It is a change of layout: each of its marks gets a note in words, on the
+   * shading of a formatting change, and is itself left unformatted, so that it counts as no insertion or deletion.
+   *
+   * The space beside such a break. Dividing a clause usually removes the space that stood between the two
+   * sentences, and joining two adds one. Ordinary spaces that came or went exactly at a noted break (a whole
+   * stretch of nothing else, of the opposite kind, directly before the mark or at the start of the next
+   * paragraph) are left out: the note stands for them, and the Checker does not compare spaces at that point.
+   */
+  settleMarks(): void {
+    const pieces = this.pieces;
+    const gone = new Set<Piece>();
+    const noted: { piece: Piece; kind: ChangeKind; at: number }[] = [];
+    for (let i = 0; i < pieces.length; ) {
+      const kind = pieces[i]!.kind;
+      let j = i + 1;
+      while (j < pieces.length && pieces[j]!.kind === kind) j++;
+      if (kind !== 'unchanged' && kind !== 'boundary') {
+        const stretch = pieces.slice(i, j);
+        const words = stretch.some((piece) => piece.words);
+        const marks = stretch.some((piece) => piece.mark);
+        for (let k = i; k < j; k++) {
+          const piece = pieces[k]!;
+          if (piece.mark && words) applyChangeStyle(markProperties(piece.mark), kind, this.options);
+          else if (piece.mark) noted.push({ piece, kind, at: k });
+          // A run of the stretch that holds an empty piece of text and nothing else (the engine writes one in a
+          // paragraph it adds empty) prints nothing: it goes, or it would stand there dressed as a change of its own.
+          else if (marks && !words && piece.plain === '') {
+            gone.add(piece);
+            piece.run!.parentNode!.removeChild(piece.run!);
+          }
+        }
+      }
+      i = j;
+    }
+    const nextParagraph = (paragraph: Element): Element | undefined => {
+      let next: Node | null = paragraph.nextSibling;
+      while (next && (next.nodeType !== 1 || (isW(next) && BETWEEN_PARAGRAPHS.test((next as Element).localName!)))) next = next.nextSibling;
+      return isW(next, 'p') ? next : undefined;
+    };
+    for (const { piece, kind, at } of noted) {
+      const paragraph = piece.mark!;
+      const opposite: Token | undefined = kind === 'inserted' ? 'deleted' : kind === 'deleted' ? 'inserted' : undefined;
+      if (opposite) {
+        // A whole stretch of the opposite kind, on one side of the mark, that is spaces of `home` and nothing else.
+        const spacesOnly = (from: number, step: 1 | -1, home: Element | undefined): Piece[] => {
+          const found: Piece[] = [];
+          let k = from;
+          for (; pieces[k] && pieces[k]!.kind === opposite; k += step) {
+            const one = pieces[k]!;
+            if (!/^ +$/.test(one.plain ?? '') || !home || one.run!.parentNode !== home) return [];
+            found.push(one);
+          }
+          return found;
+        };
+        for (const one of [...spacesOnly(at - 1, -1, paragraph), ...spacesOnly(at + 1, 1, nextParagraph(paragraph))]) {
+          if (gone.has(one)) continue;
+          gone.add(one);
+          one.run!.parentNode!.removeChild(one.run!);
+        }
+      }
+      this.addBreakNote(paragraph, kind);
+      piece.kind = 'unchanged';
+    }
+    if (gone.size > 0) this.pieces.splice(0, pieces.length, ...pieces.filter((piece) => !gone.has(piece)));
+  }
+
+  /** The pieces' kinds in reading order, for counting (after settleMarks). */
+  get tokens(): Token[] {
+    return this.pieces.map((piece) => piece.kind);
   }
 
   /** Within each unbroken group of insertions and deletions, put the deletions first. */
@@ -644,9 +726,9 @@ class PartConverter {
       case 'footnote':
       case 'endnote':
       case 'comment':
-        this.tokens.push('boundary');
+        this.pieces.push({ kind: 'boundary', words: false });
         this.convert(element, kind);
-        this.tokens.push('boundary');
+        this.pieces.push({ kind: 'boundary', words: false });
         return;
       default:
         this.convert(element, kind);
@@ -669,15 +751,15 @@ class PartConverter {
       else if (child.localName === 'delInstrText') rename(child, 'instrText');
     }
     if (kind) applyChangeStyle(runProperties(run), kind, this.options);
-    if (hasContent) this.tokens.push(kind ?? 'unchanged');
-    // What this run prints, for the paragraph's account of what it printed last (see addParagraphSign). A run holding
-    // only a blank counts: it is what stands before the mark. A run inside this one (a phonetic guide) does not.
-    const before = this.lastPrinted;
-    const printed = elementChildren(run).filter((c) => !isW(c) || !PRINTS_NOTHING.has(c.localName!));
-    const mine = printed.length > 0 ? { kind, text: printed.some(isShownText) } : undefined;
+    if (hasContent) {
+      // (Not type guards: a failed test must not narrow the element's type away.)
+      const isText = (c: Element): boolean => isW(c, 't');
+      const content = elementChildren(run).filter((c: Element): boolean => !isW(c, 'rPr'));
+      const text = content.filter(isText).map((c) => c.textContent ?? '').join('');
+      this.pieces.push({ kind: kind ?? 'unchanged', run, words: text.trim() !== '', plain: content.every(isText) ? text : undefined });
+    }
     // Text boxes and other nested content inside the run.
     for (const child of elementChildren(run)) if (!isW(child, 'rPr')) this.convert(child, kind);
-    this.lastPrinted = mine ?? before;
   }
 
   private visitParagraph(paragraph: Element, kind: ChangeKind | undefined): void {
@@ -698,23 +780,16 @@ class PartConverter {
 
     if (pPr) this.convert(pPr, kind);
     if (this.options.deletionBeforeInsertion) this.putDeletionsFirst(paragraph);
-    // (A paragraph may stand inside another's run, in a text box: each keeps its own account of what it printed last.)
-    const outer = this.lastPrinted;
-    this.lastPrinted = undefined;
     for (const child of elementChildren(paragraph)) if (!isW(child, 'pPr')) this.visit(child, kind);
-    const last = this.lastPrinted as { kind: ChangeKind | undefined; text: boolean } | undefined; // set by visitRun meanwhile
-    this.lastPrinted = outer;
 
-    if (markKind) applyChangeStyle(markProperties(paragraph), markKind, this.options);
-    // A mark that came or went shows only through marked text standing just before it. Where there is none, it gets a sign.
-    if (markKind && !(last && last.text && last.kind === markKind)) this.addParagraphSign(paragraph);
     // A removed paragraph gives up its automatic number, and shows the number it had.
     if (markKind === 'deleted' || markKind === 'movedFrom') {
       const label = this.oldNumberOf.get(paragraph);
       if (this.options.showOldNumbers && label) this.addOldNumber(paragraph, label, markKind);
       if (this.options.unnumberRemovedParagraphs) this.removeNumbering(paragraph);
     }
-    this.tokens.push(markKind ?? 'unchanged');
+    // How the mark itself is shown (as the change, or by a note) is settled once the whole part is read: settleMarks.
+    this.pieces.push({ kind: markKind ?? 'unchanged', mark: paragraph, words: false });
   }
 }
 
@@ -763,5 +838,6 @@ export function convertPart(xml: string, options: StaticRedlineStyleOptions = DE
   if (original && options.markFormattingChanges) markFormattingChanges(root, original);
   const converter = new PartConverter(options, numbers);
   converter.convert(root, undefined);
+  converter.settleMarks();
   return { xml: new XMLSerializer().serializeToString(document), counts: countTokens(converter.tokens), formattingChanges: countShadedStretches(root) };
 }

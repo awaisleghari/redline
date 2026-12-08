@@ -788,7 +788,9 @@ describe('several paragraphs added or removed at the end of a table cell', () =>
   it.each(LINES.map((lines) => [JSON.stringify(lines), lines] as const))('added %s: both Word files pass', async (_, lines) => {
     const base = (await buildPair(pairById('one-word-change'))).original;
     const { counts } = await bothPass(await withParagraphsAtCellEnd(base, []), await withParagraphsAtCellEnd(base, lines));
-    expect(counts.insertions).toBeGreaterThan(0);
+    // Lines with words are insertions; empty lines alone are a change of layout, each said by a shaded note (Stage 9, revised).
+    if (lines.some((line) => line !== '')) expect(counts.insertions).toBeGreaterThan(0);
+    else expect(counts).toMatchObject({ insertions: 0, formattingChanges: lines.length });
     expect(counts.deletions).toBe(0);
   });
 
@@ -808,7 +810,8 @@ describe('several paragraphs added or removed at the end of a table cell', () =>
   it.each(LINES.map((lines) => [JSON.stringify(lines), lines] as const))('removed %s: both Word files pass', async (_, lines) => {
     const base = (await buildPair(pairById('one-word-change'))).original;
     const { counts } = await bothPass(await withParagraphsAtCellEnd(base, lines), await withParagraphsAtCellEnd(base, []));
-    expect(counts.deletions).toBeGreaterThan(0);
+    if (lines.some((line) => line !== '')) expect(counts.deletions).toBeGreaterThan(0);
+    else expect(counts).toMatchObject({ deletions: 0, formattingChanges: lines.length });
     expect(counts.insertions).toBe(0);
   });
 });
@@ -1083,11 +1086,14 @@ describe('the one line of a cell replaced by an empty line', () => {
     const cell = /<w:tc>.*?<\/w:tc>/s.exec(decoder.decode((await unzip(made.docx)).get('word/document.xml')!))![0];
     // Two lines, one removed and one added (before the one model of paragraph marks they were run together into one).
     expect(cell.match(/<w:p[ >]/g)).toHaveLength(2);
-    // Each line's mark and its text or, for the empty line, its paragraph sign (Stage 9: an empty line prints nothing else).
-    expect(cell.match(/<w:strike\/>/g)).toHaveLength(2);
-    expect(cell.match(/<w:u w:val="double"\/>/g)).toHaveLength(2);
+    // The line with words: its text and its mark, formatted as the change. The empty line: a shaded note that says
+    // what happened to its paragraph break, and nothing formatted as a change (Stage 9, revised).
+    const [struck, underlined] = [cell.match(/<w:strike\/>/g) ?? [], cell.match(/<w:u w:val="double"\/>/g) ?? []];
+    expect(mirrored ? underlined : struck).toHaveLength(2);
+    expect(mirrored ? struck : underlined).toHaveLength(0);
     expect(cell.match(/<w:rStyle w:val="RedlineParagraphSign"\/>/g)).toHaveLength(1);
-    expect(cell).toMatch(mirrored ? /<w:rStyle w:val="RedlineParagraphSign"\/>(?:(?!<\/w:rPr>).)*<w:strike\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t>¶<\/w:t><\/w:r><\/w:p><\/w:tc>$/ : /<w:rStyle w:val="RedlineParagraphSign"\/>(?:(?!<\/w:rPr>).)*<w:u w:val="double"\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t>¶<\/w:t><\/w:r><\/w:p><\/w:tc>$/);
+    expect(cell.endsWith(`<w:t xml:space="preserve">¶ paragraph break ${mirrored ? 'removed' : 'added'}</w:t></w:r></w:p></w:tc>`)).toBe(true);
+    expect(made.counts).toEqual(mirrored ? { insertions: 1, deletions: 0, moves: 0, formattingChanges: 1 } : { insertions: 0, deletions: 1, moves: 0, formattingChanges: 1 });
   });
 });
 

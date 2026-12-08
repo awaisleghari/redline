@@ -1,6 +1,7 @@
 /**
- * Stage 9: the sign of a paragraph mark that came or went, through the whole chain (engine, static redline,
- * Checker) on generated documents; and the cases the independent review of the stage found.
+ * Stage 9: the note of a paragraph mark that came or went, through the whole chain (engine, static redline,
+ * Checker) on generated documents; and the cases the independent review of the stage found. (First built as a
+ * coloured paragraph sign; a shaded note in words since the owner's decision of 8 December 2026.)
  * The conversion itself is pinned down in static-redline-producer.test.ts, the wrong files in broken-static.ts.
  */
 import { initialize } from 'docxodus/core';
@@ -46,62 +47,77 @@ async function failures(original: Uint8Array, modified: Uint8Array, output: Uint
   return report.checks.filter((c) => !c.passed).map((c) => ({ id: c.id, message: c.failure?.message ?? '' }));
 }
 
-/** The signs in a static redline: for each, the change it is formatted as and the text of its paragraph before it. */
-function signsIn(xml: string): { kind: string; before: string }[] {
-  const found: { kind: string; before: string }[] = [];
+/** The paragraph break notes in a static redline: for each, what it says and the text of its paragraph before it. */
+function notesIn(xml: string): { says: string; before: string }[] {
+  const found: { says: string; before: string }[] = [];
   for (const paragraph of xml.match(/<w:p[ >](?:(?!<w:p[ >]).)*?<\/w:p>/gs) ?? []) {
-    const sign = /<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/>(.*?)<\/w:rPr><w:t>¶<\/w:t><\/w:r>/s.exec(paragraph);
-    if (!sign) continue;
-    const kind = /<w:strike\/>/.test(sign[1]!) ? 'deleted' : /<w:u w:val="double"\/>/.test(sign[1]!) && /0000FF/.test(sign[1]!) ? 'inserted' : 'other';
-    found.push({ kind, before: [...paragraph.slice(0, sign.index).matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('') });
+    const note = /<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"\/><\/w:rPr><w:t xml:space="preserve">([^<]*)<\/w:t><\/w:r>/s.exec(paragraph);
+    if (!note) continue;
+    found.push({ says: note[1]!, before: [...paragraph.slice(0, note.index).matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('') });
   }
   return found;
 }
 
+/** The redline's text after its cover page, and the counts its cover page states. */
+const bodyOf = (xml: string): string => xml.slice(xml.lastIndexOf('<w:pStyle w:val="RedlineCoverText"/>'));
+const countsOn = (xml: string): string => [...xml.matchAll(/>((?:Insertions|Deletions|Moves|Formatting changes): \d+)</g)].map((m) => m[1]).join(', ');
+/** Whether anything is formatted as an insertion, a deletion or a move. */
+const COLOURED = /<w:color w:val="(0000FF|FF0000|008000)"\/>/;
+
+const ADDED = '¶ paragraph break added';
+const REMOVED = '¶ paragraph break removed';
 const SERVICES = 'The Supplier shall provide the Services with reasonable skill and care.';
 const PAYMENT = 'The Customer shall pay the Fees within thirty days of the date of each invoice.';
 
-describe('a paragraph mark that came or went, with no word changed, shows as a sign', () => {
+describe('a change of paragraph marks alone shows as a shaded note in words, and as nothing else', () => {
   it.each([
-    ['paragraph-divided', [{ kind: 'inserted', before: SERVICES }]],
-    ['paragraphs-joined', [{ kind: 'deleted', before: `${SERVICES} ` }]],
-    ['empty-paragraph-added', [{ kind: 'inserted', before: '' }]],
-    ['empty-paragraph-removed', [{ kind: 'deleted', before: '' }]],
-    ['empty-table-row-added', [{ kind: 'inserted', before: '' }, { kind: 'inserted', before: '' }]],
-  ] as const)('%s: both Word files pass every check, and the static redline carries exactly the signs expected', async (id, expected) => {
+    // (The space that stood between the two sentences, and the one put between the two clauses, are not marked: the note stands for them.)
+    ['paragraph-divided', [{ says: ADDED, before: SERVICES }], 1],
+    ['paragraphs-joined', [{ says: REMOVED, before: SERVICES }], 1],
+    ['empty-paragraph-added', [{ says: ADDED, before: '' }], 1],
+    ['empty-paragraph-removed', [{ says: REMOVED, before: '' }], 1],
+    // (A row of empty cells: nothing in it could show the change, so each cell says so.)
+    ['empty-table-row-added', [{ says: ADDED, before: '' }, { says: ADDED, before: '' }], 2],
+  ] as const)('%s: both Word files pass every check; the note stands where expected, nothing is coloured, and it is counted as a formatting change', async (id, expected, formattingChanges) => {
     const pair = await buildPair(pairById(id));
-    expect(signsIn(await partOf(await redlineOf(pair.original, pair.modified)))).toEqual(expected);
+    const xml = await partOf(await redlineOf(pair.original, pair.modified));
+    expect(notesIn(xml)).toEqual(expected);
+    expect(bodyOf(xml)).not.toMatch(COLOURED);
+    expect(bodyOf(xml)).not.toMatch(/<w:strike|<w:dstrike|<w:u /);
+    expect(countsOn(xml)).toBe(`Insertions: 0, Deletions: 0, Moves: 0, Formatting changes: ${formattingChanges}`);
   });
 
-  it('a whole clause added, removed or moved needs no sign: its words show the change', async () => {
+  it('a whole clause added, removed or moved needs no note: its words show the change', async () => {
     for (const id of ['inserted-paragraph', 'deleted-paragraph', 'moved-paragraph', 'numbered-clause-deleted']) {
       const pair = await buildPair(pairById(id));
-      expect(signsIn(await partOf(await redlineOf(pair.original, pair.modified)))).toEqual([]);
+      const xml = await partOf(await redlineOf(pair.original, pair.modified));
+      expect(notesIn(xml)).toEqual([]);
+      expect(bodyOf(xml)).toMatch(COLOURED);
     }
   });
 });
 
 describe('cases found by the independent review of the stage', () => {
-  it('a clause divided, its last word replaced, and a blank left before the new break: the blank is not marked, so the break gets its sign', async () => {
+  it('a clause divided, its last word replaced, and a blank left before the new break: the blank is not marked, so the break gets its note', async () => {
     // (An ordinary edit. The Producer once took the replaced word for the last thing printed and gave no sign;
     // the Checker, rightly, asked for one, and an honest redline was withheld.)
     const original = await buildDocx({ blocks: [{ kind: 'p', text: 'Intro.' }, { kind: 'p', text: `${SERVICES.slice(0, -1)} ${PAYMENT}` }, { kind: 'p', text: 'End.' }] });
     const modified = await buildDocx({ blocks: [{ kind: 'p', text: 'Intro.' }, { kind: 'p', text: `${SERVICES.slice(0, -'care.'.length)}diligence ` }, { kind: 'p', text: PAYMENT }, { kind: 'p', text: 'End.' }] });
-    const signs = signsIn(await partOf(await redlineOf(original, modified)));
-    expect(signs).toHaveLength(1);
-    expect(signs[0]!.kind).toBe('inserted');
-    expect(signs[0]!.before).toMatch(/diligence ?$/);
+    const notes = notesIn(await partOf(await redlineOf(original, modified)));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.says).toBe(ADDED);
+    expect(notes[0]!.before).toMatch(/diligence ?$/);
   });
 
-  it('an empty line added in a paragraph style of hidden text: the sign says that it is shown, and the redline passes', async () => {
+  it('an empty line added in a paragraph style of hidden text: the note\'s own style says that it is shown, and the redline passes', async () => {
     const hiddenStyle = '<w:style w:type="paragraph" w:customStyle="1" w:styleId="DraftNote"><w:name w:val="Draft Note"/><w:rPr><w:vanish/></w:rPr></w:style>';
     const pair = await buildPair(pairById('one-word-change'));
     const withStyle = (docx: Uint8Array): Promise<Uint8Array> => edited(docx, (xml) => xml.replace('</w:styles>', `${hiddenStyle}</w:styles>`), 'word/styles.xml');
     const original = await withStyle(pair.original);
     const modified = await edited(await withStyle(pair.original), (xml) => xml.replace(/<\/w:p>/, '</w:p><w:p><w:pPr><w:pStyle w:val="DraftNote"/></w:pPr></w:p>'));
-    const xml = await partOf(await redlineOf(original, modified));
-    expect(signsIn(xml)).toEqual([{ kind: 'inserted', before: '' }]);
-    expect(xml).toMatch(/<w:rStyle w:val="RedlineParagraphSign"\/><w:vanish w:val="0"\/>/);
+    const redline = await redlineOf(original, modified);
+    expect(notesIn(await partOf(redline))).toEqual([{ says: ADDED, before: '' }]);
+    expect(await partOf(redline, 'word/styles.xml')).toMatch(/w:styleId="RedlineParagraphSign">(?:(?!<\/w:style>).)*<w:vanish w:val="0"\/>/);
   });
 
   describe('words kept in one of the redline\'s own additions, in the form of a text box that is not the one read', () => {
@@ -114,7 +130,7 @@ describe('cases found by the independent review of the stage', () => {
     const inFallback = (run: string) => (xml: string): string => xml.replace(/(<mc:Fallback>(?:(?!<\/mc:Fallback>).)*?<\/w:t><\/w:r>)/s, `$1${run}`);
 
     it.each([
-      ['a paragraph sign', `<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/></w:rPr>${WORDS}</w:r>`, /A paragraph sign/],
+      ['a paragraph break note', `<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"/></w:rPr>${WORDS}</w:r>`, /A paragraph break note holds something other than what such a note says/],
       ['an old clause number', `<w:r><w:rPr><w:rStyle w:val="RedlineOldNumber"/></w:rPr>${WORDS}</w:r>`, /An old clause number is not marked as deleted text/],
     ] as const)('%s: caught', async (_name, run, message) => {
       const pair = await buildPair(pairById('paragraph-divided'));
@@ -127,9 +143,9 @@ describe('cases found by the independent review of the stage', () => {
     });
   });
 
-  it('a sign left out where a page break stands between the added words and the new paragraph break: caught', async () => {
+  it('a page break between the added words and the new paragraph break: the break gets a note; left out, or the mark coloured instead, it is caught', async () => {
     // Added words, then a page break that was there before, then a paragraph break that is new: the words are
-    // marked, but they are not what the paragraph prints last, and the new break falls on the next page.
+    // marked, but they do not stand beside the new break, which falls on the next page.
     const pageBreak = '<w:r><w:br w:type="page"/></w:r>';
     const base = await buildDocx({ blocks: [{ kind: 'p', text: 'Intro.' }, { kind: 'p', text: 'REPLACE' }, { kind: 'p', text: 'End.' }] });
     const run = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -138,11 +154,16 @@ describe('cases found by the independent review of the stage', () => {
     const modified = await withBody(`<w:p>${run('First sentence stays. Added words here.')}${pageBreak}</w:p><w:p>${run('Next clause stays.')}</w:p>`);
     const honest = await redlineOf(original, modified);
     const xml = await partOf(honest);
-    const signed = /<w:p[ >](?:(?!<w:p[ >]).)*?<w:br w:type="page"\/><\/w:r>(<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/>.*?<\/w:r>)<\/w:p>/s.exec(xml);
-    expect(signed).not.toBeNull();
-    const failed = await failures(original, modified, await edited(honest, (x) => x.replace(signed![1]!, '')));
-    expect(failed.map((f) => f.id)).toEqual(['completeness']);
-    expect(failed[0]!.message).toMatch(/A paragraph mark is marked as a change, with no text marked the same way before it and no paragraph sign/);
+    const noted = /<w:p[ >](?:(?!<w:p[ >]).)*?<w:br w:type="page"\/><\/w:r>(<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/>.*?<\/w:r>)<\/w:p>/s.exec(xml);
+    expect(noted).not.toBeNull();
+    // Without the note nothing says that the break is new: read with the changes taken out, the two paragraphs are not the original's one.
+    const without = await failures(original, modified, await edited(honest, (x) => x.replace(noted![1]!, '')));
+    expect(without.map((f) => f.id)).toContain('static-old');
+    // The mark dressed as an insertion instead, with no words of that insertion beside it: nothing would be printed to show it.
+    const coloured = await edited(honest, (x) => x.replace(noted![1]!, '').replace(/<w:pPr><w:rPr\/><\/w:pPr>((?:(?!<w:p[ >]).)*?<w:br w:type="page"\/>)/s, '<w:pPr><w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:pPr>$1'));
+    const failed = await failures(original, modified, coloured);
+    expect(failed.map((f) => f.id)).toContain('completeness');
+    expect(failed.map((f) => f.message).join(' ')).toMatch(/A paragraph mark is marked as a change with no words marked the same way beside it, and no note says so/);
   });
 
   it('words put directly between the paragraphs, outside any paragraph: caught', async () => {
@@ -155,13 +176,13 @@ describe('cases found by the independent review of the stage', () => {
 });
 
 /**
- * The Producer must print a sign wherever the Checker asks for one, and never one the Checker refuses: the two
+ * The Producer must print a note wherever the Checker asks for one, and never one the Checker refuses: the two
  * decide separately, each by its own reading. Random tracked-changes files, written by hand as Word writes them:
  * every paragraph a few runs (kept, added or removed; words, a blank Word keeps, a blank it drops, a non-breaking
  * blank, a tab, a line break, an empty piece of text) and a paragraph mark that is kept, added or removed. For each,
  * the static redline the Producer makes must pass every check.
  */
-describe('the Producer and the Checker agree on where a sign stands (random tracked-changes files)', () => {
+describe('the Producer and the Checker agree on where a note stands (random tracked-changes files)', () => {
   type Kind = 'same' | 'ins' | 'del';
   interface Piece { kind: Kind; xml: (text: 't' | 'delText') => string; }
   const random = (seed: number) => () => {
@@ -184,7 +205,7 @@ describe('the Producer and the Checker agree on where a sign stands (random trac
   it('60 files of 6 paragraphs each: the static redline of every one passes every check', async () => {
     const base = await buildDocx({ blocks: [{ kind: 'p', text: 'REPLACE' }] });
     const withBody = (paragraphs: string): Promise<Uint8Array> => edited(base, (xml) => xml.replace(/<w:p>(?:(?!<w:p>).)*?REPLACE.*?<\/w:p>/s, paragraphs));
-    let signs = 0;
+    let notes = 0;
     for (let file = 0; file < 60; file++) {
       const next = random(9000 + file);
       const pick = <T,>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
@@ -224,11 +245,11 @@ describe('the Producer and the Checker agree on where a sign stands (random trac
       };
       const [original, modified, output] = [await withBody(side('ins')), await withBody(side('del')), await withBody(tracked)];
       const made = await makeStaticRedline(output, original, COVER);
-      signs += signsIn(await partOf(made.docx)).length;
+      notes += notesIn(await partOf(made.docx)).length;
       const failed = await failures(original, modified, made.docx);
       expect(failed, `file ${file}: ${tracked}`).toEqual([]);
     }
-    // (The files do exercise the sign: a good many are printed.)
-    expect(signs).toBeGreaterThan(60);
+    // (The files do exercise the note: a good many are printed.)
+    expect(notes).toBeGreaterThan(40);
   }, 240_000);
 });
