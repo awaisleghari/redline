@@ -5,14 +5,14 @@
  */
 import { compareDocuments } from 'docxodus/core';
 import { unzip, zip } from '../common/zip';
-import { acceptTrackedChanges } from './accept-changes';
-import { freshRelationshipIds } from './fresh-relationship-ids';
-import { makeSpacesExplicit } from './explicit-spaces';
+import { acceptTrackedChangesInFiles } from './accept-changes';
+import { freshRelationshipIdsInFiles } from './fresh-relationship-ids';
+import { makeSpacesExplicitInFiles } from './explicit-spaces';
 import { dropUnusedHeadersAndFooters } from './drop-unused-headers';
 import { labelAuthors } from './label-authors';
 import { repairNotes } from './repair-notes';
 import { restorePictures } from './restore-pictures';
-import { unwrapRowControls } from './unwrap-row-controls';
+import { unwrapRowControlsInFiles } from './unwrap-row-controls';
 import { repairParagraphProperties } from './repair-paragraphs';
 import { realignRows } from './realign-rows';
 import { refineChanges } from './refine-changes';
@@ -26,10 +26,17 @@ export async function produceTrackedChanges(original: Uint8Array, modified: Uint
   // Tracked changes already in an upload count as accepted (accept-changes.ts).
   // ...and table rows wrapped in content controls are unwrapped, which the engine cannot handle (unwrap-row-controls.ts).
   // ...and internal reference names of the form the engine itself writes are replaced, or the engine's own collide with them (fresh-relationship-ids.ts).
-  const prepare = async (upload: Uint8Array): Promise<Uint8Array> => freshRelationshipIds(await makeSpacesExplicit(await unwrapRowControls(await acceptTrackedChanges(upload))));
-  const preparedModified = await prepare(modified);
-  const preparedOriginal = await prepare(original);
-  const result = await compareDocuments(preparedOriginal, preparedModified, { authorName: REVISION_AUTHOR });
+  const prepare = async (upload: Uint8Array): Promise<{ bytes: Uint8Array; files: Map<string, Uint8Array> }> => {
+    const files = await unzip(upload);
+    let changed = false;
+    if (acceptTrackedChangesInFiles(files)) changed = true;
+    if (unwrapRowControlsInFiles(files)) changed = true;
+    if (makeSpacesExplicitInFiles(files)) changed = true;
+    if (freshRelationshipIdsInFiles(files)) changed = true;
+    return { bytes: changed ? await zip(files) : upload, files };
+  };
+  const [preparedOriginal, preparedModified] = await Promise.all([prepare(original), prepare(modified)]);
+  const result = await compareDocuments(preparedOriginal.bytes, preparedModified.bytes, { authorName: REVISION_AUTHOR });
   const files = await unzip(result);
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
@@ -37,8 +44,8 @@ export async function produceTrackedChanges(original: Uint8Array, modified: Uint
   const parts = new Map<string, string>();
   for (const [name, bytes] of files) if (/^word\/[^/]+\.xml$/.test(name)) parts.set(name, decoder.decode(bytes));
   for (const [name, xml] of repairNotes(parts)) parts.set(name, xml);
-  const modifiedFiles = await unzip(preparedModified);
-  const originalFiles = await unzip(preparedOriginal);
+  const modifiedFiles = preparedModified.files;
+  const originalFiles = preparedOriginal.files;
   // Pictures stored as text come out rewritten; they are given back the uploaded bytes (restore-pictures.ts).
   restorePictures(files, [originalFiles, modifiedFiles]);
   const modifiedMain = modifiedFiles.get('word/document.xml');

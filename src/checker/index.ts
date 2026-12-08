@@ -16,9 +16,6 @@ import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, 
 import { alignLayoutNotes, type Aligned } from './layout-notes';
 import { foldSpacesAtNotedBreaks } from './break-notes';
 import { DocxPackage, isXmlPart, PackageError } from './package';
-import { compareChangedPages, marginsOf } from './changed-pages';
-import { isBlank, PdfError, readPdf } from './pdf';
-import { comparePdf, type PdfCheckResult } from './pdf-check';
 import { CHECK_TITLES, CHECKS_FOR, PDF_COMPLETE, type CheckFailure, type CheckId, type CheckReport, type CheckResult, type OutputKind } from './report';
 import { CHAR, kindOfCode, readStories, type Story, type StoryReading } from './stories';
 import { structureProblems } from './structure';
@@ -27,6 +24,27 @@ export type { CheckFailure, CheckId, CheckReport, CheckResult, OutputKind } from
 export type { StaticCounts } from './detail-checks';
 export { CHECK_TITLES, CHECKS_FOR, OUTPUT_NAME, reportAsText } from './report';
 
+export interface UploadCache {
+  openOriginal(): Promise<DocxPackage>;
+  openModified(): Promise<DocxPackage>;
+  originalText?: StoryReading;
+  modifiedText?: StoryReading;
+  originalDeleted?: StoryReading[];
+  modifiedDeleted?: StoryReading[];
+  originalHadTracked?: boolean;
+  modifiedHadTracked?: boolean;
+}
+
+/** Share parsed upload packages and readings across concurrent/consecutive checks of one comparison. */
+export function createUploadCache(original: Uint8Array, modified: Uint8Array): UploadCache {
+  let originalPkg: Promise<DocxPackage> | undefined;
+  let modifiedPkg: Promise<DocxPackage> | undefined;
+  return {
+    openOriginal: () => (originalPkg ??= DocxPackage.open(original)),
+    openModified: () => (modifiedPkg ??= DocxPackage.open(modified)),
+  };
+}
+
 export interface CheckInput {
   /** The original upload, exactly as the user provided it. */
   original: Uint8Array;
@@ -34,6 +52,8 @@ export interface CheckInput {
   modified: Uint8Array;
   /** The tracked-changes Word file to be checked. */
   output: Uint8Array;
+  /** Optional shared cache for the uploads across checks of the same comparison. */
+  uploads?: UploadCache;
 }
 
 const pass = (id: CheckId, note?: string): CheckResult => ({ id, title: CHECK_TITLES[id], passed: true, note });
@@ -95,8 +115,8 @@ async function open(input: CheckInput, kind: OutputKind): Promise<Opened | Check
   let original: DocxPackage;
   let modified: DocxPackage;
   try {
-    original = await DocxPackage.open(input.original);
-    modified = await DocxPackage.open(input.modified);
+    original = await (input.uploads ? input.uploads.openOriginal() : DocxPackage.open(input.original));
+    modified = await (input.uploads ? input.uploads.openModified() : DocxPackage.open(input.modified));
   } catch (error) {
     return failAll(`An uploaded file could not be read, so nothing could be checked. ${describe(error)}`);
   }
@@ -125,26 +145,30 @@ export async function checkTrackedChanges(input: CheckInput): Promise<CheckRepor
     return value;
   };
   // Uploads are read as Word's own Compare reads them: any tracked changes already in them count as accepted.
-  const originalText = (): StoryReading => reading('original', () => readStories(original, 'accepted'));
-  const modifiedText = (): StoryReading => reading('modified', () => readStories(modified, 'accepted'));
+  const originalText = (): StoryReading => reading('original', () => (input.uploads ? (input.uploads.originalText ??= readStories(original, 'accepted')) : readStories(original, 'accepted')));
+  const modifiedText = (): StoryReading => reading('modified', () => (input.uploads ? (input.uploads.modifiedText ??= readStories(modified, 'accepted')) : readStories(modified, 'accepted')));
+  const originalHad = (): boolean => (input.uploads ? (input.uploads.originalHadTracked ??= hadTrackedChanges(original)) : hadTrackedChanges(original));
+  const modifiedHad = (): boolean => (input.uploads ? (input.uploads.modifiedHadTracked ??= hadTrackedChanges(modified)) : hadTrackedChanges(modified));
+  const originalDeleted = (): StoryReading[] => (input.uploads ? (input.uploads.originalDeleted ??= deletedSide(original, originalHad())) : deletedSide(original, originalHad()));
+  const modifiedDeleted = (): StoryReading[] => (input.uploads ? (input.uploads.modifiedDeleted ??= deletedSide(modified, modifiedHad())) : deletedSide(modified, modifiedHad()));
   const accepted = (): StoryReading => reading('accepted', () => readStories(output, 'accepted'));
   const rejected = (): StoryReading => reading('rejected', () => readStories(output, 'rejected'));
 
   const checks: CheckResult[] = [
     guarded('accept-all', () => {
       const failure = compareStories(modifiedText().stories, accepted().stories, 'modified document') ?? compareLinks(modifiedText().links, accepted().links, 'modified document') ?? compareInks(modifiedText().inks, accepted().inks, 'modified document') ?? compareShapeTypes(modifiedText().missingShapeTypes, accepted().missingShapeTypes, 'modified document');
-      return failure ? fail('accept-all', failure) : pass('accept-all', hadTrackedChanges(modified) ? ACCEPTED_READING.modified : undefined);
+      return failure ? fail('accept-all', failure) : pass('accept-all', modifiedHad() ? ACCEPTED_READING.modified : undefined);
     }),
     guarded('reject-all', () => {
       const failure = compareStories(originalText().stories, rejected().stories, 'original document') ?? compareLinks(originalText().links, rejected().links, 'original document') ?? compareInks(originalText().inks, rejected().inks, 'original document') ?? compareShapeTypes(originalText().missingShapeTypes, rejected().missingShapeTypes, 'original document');
-      return failure ? fail('reject-all', failure) : pass('reject-all', hadTrackedChanges(original) ? ACCEPTED_READING.original : undefined);
+      return failure ? fail('reject-all', failure) : pass('reject-all', originalHad() ? ACCEPTED_READING.original : undefined);
     }),
     guarded('formatting', () => verdict('formatting', formattingFailure(modifiedText().stories, accepted().stories, false))),
     guarded('numbering', () => verdict('numbering', numberingFailure(modifiedText().stories, accepted().stories) ?? otherFormsFailure(modifiedText().otherForms, accepted().otherForms) ?? otherFormsFailure(originalText().otherForms, rejected().otherForms, 'original'))),
     guarded('completeness', () => {
       const problems = [
-        ...unreadText(original, [originalText()], 'original document', deletedSide(original), true),
-        ...unreadText(modified, [modifiedText()], 'modified document', deletedSide(modified), true),
+        ...unreadText(original, [originalText()], 'original document', originalDeleted(), true),
+        ...unreadText(modified, [modifiedText()], 'modified document', modifiedDeleted(), true),
         ...unreadText(output, [accepted(), rejected()], 'output'),
       ];
       const failure = completenessFailure(problems);
@@ -178,15 +202,18 @@ function coloursInLegend(reading: StoryReading): ChangeColours {
 /** Check a PDF against the static redline it was made from (check 9 of PLAN.md). */
 export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
   const failBoth = (message: string): CheckReport => ({ output: 'pdf', passed: false, checks: CHECKS_FOR.pdf.map((id) => fail(id, { message })) });
-  let result: PdfCheckResult;
+  let isPdfError = (_error: unknown): boolean => false;
+  let result: Awaited<ReturnType<typeof import('./pdf-check').comparePdf>>;
   try {
+    const [{ PdfError, readPdf }, { comparePdf }] = await Promise.all([import('./pdf'), import('./pdf-check')]);
+    isPdfError = (error) => error instanceof PdfError;
     const redline = await DocxPackage.open(input.staticRedline);
     const pdf = await readPdf(input.pdf);
     const standard = readStories(redline, 'all', 'static');
     const colours = coloursInLegend(standard);
     result = comparePdf(colours.inserted !== INSERTED_COLOUR.standard || colours.deleted !== DELETED_COLOUR.standard ? readStories(redline, 'all', 'static', colours) : standard, pdf);
   } catch (error) {
-    return failBoth(error instanceof PdfError ? error.message : describe(error));
+    return failBoth(isPdfError(error) ? (error as Error).message : describe(error));
   }
   const checks: CheckResult[] = [
     verdict('pdf-text', result.text, result.note),
@@ -229,7 +256,10 @@ function isColour(colour: string, target: string): boolean {
 export async function checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
   let failure: CheckFailure | undefined;
   let note: string | undefined;
+  let isPdfError = (_error: unknown): boolean => false;
   try {
+    const [{ isBlank, PdfError, readPdf }, { marginsOf }] = await Promise.all([import('./pdf'), import('./changed-pages')]);
+    isPdfError = (error) => error instanceof PdfError;
     const redline = await DocxPackage.open(input.staticRedline);
     const pdf = await readPdf(input.pdf);
     const standard = readStories(redline, 'all', 'static');
@@ -308,7 +338,7 @@ export async function checkPdfComplete(input: PdfCheckInput): Promise<CheckRepor
       if (!failure) note = `${total} letters, digits, brackets and symbols accounted for on ${pdf.pages} page${pdf.pages === 1 ? '' : 's'}.`;
     }
   } catch (error) {
-    failure = { message: error instanceof PdfError ? error.message : describe(error) };
+    failure = { message: isPdfError(error) ? (error as Error).message : describe(error) };
   }
   const check = verdict(PDF_COMPLETE, failure, note);
   return { output: 'pdf', passed: check.passed, checks: [check] };
@@ -325,8 +355,11 @@ export interface ChangedPagesCheckInput extends PdfCheckInput {
  */
 export async function checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
   const ids = CHECKS_FOR['changed-pages-pdf'];
-  let result: ReturnType<typeof compareChangedPages>;
+  let isPdfError = (_error: unknown): boolean => false;
+  let result: Awaited<ReturnType<typeof import('./changed-pages').compareChangedPages>>;
   try {
+    const [{ PdfError, readPdf }, { compareChangedPages, marginsOf }] = await Promise.all([import('./pdf'), import('./changed-pages')]);
+    isPdfError = (error) => error instanceof PdfError;
     const redline = await DocxPackage.open(input.staticRedline);
     const colours = coloursInLegend(readStories(redline, 'all', 'static'));
     const margins = marginsOf(redline.xml(redline.mainDocumentPart()));
@@ -339,7 +372,7 @@ export async function checkChangedPages(input: ChangedPagesCheckInput): Promise<
     }
     result = compareChangedPages(full, extract, colours, margins);
   } catch (error) {
-    const failure = { message: error instanceof PdfError ? error.message : describe(error) };
+    const failure = { message: isPdfError(error) ? (error as Error).message : describe(error) };
     return { output: 'changed-pages-pdf', passed: false, checks: ids.map((id) => fail(id, failure)) };
   }
   return finish('changed-pages-pdf', [verdict('changed-pages-kept', result.kept, result.kept ? undefined : result.note), verdict('changed-pages-true', result.faithful)]);
@@ -353,7 +386,7 @@ export interface StaticCheckInput extends CheckInput {
 }
 
 /** For an upload with tracked changes of its own: its reading with those changes rejected, used only to see which notes deleted text refers to. */
-const deletedSide = (upload: DocxPackage): StoryReading[] => (hadTrackedChanges(upload) ? [readStories(upload, 'rejected')] : []);
+const deletedSide = (upload: DocxPackage, hasTracked = hadTrackedChanges(upload)): StoryReading[] => (hasTracked ? [readStories(upload, 'rejected')] : []);
 
 /**
  * Whether a document's own text (main text, headers, footers, notes) carries the standard look of a change:
@@ -420,8 +453,12 @@ export async function checkStaticRedline(input: StaticCheckInput): Promise<Check
     if (!value) cache.set(name, (value = make()));
     return value;
   };
-  const originalText = (): StoryReading => reading('original', () => readStories(original, 'accepted'));
-  const modifiedText = (): StoryReading => reading('modified', () => readStories(modified, 'accepted'));
+  const originalText = (): StoryReading => reading('original', () => (input.uploads ? (input.uploads.originalText ??= readStories(original, 'accepted')) : readStories(original, 'accepted')));
+  const modifiedText = (): StoryReading => reading('modified', () => (input.uploads ? (input.uploads.modifiedText ??= readStories(modified, 'accepted')) : readStories(modified, 'accepted')));
+  const originalHad = (): boolean => (input.uploads ? (input.uploads.originalHadTracked ??= hadTrackedChanges(original)) : hadTrackedChanges(original));
+  const modifiedHad = (): boolean => (input.uploads ? (input.uploads.modifiedHadTracked ??= hadTrackedChanges(modified)) : hadTrackedChanges(modified));
+  const originalDeleted = (): StoryReading[] => (input.uploads ? (input.uploads.originalDeleted ??= deletedSide(original, originalHad())) : deletedSide(original, originalHad()));
+  const modifiedDeleted = (): StoryReading[] => (input.uploads ? (input.uploads.modifiedDeleted ??= deletedSide(modified, modifiedHad())) : deletedSide(modified, modifiedHad()));
   // Whether insertions must be shown in the alternative colour is the Checker's own finding, from the uploads themselves.
   const alternativeInsertionColour = usesLookIn(original, usesInsertionLook) || usesLookIn(modified, usesInsertionLook);
   const alternativeDeletionColour = usesLookIn(original, usesDeletionLook) || usesLookIn(modified, usesDeletionLook);
@@ -447,16 +484,16 @@ export async function checkStaticRedline(input: StaticCheckInput): Promise<Check
   const modifiedLined = (): Story[] => (linedNew ??= foldSpacesAtNotedBreaks(modifiedText().stories, newSide().stories));
 
   const checks: CheckResult[] = [
-    guarded('static-new', () => verdict('static-new', compareStories(modifiedLined(), newSide().stories, 'modified document') ?? compareLinks(modifiedText().links, newSide().links, 'modified document') ?? compareInks(modifiedText().inks, newSide().inks, 'modified document') ?? compareShapeTypes(modifiedText().missingShapeTypes, newSide().missingShapeTypes, 'modified document'), hadTrackedChanges(modified) ? ACCEPTED_READING.modified : undefined)),
+    guarded('static-new', () => verdict('static-new', compareStories(modifiedLined(), newSide().stories, 'modified document') ?? compareLinks(modifiedText().links, newSide().links, 'modified document') ?? compareInks(modifiedText().inks, newSide().inks, 'modified document') ?? compareShapeTypes(modifiedText().missingShapeTypes, newSide().missingShapeTypes, 'modified document'), modifiedHad() ? ACCEPTED_READING.modified : undefined)),
     // (The original's links are verified with the formatting marks: a kept word shows only the link it has now. See formatMarksFailure.)
-    guarded('static-old', () => verdict('static-old', onOldSide((before, old) => compareStories(before, old, 'original document')) ?? compareInks(originalText().inks, oldSide().inks, 'original document') ?? compareShapeTypes(originalText().missingShapeTypes, oldSide().missingShapeTypes, 'original document'), hadTrackedChanges(original) ? ACCEPTED_READING.original : undefined)),
+    guarded('static-old', () => verdict('static-old', onOldSide((before, old) => compareStories(before, old, 'original document')) ?? compareInks(originalText().inks, oldSide().inks, 'original document') ?? compareShapeTypes(originalText().missingShapeTypes, oldSide().missingShapeTypes, 'original document'), originalHad() ? ACCEPTED_READING.original : undefined)),
     guarded('no-tracked-changes', () => verdict('no-tracked-changes', firstOf(leftoverTrackedChanges(output)))),
     guarded('cover-page', () => {
       const counts = countStaticChanges(output, colours);
       const note = `Counted independently: ${counts.insertions} insertions, ${counts.deletions} deletions, ${counts.moves} moves, ${counts.formattingChanges} formatting changes.`;
       // Whether an upload came with tracked changes of its own is the Checker's own finding, from the upload itself.
-      const inOriginal = hadTrackedChanges(original);
-      const inModified = hadTrackedChanges(modified);
+      const inOriginal = originalHad();
+      const inModified = modifiedHad();
       const trackedChangesIn = inOriginal && inModified ? 'both' : inOriginal ? 'original' : inModified ? 'modified' : undefined;
       const expectation = { originalName: input.originalName, modifiedName: input.modifiedName, comparedAt: input.comparedAt, trackedChangesIn, alternativeInsertionColour, alternativeDeletionColour } as const;
       return verdict('cover-page', coverPageFailure(newSide().cover, newSide().coverLooks, expectation, counts), note);
@@ -466,8 +503,8 @@ export async function checkStaticRedline(input: StaticCheckInput): Promise<Check
     guarded('numbering', () => verdict('numbering', numberingFailure(modifiedLined(), newSide().stories) ?? otherFormsFailure(modifiedText().otherForms, newSide().otherForms) ?? otherFormsFailure(originalText().otherForms, oldSide().otherForms, 'original') ?? onOldSide((before, old) => oldNumberFailure(before, old)))),
     guarded('completeness', () => {
       const problems = [
-        ...unreadText(original, [originalText()], 'original document', deletedSide(original), true),
-        ...unreadText(modified, [modifiedText()], 'modified document', deletedSide(modified), true),
+        ...unreadText(original, [originalText()], 'original document', originalDeleted(), true),
+        ...unreadText(modified, [modifiedText()], 'modified document', modifiedDeleted(), true),
         ...unreadText(output, [newSide(), oldSide()], 'output'),
         ...unshownParagraphMarks(output, colours),
       ];

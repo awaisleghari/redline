@@ -68,4 +68,31 @@ describe('uploads: what is refused, and what is recognised', () => {
     expect(await refusalFor({ name: 'empty.docx', size: 0, ...never }, 'original')).toMatch(/is empty/);
     expect(await refusalFor(file('fake.docx', new TextEncoder().encode('not a zip')), 'original')).toMatch(/could not be read as a Word document/);
   });
+
+  it('validates structure, tracked changes, and mainTextSize selectively without decompressing media parts', async () => {
+    const z = new JSZip();
+    z.file('[Content_Types].xml', '<Types/>');
+    z.file('word/document.xml', `<w:document ${NS}><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>`);
+    const pic = Uint8Array.from({ length: 2048 }, (_, i) => (i * 37) & 0xff);
+    z.file('word/media/pic.bin', pic);
+    const base = await z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    // Corrupt compressed stream of word/media/pic.bin in the raw ZIP while keeping its name in the central directory:
+    const needle = new TextEncoder().encode('word/media/pic.bin');
+    const brokenMedia = new Uint8Array(base);
+    for (let i = 0; i < brokenMedia.length - needle.length - 30; i++) {
+      if (brokenMedia[i] === 0x50 && brokenMedia[i + 1] === 0x4b && brokenMedia[i + 2] === 0x03 && brokenMedia[i + 3] === 0x04) {
+        const nameLen = brokenMedia[i + 26]! | (brokenMedia[i + 27]! << 8);
+        const extraLen = brokenMedia[i + 28]! | (brokenMedia[i + 29]! << 8);
+        if (nameLen === needle.length && needle.every((b, k) => brokenMedia[i + 30 + k] === b)) {
+          const dataStart = i + 30 + nameLen + extraLen;
+          for (let k = 0; k < 24 && dataStart + k < brokenMedia.length; k++) brokenMedia[dataStart + k] = brokenMedia[dataStart + k]! ^ 0xff;
+          break;
+        }
+      }
+    }
+    expect(await refusalFor(file('with-media.docx', brokenMedia), 'original')).toBeUndefined();
+    expect(await containsTrackedChanges(brokenMedia)).toBe(false);
+    const { mainTextSize } = await import('../../src/app/validate');
+    expect(await mainTextSize(brokenMedia)).toBeGreaterThan(0);
+  });
 });

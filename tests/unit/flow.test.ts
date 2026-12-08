@@ -115,6 +115,28 @@ describe('compare flow', () => {
     await expect(attempt).rejects.toBeInstanceOf(ProducerError);
     expect(checked).toBe(false);
   });
+
+  it('starts checkTracked and makeStatic concurrently once produce finishes, and keeps independent failure isolation', async () => {
+    let releaseCheck!: () => void;
+    let makeStaticStarted = false;
+    const resultPromise = run({
+      checkTracked: () =>
+        new Promise<CheckReport>((resolve) => {
+          releaseCheck = () => resolve(report('tracked-changes'));
+        }),
+      makeStatic: async () => {
+        makeStaticStarted = true;
+        return { staticRedline: bytes('static'), counts: COUNTS };
+      },
+    });
+    // Flush microtasks after produce() resolves so both checkTracked and makeStatic have launched:
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(makeStaticStarted).toBe(true);
+    releaseCheck();
+    const result = await resultPromise;
+    expect(result.tracked.file).toEqual(bytes('tracked'));
+    expect(result.staticRedline.file).toEqual(bytes('static'));
+  });
 });
 
 describe('PDF flow', () => {

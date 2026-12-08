@@ -2,7 +2,10 @@
  * Page-side handle on the Producer's Web Worker: make the tracked-changes file
  * from two uploads, and the static redline from the tracked-changes file.
  */
+import type { UploadInspection } from './inspect-upload';
 import type { ProducerRequest, ProducerResponse } from './protocol';
+
+export type { UploadInspection };
 
 export interface CompareResult {
   /** The tracked-changes Word file. */
@@ -39,13 +42,22 @@ interface Pending {
 const copy = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
 
 export class CompareClient {
-  private readonly worker: Worker;
+  private worker: Worker | undefined;
   private readonly pending = new Map<number, Pending>();
+  private readonly createWorker: () => Worker;
+  private disposed = false;
   private nextId = 1;
 
-  constructor() {
-    this.worker = new Worker(new URL('./compare.worker.ts', import.meta.url), { type: 'module', name: 'redline-compare' });
-    this.worker.onmessage = (event: MessageEvent<ProducerResponse>) => {
+  constructor(
+    createWorker: () => Worker = () => new Worker(new URL('./compare.worker.ts', import.meta.url), { type: 'module', name: 'redline-compare' }),
+  ) {
+    this.createWorker = createWorker;
+    this.worker = this.attach(createWorker());
+  }
+
+  private attach(worker: Worker): Worker {
+    worker.onmessage = (event: MessageEvent<ProducerResponse>) => {
+      if (this.worker !== worker) return;
       const response = event.data;
       const waiting = this.pending.get(response.id);
       if (!waiting) return;
@@ -53,19 +65,45 @@ export class CompareClient {
       if (response.type === 'failed') waiting.reject(new Error(response.message));
       else waiting.resolve(response);
     };
-    this.worker.onerror = (event) => {
-      const error = new Error(event.message || 'The compare engine stopped unexpectedly.');
-      for (const waiting of this.pending.values()) waiting.reject(error);
-      this.pending.clear();
+    const handleCrash = (message: string): void => {
+      if (this.worker !== worker) return;
+      this.worker = undefined;
+      worker.terminate();
+      this.rejectAll(new Error(message));
     };
+    worker.onerror = (event) => handleCrash(event.message || 'The compare engine stopped unexpectedly.');
+    worker.onmessageerror = () => handleCrash('The compare engine returned an unreadable reply.');
+    return worker;
+  }
+
+  private rejectAll(error: Error): void {
+    for (const waiting of this.pending.values()) waiting.reject(error);
+    this.pending.clear();
   }
 
   private send(build: (id: number) => ProducerRequest, transfer: (request: ProducerRequest) => Transferable[]): Promise<ProducerResponse> {
+    if (this.disposed) return Promise.reject(new Error('The compare client has been stopped.'));
+    const worker = (this.worker ??= this.attach(this.createWorker()));
     const request = build(this.nextId++);
     return new Promise<ProducerResponse>((resolve, reject) => {
       this.pending.set(request.id, { resolve, reject });
-      this.worker.postMessage(request, transfer(request));
+      try {
+        worker.postMessage(request, transfer(request));
+      } catch (error) {
+        this.pending.delete(request.id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
+  }
+
+  /** Validate an uploaded file, check for tracked changes, and measure main text bytes off the main thread. */
+  async inspectUpload(bytes: Uint8Array): Promise<UploadInspection> {
+    const response = await this.send(
+      (id) => ({ type: 'inspect-upload', id, bytes: copy(bytes) }),
+      (request) => (request.type === 'inspect-upload' ? [request.bytes] : []),
+    );
+    if (response.type !== 'upload-inspected') throw new Error('The compare engine gave an unexpected reply.');
+    return { valid: response.valid, hasTrackedChanges: response.hasTrackedChanges, mainTextBytes: response.mainTextBytes };
   }
 
   /** The worker receives its own copies; the caller's bytes stay usable (the Checker needs them). */
@@ -85,6 +123,16 @@ export class CompareClient {
     );
     if (response.type !== 'static-made') throw new Error('The compare engine gave an unexpected reply.');
     return { staticRedline: new Uint8Array(response.staticRedline), counts: response.counts };
+  }
+
+  /** Produce the print copy sent to the PDF converter off the main thread. */
+  async makePrintCopy(docx: Uint8Array): Promise<Uint8Array> {
+    const response = await this.send(
+      (id) => ({ type: 'make-print-copy', id, docx: copy(docx) }),
+      (request) => (request.type === 'make-print-copy' ? [request.docx] : []),
+    );
+    if (response.type !== 'print-copy-made') throw new Error('The compare engine gave an unexpected reply.');
+    return new Uint8Array(response.docx);
   }
 
   /** The document as a web page, for the in-page viewer. */
@@ -108,6 +156,10 @@ export class CompareClient {
   }
 
   terminate(): void {
-    this.worker.terminate();
+    this.disposed = true;
+    const worker = this.worker;
+    this.worker = undefined;
+    worker?.terminate();
+    this.rejectAll(new Error('The compare client has been stopped.'));
   }
 }

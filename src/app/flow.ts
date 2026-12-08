@@ -5,7 +5,7 @@
  * This is the one place where an output can reach the user, and it has no path
  * that does so without a passing report for that output.
  */
-import { CHECK_TITLES, CHECKS_FOR, type CheckReport, type OutputKind } from '../checker';
+import { CHECK_TITLES, CHECKS_FOR, type CheckReport, type OutputKind } from '../checker/report';
 
 export interface ChangeCounts {
   insertions: number;
@@ -175,29 +175,33 @@ export async function runComparison(original: Uint8Array, modified: Uint8Array, 
     throw new ProducerError(reason(error));
   }
 
-  let trackedReport: CheckReport;
-  try {
-    trackedReport = await deps.checkTracked({ original, modified, output: produced.trackedChanges });
-  } catch (error) {
-    trackedReport = checkerUnavailable('tracked-changes', `The check could not be run, so the output was withheld. (${reason(error)})`);
-  }
-  const tracked = review('tracked-changes', produced.trackedChanges, trackedReport);
-
-  let staticRedline: Reviewed;
-  let counts: ChangeCounts | undefined;
-  try {
-    const made = await deps.makeStatic(produced.trackedChanges, original, details);
-    let report: CheckReport;
+  const trackedPromise = (async (): Promise<Reviewed> => {
+    let trackedReport: CheckReport;
     try {
-      report = await deps.checkStatic({ original, modified, output: made.staticRedline, ...details });
+      trackedReport = await deps.checkTracked({ original, modified, output: produced.trackedChanges });
     } catch (error) {
-      report = checkerUnavailable('static-redline', `The check could not be run, so the output was withheld. (${reason(error)})`);
+      trackedReport = checkerUnavailable('tracked-changes', `The check could not be run, so the output was withheld. (${reason(error)})`);
     }
-    staticRedline = review('static-redline', made.staticRedline, report);
-    if (staticRedline.file) counts = made.counts;
-  } catch (error) {
-    staticRedline = { report: checkerUnavailable('static-redline', `The static redline could not be made. (${reason(error)})`) };
-  }
+    return review('tracked-changes', produced.trackedChanges, trackedReport);
+  })();
+
+  const staticPromise = (async (): Promise<{ staticRedline: Reviewed; counts?: ChangeCounts }> => {
+    try {
+      const made = await deps.makeStatic(produced.trackedChanges, original, details);
+      let report: CheckReport;
+      try {
+        report = await deps.checkStatic({ original, modified, output: made.staticRedline, ...details });
+      } catch (error) {
+        report = checkerUnavailable('static-redline', `The check could not be run, so the output was withheld. (${reason(error)})`);
+      }
+      const staticRedline = review('static-redline', made.staticRedline, report);
+      return { staticRedline, counts: staticRedline.file ? made.counts : undefined };
+    } catch (error) {
+      return { staticRedline: { report: checkerUnavailable('static-redline', `The static redline could not be made. (${reason(error)})`) } };
+    }
+  })();
+
+  const [tracked, { staticRedline, counts }] = await Promise.all([trackedPromise, staticPromise]);
 
   return { tracked, staticRedline, counts, engineMs: produced.engineMs };
 }

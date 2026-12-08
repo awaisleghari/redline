@@ -4,6 +4,8 @@ import type { CheckReport } from './report';
 export interface CheckRequest {
   type: 'check-tracked-changes' | 'check-static-redline';
   id: number;
+  /** Optional ID identifying a comparison whose uploads may be reused across tracked & static checks. */
+  comparisonId?: number;
   original: ArrayBuffer;
   modified: ArrayBuffer;
   output: ArrayBuffer;

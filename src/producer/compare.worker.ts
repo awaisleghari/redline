@@ -5,7 +5,9 @@
  * Documents are handed over in memory and never leave the browser.
  */
 import { convertDocxToHtml, initialize, PaginationMode } from 'docxodus/core';
+import { inspectUploadBytes } from './inspect-upload';
 import { makeStaticRedline } from './make-static-redline';
+import { makePrintCopy } from './print-copy';
 import { produceTrackedChanges } from './produce';
 import type { ProducerRequest, ProducerResponse } from './protocol';
 
@@ -72,6 +74,14 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
       const pdf = made.pdf.slice().buffer;
       response = { type: 'changed-pages-made', id: request.id, pdf, kept: made.kept, total: made.total };
       transfer = [pdf];
+    } else if (request.type === 'inspect-upload') {
+      const inspected = await inspectUploadBytes(new Uint8Array(request.bytes));
+      response = { type: 'upload-inspected', id: request.id, ...inspected };
+    } else if (request.type === 'make-print-copy') {
+      const copy = await makePrintCopy(new Uint8Array(request.docx));
+      const docx = copy.slice().buffer;
+      response = { type: 'print-copy-made', id: request.id, docx };
+      transfer = [docx];
     } else {
       return;
     }

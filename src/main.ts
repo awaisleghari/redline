@@ -5,13 +5,12 @@
  * hands back a file only when the independent Checker has passed it, and this
  * page offers for download, and shows in the viewer, only files it was handed.
  */
-import { makePrintCopy } from './producer/print-copy';
 import { ProducerError, runChangedPages, runComparison, runPdf, type FlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
 import { buildRedline, clear, contentOf, fit, layOut, showPages, type PagesView, type RedlineModel } from './app/redline-view';
-import { containsTrackedChanges, mainTextSize, refusalFor, TRACKED_NOTICE } from './app/validate';
-import { OUTPUT_NAME, reportAsText, type CheckReport } from './checker';
+import { invalidDocxMessage, refusalForMeta, TRACKED_NOTICE } from './app/validate-meta';
+import { OUTPUT_NAME, reportAsText, type CheckReport } from './checker/report';
 import { CheckerClient } from './checker/checker-client';
 import { CompareClient } from './producer/compare-client';
 
@@ -26,6 +25,12 @@ const setHidden = (id: string, hidden: boolean): void => void document.getElemen
 type Role = 'original' | 'modified';
 type Format = 'pdf' | 'pdf-changed' | 'static' | 'tracked';
 type Stage = 'idle' | 'loading' | 'done';
+interface ChosenFile {
+  file: File;
+  bytes: Uint8Array;
+  hasTrackedChanges: boolean;
+  mainTextBytes: number;
+}
 const ROLES = ['original', 'modified'] as const;
 const FORMATS = ['pdf', 'pdf-changed', 'static', 'tracked'] as const;
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -34,7 +39,7 @@ const PDF_ENDPOINT = '/api/pdf';
 const MIN_CREATING_MS = 600;
 
 const inputs = { original: element<HTMLInputElement>('original'), modified: element<HTMLInputElement>('modified') };
-const chosen: { original?: File; modified?: File } = {};
+const chosen: { original?: ChosenFile; modified?: ChosenFile } = {};
 const createButton = element<HTMLButtonElement>('create');
 const createAgain = element<HTMLButtonElement>('create-again');
 const status = element<HTMLParagraphElement>('status');
@@ -128,7 +133,7 @@ function render(): void {
   const done = stage === 'done';
   const loading = stage === 'loading';
   for (const role of ROLES) {
-    const file = chosen[role];
+    const file = chosen[role]?.file;
     setHidden(`pick-${role}`, !!file);
     setHidden(`file-${role}`, !file);
     element(`name-${role}`).textContent = file ? baseName(file) : '';
@@ -148,7 +153,7 @@ function render(): void {
   element<HTMLButtonElement>('new-redline').disabled = running;
 
   const shown = done && !!model;
-  element('viewer-title').textContent = stage === 'idle' || !chosen.modified ? 'new redline' : baseName(chosen.modified);
+  element('viewer-title').textContent = stage === 'idle' || !chosen.modified ? 'new redline' : baseName(chosen.modified.file);
   setHidden('viewer-subtitle', !done);
   setHidden('viewer-tools', !shown);
   viewer.hidden = !shown;
@@ -208,10 +213,19 @@ async function choose(role: Role, file: File | undefined): Promise<void> {
   problem.textContent = '';
   // A file that cannot be compared is refused here, in plain English, and not kept.
   let refusal: string | undefined;
+  let entry: ChosenFile | undefined;
   validating++;
   render();
   try {
-    refusal = file ? await refusalFor({ name: file.name, size: file.size, bytes: async () => new Uint8Array(await file.arrayBuffer()) }, role) : undefined;
+    if (file) {
+      refusal = refusalForMeta(file, role);
+      if (!refusal) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const inspected = await producer.inspectUpload(bytes);
+        if (!inspected.valid) refusal = invalidDocxMessage(role);
+        else entry = { file, bytes, hasTrackedChanges: inspected.hasTrackedChanges, mainTextBytes: inspected.mainTextBytes };
+      }
+    }
   } catch {
     refusal = `${role === 'original' ? 'The original' : 'The modified document'} could not be read.`;
   } finally {
@@ -219,7 +233,7 @@ async function choose(role: Role, file: File | undefined): Promise<void> {
     render();
   }
   if (id !== choiceId[role] || running) return;
-  chosen[role] = refusal ? undefined : file;
+  chosen[role] = refusal ? undefined : entry;
   clearResults();
   setStage('idle');
   if (refusal) {
@@ -388,8 +402,8 @@ async function makePdf(): Promise<void> {
   try {
     const made = await runPdf(staticRedline, {
       convert: async (docx) => {
-        // The converter is given a copy prepared for it (print-copy.ts); the comparison is with the redline itself.
-        const copy = await makePrintCopy(docx);
+        // The converter is given a copy prepared for it in the worker (print-copy.ts); the comparison is with the redline itself.
+        const copy = await producer.makePrintCopy(docx);
         const response = await fetch(PDF_ENDPOINT, { method: 'POST', headers: { 'Content-Type': DOCX }, body: new Blob([copy.slice().buffer], { type: DOCX }) });
         if (!response.ok) throw new Error((await response.text()).slice(0, 200) || `the server answered ${response.status}`);
         return new Uint8Array(await response.arrayBuffer());
@@ -702,10 +716,14 @@ function onScroll(): void {
     const total = model.stops;
     const whole = pageScrolls();
     const origin = whole ? -window.scrollY : viewer.getBoundingClientRect().top - viewer.scrollTop;
-    positions ??= Array.from({ length: total }, (_, i) => {
-      const first = stopElements(i + 1)[0];
-      return first ? first.getBoundingClientRect().top - origin : Number.POSITIVE_INFINITY;
-    });
+    if (!positions) {
+      const firsts: Array<HTMLElement | undefined> = new Array(total);
+      for (const el of contentOf(doc).querySelectorAll<HTMLElement>('[data-chg]')) {
+        const chg = Number(el.dataset.chg);
+        if (chg >= 1 && chg <= total && !firsts[chg - 1] && !el.closest('[hidden]')) firsts[chg - 1] = el;
+      }
+      positions = firsts.map((first) => (first ? first.getBoundingClientRect().top - origin : Number.POSITIVE_INFINITY));
+    }
     const line = whole ? window.scrollY + window.innerHeight / 3 : viewer.scrollTop + viewer.clientHeight / 3;
     let nearest = 0;
     for (let i = 1; i < total; i++) if (Math.abs(positions[i]! - line) < Math.abs(positions[nearest]! - line)) nearest = i;
@@ -729,6 +747,13 @@ for (const target of [viewer, window]) {
 }
 new ResizeObserver(() => (positions = undefined)).observe(doc);
 
+/** Dark or light paper styling only; avoids rebuilding page-gap elements when toggled. */
+function applyPaper(): void {
+  element('page-dark').setAttribute('aria-pressed', String(paper === 'dark'));
+  element('page-light').setAttribute('aria-pressed', String(paper === 'light'));
+  doc.classList.toggle('rl-dark', paper === 'dark');
+}
+
 /** Which pages are shown, and on what paper. */
 function applyView(): void {
   const some = !!pages?.changed.length;
@@ -738,9 +763,7 @@ function applyView(): void {
   element<HTMLButtonElement>('pages-changed').disabled = !some;
   // The cover page comes with the changed pages; it is not counted as one of them.
   element('pages-changed-label').textContent = pages && some ? `changed pages · ${pages.changed.length} of ${pages.pages}` : 'changed pages';
-  element('page-dark').setAttribute('aria-pressed', String(paper === 'dark'));
-  element('page-light').setAttribute('aria-pressed', String(paper === 'light'));
-  doc.classList.toggle('rl-dark', paper === 'dark');
+  applyPaper();
   if (!pages) return;
   showPages(doc, pages, pagesShown);
   positions = undefined;
@@ -765,7 +788,7 @@ for (const [id, value] of [['page-dark', 'dark'], ['page-light', 'light']] as co
   element(id).addEventListener('click', () => {
     paper = value;
     remember('redline.paper', value);
-    applyView();
+    applyPaper();
   });
 }
 // Pages are shown at their real size, and shrink to fit a viewer narrower than a page.
@@ -821,9 +844,10 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
   }
   stopNow = model?.stops ? 1 : 0;
   ringed = !!model?.stops;
-  viewer.setAttribute('aria-label', `Redline of ${chosen.modified ? baseName(chosen.modified) : 'the document'}`);
+  viewer.setAttribute('aria-label', `Redline of ${chosen.modified ? baseName(chosen.modified.file) : 'the document'}`);
 }
 
+let nextComparisonId = 1;
 async function create(): Promise<void> {
   const { original, modified } = chosen;
   if (!original || !modified || running || validating > 0) return;
@@ -836,30 +860,20 @@ async function create(): Promise<void> {
   let stopCreateClock: () => void = () => {};
 
   try {
-    const refusal =
-      (await refusalFor({ name: original.name, size: original.size, bytes: async () => new Uint8Array(await original.arrayBuffer()) }, 'original')) ??
-      (await refusalFor({ name: modified.name, size: modified.size, bytes: async () => new Uint8Array(await modified.arrayBuffer()) }, 'modified'));
-    if (refusal) {
-      outcome = () => {
-        flowError.textContent = refusal;
-        flowError.hidden = false;
-        say('refused', refusal);
-      };
-      return;
-    }
     const when = new Date();
-    const names = { originalName: displayName(original.name), modifiedName: displayName(modified.name) };
-    const [originalBytes, modifiedBytes] = await Promise.all([original.arrayBuffer(), modified.arrayBuffer()]);
+    const names = { originalName: displayName(original.file.name), modifiedName: displayName(modified.file.name) };
     // An upload with tracked changes of its own is compared as if they had been accepted, and the user is told.
-    const [inOriginal, inModified] = await Promise.all([containsTrackedChanges(new Uint8Array(originalBytes)), containsTrackedChanges(new Uint8Array(modifiedBytes))]);
+    const inOriginal = original.hasTrackedChanges;
+    const inModified = modified.hasTrackedChanges;
     const trackedChangesIn: 'original' | 'modified' | 'both' | undefined = inOriginal && inModified ? 'both' : inOriginal ? 'original' : inModified ? 'modified' : undefined;
     const details = { ...names, comparedAt: formatComparedAt(when), trackedChangesIn };
-    stopCreateClock = startCreateClock(Math.max(await mainTextSize(new Uint8Array(originalBytes)), await mainTextSize(new Uint8Array(modifiedBytes))));
-    const result = await runComparison(new Uint8Array(originalBytes), new Uint8Array(modifiedBytes), details, {
+    const comparisonId = nextComparisonId++;
+    stopCreateClock = startCreateClock(Math.max(original.mainTextBytes, modified.mainTextBytes));
+    const result = await runComparison(original.bytes, modified.bytes, details, {
       produce: (a, b) => producer.compare(a, b),
       makeStatic: (tracked, source, info) => producer.makeStatic(tracked, source, info),
-      checkTracked: (input) => checker.checkTrackedChanges(input),
-      checkStatic: (input) => checker.checkStaticRedline(input),
+      checkTracked: (input) => checker.checkTrackedChanges(input, comparisonId),
+      checkStatic: (input) => checker.checkStaticRedline(input, comparisonId),
     });
     status.dataset.engineMs = String(Math.round(result.engineMs));
     await show(result, names, when);

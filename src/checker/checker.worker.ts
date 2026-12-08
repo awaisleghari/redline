@@ -3,10 +3,23 @@
  * The Checker's own Web Worker, separate from the one that produces outputs.
  * It receives the two uploads and an output as raw bytes and returns a report.
  */
-import { checkChangedPages, checkPdf, checkPdfComplete, checkStaticRedline, checkTrackedChanges } from './index';
+import { checkChangedPages, checkPdf, checkPdfComplete, checkStaticRedline, checkTrackedChanges, createUploadCache, type UploadCache } from './index';
 import type { ChangedPagesCheckRequest, CheckRequest, CheckResponse, PdfCheckRequest } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
+
+let cached: { comparisonId: number; uploads: UploadCache } | undefined;
+
+function uploadsFor(request: CheckRequest): UploadCache | undefined {
+  if (request.comparisonId === undefined) return undefined;
+  if (!cached || cached.comparisonId !== request.comparisonId) {
+    cached = {
+      comparisonId: request.comparisonId,
+      uploads: createUploadCache(new Uint8Array(request.original), new Uint8Array(request.modified)),
+    };
+  }
+  return cached.uploads;
+}
 
 self.addEventListener('message', async (event: MessageEvent<CheckRequest | PdfCheckRequest | ChangedPagesCheckRequest>) => {
   const request = event.data;
@@ -33,7 +46,12 @@ self.addEventListener('message', async (event: MessageEvent<CheckRequest | PdfCh
   if (request.type !== 'check-tracked-changes' && request.type !== 'check-static-redline') return;
   let response: CheckResponse;
   try {
-    const files = { original: new Uint8Array(request.original), modified: new Uint8Array(request.modified), output: new Uint8Array(request.output) };
+    const files = {
+      original: new Uint8Array(request.original),
+      modified: new Uint8Array(request.modified),
+      output: new Uint8Array(request.output),
+      uploads: uploadsFor(request),
+    };
     const report =
       request.type === 'check-tracked-changes'
         ? await checkTrackedChanges(files)
