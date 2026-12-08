@@ -146,3 +146,12 @@ export class DocxPackage {
     return actual;
   }
 }
+
+/** Whether a ZIP entry is an XML document/part (excluding [Content_Types].xml), compared case-insensitively. */
+export const isXmlPart = (partName: string): boolean => {
+  const lower = partName.toLowerCase();
+  return lower.endsWith('.xml') && lower !== '[content_types].xml';
+};
+
+/** Whether a ZIP entry is a relationships part (.rels), compared case-insensitively. */
+export const isRelsPart = (partName: string): boolean => partName.toLowerCase().endsWith('.rels');

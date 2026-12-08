@@ -176,7 +176,7 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
     'formatting changed': (p, part) => {
       const target = pick(wordyRuns(p, 6));
       if (!target) return false;
-      const { run, t, words } = target;
+      const { run, words } = target;
       const count = 1 + Math.floor(random() * 3);
       const at = 1 + Math.floor(random() * (words.length - count - 1));
       const doc = run.ownerDocument!;
@@ -208,7 +208,6 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
       parent.insertBefore(piece(middle, format), run);
       parent.insertBefore(piece(after), run);
       parent.removeChild(run);
-      void t;
       note('formatting changed', part, `${format}: ${middle}`);
       return true;
     },

@@ -238,7 +238,6 @@ function usesLookInPart(
   xml: string,
   styles: StyleSheet | undefined,
   skipDeleted: boolean,
-  targetColor: string,
   directMatches: (rPr: Element | undefined) => boolean,
   effectiveMatches: (look: { color?: string; strike: boolean; doubleUnderline: boolean; hidden: boolean }) => boolean,
 ): boolean {
@@ -279,18 +278,16 @@ function usesLookInPart(
     }
     return false;
   };
-  void targetColor;
   return walk(root, undefined);
 }
 
 /** Whether a part's own visible runs or paragraph marks carry red with a (single) strikethrough. */
 export function usesDeletionLook(xml: string, styles?: StyleSheet, skipDeleted = false): boolean {
-  if ((!/w:val="FF0000"/i.test(xml) && !styles?.hasColorHex(DELETED_COLOR.standard)) || (!/<w:strike\b/.test(xml) && !styles?.hasStrike)) return false;
+  if ((!/FF0000/i.test(xml) && !styles?.hasColorHex(DELETED_COLOR.standard)) || (!/<(?:[\w.-]+:)?strike\b/.test(xml) && !styles?.hasStrike)) return false;
   return usesLookInPart(
     xml,
     styles,
     skipDeleted,
-    DELETED_COLOR.standard,
     (rPr) => {
       if (!rPr) return false;
       const color = elementChildren(rPr).find((c) => isW(c, 'color'));
@@ -304,12 +301,11 @@ export function usesDeletionLook(xml: string, styles?: StyleSheet, skipDeleted =
 
 /** Whether a part's own visible runs or paragraph marks carry blue with a double underline. */
 export function usesInsertionLook(xml: string, styles?: StyleSheet, skipDeleted = false): boolean {
-  if ((!/w:val="0000FF"/i.test(xml) && !styles?.hasColorHex(INSERTED_COLOR.standard)) || (!/<w:u\b[^>]*w:val="double"/.test(xml) && !styles?.hasDoubleUnderline)) return false;
+  if ((!/0000FF/i.test(xml) && !styles?.hasColorHex(INSERTED_COLOR.standard)) || (!(/<(?:[\w.-]+:)?u\b/.test(xml) && /["']double["']/.test(xml)) && !styles?.hasDoubleUnderline)) return false;
   return usesLookInPart(
     xml,
     styles,
     skipDeleted,
-    INSERTED_COLOR.standard,
     (rPr) => {
       if (!rPr) return false;
       const color = elementChildren(rPr).find((c) => isW(c, 'color'));

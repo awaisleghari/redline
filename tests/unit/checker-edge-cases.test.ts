@@ -9,8 +9,11 @@ import { initialize } from 'docxodus/core';
 import { cmyk, grayscale, PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { checkStaticRedline, checkTrackedChanges } from '../../src/checker';
+import { unreadText } from '../../src/checker/completeness';
+import { leftoverTrackedChanges } from '../../src/checker/detail-checks';
 import { DocxPackage } from '../../src/checker/package';
 import { parsePdfColour, readPdf } from '../../src/checker/pdf';
+import { readStories } from '../../src/checker/stories';
 import { structureProblems } from '../../src/checker/structure';
 import { unzip, zip } from '../../src/common/zip';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
@@ -120,5 +123,54 @@ describe('Checker package, structure, PDF colour, and move pairing edge cases (B
     const staticOut = await makeStaticRedline(tracked, original, COVER);
     const report = await checkStaticRedline({ original, modified, output: staticOut.docx, ...COVER });
     expect(report.checks.filter((c) => !c.passed)).toEqual([]);
+  });
+
+  it('does not let uppercase .XML / .RELS parts bypass structure, leftover, or completeness checks and reads mixed-case word/Styles.xml in Producer (review fix)', async () => {
+    const pair = await buildPair(pairById('one-word-change'));
+    const origFiles = await unzip(pair.original);
+    const badDoc = decoder
+      .decode(origFiles.get('word/document.xml')!)
+      .replace('<w:p>', '<w:p xml:space="preserve"><w:ins w:id="99" w:author="x" w:date="2026-12-08T00:00:00Z"><w:r><w:t>Left</w:t></w:r></w:ins>');
+    const upperFiles = new Map<string, Uint8Array>();
+    for (const [name, bytes] of origFiles) {
+      if (name === 'word/document.xml') upperFiles.set('word/document.XML', encoder.encode(badDoc));
+      else if (name === 'word/_rels/document.xml.rels') upperFiles.set('word/_rels/document.XML.RELS', bytes);
+      else upperFiles.set(name, bytes);
+    }
+    // Unreferenced XML part with uppercase extension and dangling uppercase .RELS
+    upperFiles.set(
+      'word/extra.XML',
+      encoder.encode('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Unreferenced uppercase XML text</w:t></w:r></w:p><w:sectPr/></w:body></w:document>'),
+    );
+    upperFiles.set('word/_rels/missing.XML.RELS', encoder.encode('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'));
+
+    const pkg = await DocxPackage.open(await zip(upperFiles));
+    const problems = structureProblems(pkg);
+    expect(problems.some((p) => p.includes('something other than a piece of text'))).toBe(true);
+    expect(problems.some((p) => p.includes('missing.XML.RELS'))).toBe(true);
+    expect(leftoverTrackedChanges(pkg).length).toBeGreaterThan(0);
+    const unread = unreadText(pkg, [readStories(pkg, 'accepted')], 'output');
+    expect(unread.some((p) => p.includes('word/extra.XML'))).toBe(true);
+
+    // Producer makeStaticRedline must also read mixed-case word/Styles.xml so style-inherited colour collisions trigger magenta consistently with Checker:
+    const styledOrigFiles = await unzip(pair.original);
+    const reCased = new Map<string, Uint8Array>();
+    for (const [name, bytes] of styledOrigFiles) {
+      if (name === 'word/styles.xml') {
+        const s = decoder
+          .decode(bytes)
+          .replace('</w:styles>', '<w:style w:type="character" w:styleId="BlueDbl"><w:name w:val="BlueDbl"/><w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:style></w:styles>');
+        reCased.set('word/Styles.xml', encoder.encode(s));
+      } else if (name === 'word/document.xml') {
+        reCased.set(name, encoder.encode(decoder.decode(bytes).replace('</w:body>', '<w:p><w:r><w:rPr><w:rStyle w:val="BlueDbl"/></w:rPr><w:t>Styled blue.</w:t></w:r></w:p></w:body>')));
+      } else {
+        reCased.set(name, bytes);
+      }
+    }
+    const styledMixedOriginal = await zip(reCased);
+    const tracked = await produceTrackedChanges(pair.original, pair.modified);
+    const staticOut = await makeStaticRedline(tracked, styledMixedOriginal, COVER);
+    const outFiles = await unzip(staticOut.docx);
+    expect(decoder.decode(outFiles.get('word/document.xml')!)).toContain('w:val="AA00AA"');
   });
 });

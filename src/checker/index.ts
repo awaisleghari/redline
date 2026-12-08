@@ -15,7 +15,7 @@ import { DELETED_COLOUR, FORMAT, INSERTED_COLOUR, Styles, usesDeletionLook, uses
 import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, unshownParagraphMarks, formatMarksFailure, formattingFailure, leftoverTrackedChanges, numberingFailure, oldNumberFailure, otherFormsFailure } from './detail-checks';
 import { alignLayoutNotes, type Aligned } from './layout-notes';
 import { foldSpacesAtNotedBreaks } from './break-notes';
-import { DocxPackage, PackageError } from './package';
+import { DocxPackage, isXmlPart, PackageError } from './package';
 import { compareChangedPages, marginsOf } from './changed-pages';
 import { isBlank, PdfError, readPdf } from './pdf';
 import { comparePdf, type PdfCheckResult } from './pdf-check';
@@ -365,7 +365,7 @@ function usesLookIn(upload: DocxPackage, usesLook: (root: XmlElement, styles?: S
   const styles = new Styles(upload, main);
   const referenced = new Set([...upload.relationshipsOfType(main, 'header'), ...upload.relationshipsOfType(main, 'footer')].filter((r) => referencedIn(upload.xml(main), r.id)).map((r) => r.partName));
   for (const partName of upload.partNames) {
-    if (!partName.endsWith('.xml') || partName === '[Content_Types].xml') continue;
+    if (!isXmlPart(partName)) continue;
     const root = upload.xml(partName);
     if (root.ns !== NS.w || !['document', 'hdr', 'ftr', 'footnotes', 'endnotes', 'comments'].includes(root.name)) continue;
     if ((root.name === 'hdr' || root.name === 'ftr') && !referenced.has(partName)) continue;

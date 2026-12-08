@@ -20,6 +20,7 @@ import { repairSectionReferences } from '../../src/producer/repair-section-refer
 import { compareDocuments } from 'docxodus/core';
 import { repairNotes } from '../../src/producer/repair-notes';
 import { repairParagraphProperties } from '../../src/producer/repair-paragraphs';
+import { usesDeletionLook, usesInsertionLook } from '../../src/producer/static-redline';
 import { unwrapRowControls, unwrapRowControlsInPart } from '../../src/producer/unwrap-row-controls';
 import { withBlueDoubleUnderline, withCellsInContentControls, withGlossary, withInk, withNestedTable, withSvgPicture, SVG_PICTURE, withParagraphsAtCellEnd, withRedStrikethrough, withClauseStyle, withRowsInContentControls, withNumberedClausesInCell, withDocumentWideSpaces, withNoteInTable, withSections } from '../fixtures/real-world';
 
@@ -745,6 +746,39 @@ describe('colour collision inherited through paragraph and character styles (B4)
     );
     const res3 = await bodyOf((await bothPass(pair.original, directHidden)).staticRedline);
     expect(res3).toContain('dark orange');
+  });
+
+  it('single-quoted attributes and non-w namespace prefixes agree between Producer and Checker for colour collisions (review fix)', async () => {
+    const WML = 'xmlns:wml="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const singleIns = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:color w:val='0000FF'/><w:u w:val='double'/></w:rPr><w:t>Single quoted blue.</w:t></w:r></w:p></w:body></w:document>`;
+    const singleDel = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:color w:val='FF0000'/><w:strike/></w:rPr><w:t>Single quoted red.</w:t></w:r></w:p></w:body></w:document>`;
+    const prefixIns = `<wml:document ${WML}><wml:body><wml:p><wml:r><wml:rPr><wml:color wml:val="0000FF"/><wml:u wml:val="double"/></wml:rPr><wml:t>Prefixed blue.</wml:t></wml:r></wml:p></wml:body></wml:document>`;
+    const prefixDel = `<wml:document ${WML}><wml:body><wml:p><wml:r><wml:rPr><wml:color wml:val="FF0000"/><wml:strike/></wml:rPr><wml:t>Prefixed red.</wml:t></wml:r></wml:p></wml:body></wml:document>`;
+
+    expect(usesInsertionLook(singleIns)).toBe(true);
+    expect(usesDeletionLook(singleDel)).toBe(true);
+    expect(usesInsertionLook(prefixIns)).toBe(true);
+    expect(usesDeletionLook(prefixDel)).toBe(true);
+
+    // End-to-end: an un-tracked upload using single-quoted attributes or a non-w prefix triggers magenta / dark orange cleanly:
+    const pair = await buildPair(pairById('several-changes'));
+    const addSingle = (xml: string): string =>
+      xml.replace('<w:p>', `<w:p><w:r><w:rPr><w:color w:val='0000FF'/><w:u w:val='double'/></w:rPr><w:t>Ref blue.</w:t></w:r></w:p><w:p>`);
+    const origSingle = await editPart(pair.original, /^word\/document\.xml$/, addSingle);
+    const modSingle = await editPart(pair.modified, /^word\/document\.xml$/, addSingle);
+    const trackedSingle = await produceTrackedChanges(origSingle, modSingle);
+    const madeSingle = await makeStaticRedline(trackedSingle, origSingle, COVER);
+    expect(await bodyOf(madeSingle.docx)).toContain('magenta');
+    expect(await failed(checkStaticRedline({ original: origSingle, modified: modSingle, output: madeSingle.docx, ...COVER }))).toEqual([]);
+
+    const addPrefix = (xml: string): string =>
+      xml.replace('<w:p>', `<wml:p ${WML}><wml:r><wml:rPr><wml:color wml:val='FF0000'/><wml:strike/></wml:rPr><wml:t>Ref red.</wml:t></wml:r></wml:p><w:p>`);
+    const origPrefix = await editPart(pair.original, /^word\/document\.xml$/, addPrefix);
+    const modPrefix = await editPart(pair.modified, /^word\/document\.xml$/, addPrefix);
+    const trackedPrefix = await produceTrackedChanges(origPrefix, modPrefix);
+    const madePrefix = await makeStaticRedline(trackedPrefix, origPrefix, COVER);
+    expect(await bodyOf(madePrefix.docx)).toContain('dark orange');
+    expect(await failed(checkStaticRedline({ original: origPrefix, modified: modPrefix, output: madePrefix.docx, ...COVER }))).toEqual([]);
   });
 });
 

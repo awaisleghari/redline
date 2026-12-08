@@ -5,7 +5,7 @@
  */
 import { NS } from '../common/namespaces';
 import { describeFormat, FORMAT, FORMAT_MASK, STANDARD_COLOURS, staticKindOf, type ChangeColours, type StaticKind } from './formatting';
-import type { DocxPackage } from './package';
+import { isXmlPart, type DocxPackage } from './package';
 import type { CheckFailure } from './report';
 import { CHAR, FORM_READING, isStructureMark, linkAt, STATIC_STYLE, type Para, type Story } from './stories';
 import { attribute, child, descendants, is, type XmlElement } from './xml';
@@ -200,7 +200,7 @@ const TRACKED_ELEMENTS = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'delText',
 export function leftoverTrackedChanges(pkg: DocxPackage): string[] {
   const found: string[] = [];
   for (const partName of pkg.partNames) {
-    if (!partName.endsWith('.xml') || partName === '[Content_Types].xml') continue;
+    if (!isXmlPart(partName)) continue;
     const root = pkg.xml(partName);
     if (root.ns !== W) continue;
     const names = new Set<string>();
@@ -278,7 +278,7 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
   };
 
   for (const partName of pkg.partNames) {
-    if (!partName.endsWith('.xml') || partName === '[Content_Types].xml') continue;
+    if (!isXmlPart(partName)) continue;
     const root = pkg.xml(partName);
     if (root.ns !== W || !['document', 'hdr', 'ftr', 'footnotes', 'endnotes', 'comments'].includes(root.name)) continue;
 
