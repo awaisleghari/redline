@@ -382,9 +382,17 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
           const piece = pieceOf[n];
           if (char.artifact) {
             furniture.push(char);
-            if (previous) drawnAfter.set(previous, [...(drawnAfter.get(previous) ?? []), char]);
+            if (previous) {
+              let list = drawnAfter.get(previous);
+              if (!list) drawnAfter.set(previous, (list = []));
+              list.push(char);
+            }
           } else if (piece === undefined) loose.push(char);
-          else byPiece.set(piece, [...(byPiece.get(piece) ?? []), char]);
+          else {
+            let list = byPiece.get(piece);
+            if (!list) byPiece.set(piece, (list = []));
+            list.push(char);
+          }
           if (!char.artifact) previous = char;
         });
         const text: PdfChar[] = [];

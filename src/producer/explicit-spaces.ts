@@ -73,13 +73,13 @@ export function makeSpacesExplicitInPart(xml: string): string {
   return last === 0 ? xml : out + xml.slice(last);
 }
 
-export async function makeSpacesExplicit(docx: Uint8Array): Promise<Uint8Array> {
-  const files = await unzip(docx);
+/** Make spaces explicit inside an already-unzipped package map; returns whether any part changed. */
+export function makeSpacesExplicitInFiles(files: Map<string, Uint8Array>): boolean {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let changed = false;
   for (const [name, bytes] of files) {
-    if (!name.endsWith('.xml') || name === '[Content_Types].xml') continue;
+    if (!/\.xml$/i.test(name) || name.toLowerCase() === '[content_types].xml') continue;
     const xml = decoder.decode(bytes);
     const explicit = makeSpacesExplicitInPart(xml);
     if (explicit !== xml) {
@@ -87,5 +87,10 @@ export async function makeSpacesExplicit(docx: Uint8Array): Promise<Uint8Array> 
       changed = true;
     }
   }
-  return changed ? zip(files) : docx;
+  return changed;
+}
+
+export async function makeSpacesExplicit(docx: Uint8Array): Promise<Uint8Array> {
+  const files = await unzip(docx);
+  return makeSpacesExplicitInFiles(files) ? zip(files) : docx;
 }

@@ -11,13 +11,22 @@ interface Pending {
 const copy = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
 
 export class CheckerClient {
-  private readonly worker: Worker;
+  private worker: Worker | undefined;
   private readonly pending = new Map<number, Pending>();
+  private readonly createWorker: () => Worker;
+  private disposed = false;
   private nextId = 1;
 
-  constructor() {
-    this.worker = new Worker(new URL('./checker.worker.ts', import.meta.url), { type: 'module', name: 'redline-checker' });
-    this.worker.onmessage = (event: MessageEvent<CheckResponse>) => {
+  constructor(
+    createWorker: () => Worker = () => new Worker(new URL('./checker.worker.ts', import.meta.url), { type: 'module', name: 'redline-checker' }),
+  ) {
+    this.createWorker = createWorker;
+    this.worker = this.attach(createWorker());
+  }
+
+  private attach(worker: Worker): Worker {
+    worker.onmessage = (event: MessageEvent<CheckResponse>) => {
+      if (this.worker !== worker) return;
       const response = event.data;
       const waiting = this.pending.get(response.id);
       if (!waiting) return;
@@ -25,66 +34,86 @@ export class CheckerClient {
       if (response.type === 'checked') waiting.resolve(response.report);
       else waiting.reject(new Error(response.message));
     };
-    this.worker.onerror = (event) => {
-      const error = new Error(event.message || 'The checker stopped unexpectedly.');
-      for (const waiting of this.pending.values()) waiting.reject(error);
-      this.pending.clear();
+    const handleCrash = (message: string): void => {
+      if (this.worker !== worker) return;
+      this.worker = undefined;
+      worker.terminate();
+      this.rejectAll(new Error(message));
     };
+    worker.onerror = (event) => handleCrash(event.message || 'The checker stopped unexpectedly.');
+    worker.onmessageerror = () => handleCrash('The checker returned an unreadable reply.');
+    return worker;
   }
 
-  checkTrackedChanges(input: CheckInput): Promise<CheckReport> {
-    return this.send({ type: 'check-tracked-changes', id: this.nextId++, original: copy(input.original), modified: copy(input.modified), output: copy(input.output) });
+  private rejectAll(error: Error): void {
+    for (const waiting of this.pending.values()) waiting.reject(error);
+    this.pending.clear();
   }
 
-  checkStaticRedline(input: StaticCheckInput): Promise<CheckReport> {
-    return this.send({
+  private sendRequest(request: CheckRequest | PdfCheckRequest | ChangedPagesCheckRequest, transfer: Transferable[]): Promise<CheckReport> {
+    if (this.disposed) return Promise.reject(new Error('The checker client has been stopped.'));
+    const worker = (this.worker ??= this.attach(this.createWorker()));
+    return new Promise<CheckReport>((resolve, reject) => {
+      this.pending.set(request.id, { resolve, reject });
+      try {
+        worker.postMessage(request, transfer);
+      } catch (error) {
+        this.pending.delete(request.id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  async checkTrackedChanges(input: CheckInput, comparisonId?: number): Promise<CheckReport> {
+    const request: CheckRequest = {
+      type: 'check-tracked-changes',
+      id: this.nextId++,
+      comparisonId,
+      original: copy(input.original),
+      modified: copy(input.modified),
+      output: copy(input.output),
+    };
+    return this.sendRequest(request, [request.original, request.modified, request.output]);
+  }
+
+  async checkStaticRedline(input: StaticCheckInput, comparisonId?: number): Promise<CheckReport> {
+    const request: CheckRequest = {
       type: 'check-static-redline',
       id: this.nextId++,
+      comparisonId,
       original: copy(input.original),
       modified: copy(input.modified),
       output: copy(input.output),
       originalName: input.originalName,
       modifiedName: input.modifiedName,
       comparedAt: input.comparedAt,
-    });
+    };
+    return this.sendRequest(request, [request.original, request.modified, request.output]);
   }
 
   /** The word-for-word comparison of a PDF with its redline (reads the structure LibreOffice writes). */
-  checkPdf(input: PdfCheckInput): Promise<CheckReport> {
-    return this.sendPdf('check-pdf', input);
+  async checkPdf(input: PdfCheckInput): Promise<CheckReport> {
+    const request: PdfCheckRequest = { type: 'check-pdf', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
+    return this.sendRequest(request, [request.staticRedline, request.pdf]);
   }
 
   /** Is all of the redline's text in the PDF? */
-  checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
-    return this.sendPdf('check-pdf-complete', input);
+  async checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
+    const request: PdfCheckRequest = { type: 'check-pdf-complete', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
+    return this.sendRequest(request, [request.staticRedline, request.pdf]);
   }
 
   /** Does the changed-pages PDF hold every page on which a change is marked, and only true pages of the PDF? */
-  checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
+  async checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
     const request: ChangedPagesCheckRequest = { type: 'check-changed-pages', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf), changedPages: copy(input.changedPages) };
-    return new Promise<CheckReport>((resolve, reject) => {
-      this.pending.set(request.id, { resolve, reject });
-      this.worker.postMessage(request, [request.staticRedline, request.pdf, request.changedPages]);
-    });
-  }
-
-  private sendPdf(type: PdfCheckRequest['type'], input: PdfCheckInput): Promise<CheckReport> {
-    const request: PdfCheckRequest = { type, id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
-    return new Promise<CheckReport>((resolve, reject) => {
-      this.pending.set(request.id, { resolve, reject });
-      this.worker.postMessage(request, [request.staticRedline, request.pdf]);
-    });
-  }
-
-  private send(request: CheckRequest): Promise<CheckReport> {
-    const id = request.id;
-    return new Promise<CheckReport>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.worker.postMessage(request, [request.original, request.modified, request.output]);
-    });
+    return this.sendRequest(request, [request.staticRedline, request.pdf, request.changedPages]);
   }
 
   terminate(): void {
-    this.worker.terminate();
+    this.disposed = true;
+    const worker = this.worker;
+    this.worker = undefined;
+    worker?.terminate();
+    this.rejectAll(new Error('The checker client has been stopped.'));
   }
 }

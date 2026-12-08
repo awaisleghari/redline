@@ -81,9 +81,8 @@ export function renameInPart(xml: string, renamed: Map<string, string>): string 
   );
 }
 
-/** The document with engine-style relationship names replaced. A document without any is returned as the very same bytes. */
-export async function freshRelationshipIds(docx: Uint8Array): Promise<Uint8Array> {
-  const files = await unzip(docx);
+/** Replace engine-style relationship names inside an already-unzipped package map; returns whether any part changed. */
+export function freshRelationshipIdsInFiles(files: Map<string, Uint8Array>): boolean {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let changed = false;
@@ -101,5 +100,11 @@ export async function freshRelationshipIds(docx: Uint8Array): Promise<Uint8Array
     files.set(partName, encoder.encode(renameInPart(decoder.decode(part), renamed)));
     changed = true;
   }
-  return changed ? zip(files) : docx;
+  return changed;
+}
+
+/** The document with engine-style relationship names replaced. A document without any is returned as the very same bytes. */
+export async function freshRelationshipIds(docx: Uint8Array): Promise<Uint8Array> {
+  const files = await unzip(docx);
+  return freshRelationshipIdsInFiles(files) ? zip(files) : docx;
 }

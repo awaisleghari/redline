@@ -34,13 +34,27 @@ export interface ChangedPagesRequest {
   staticRedline: ArrayBuffer;
 }
 
-export type ProducerRequest = CompareRequest | StaticRequest | RenderRequest | ChangedPagesRequest;
+export interface InspectUploadRequest {
+  type: 'inspect-upload';
+  id: number;
+  bytes: ArrayBuffer;
+}
+
+export interface PrintCopyRequest {
+  type: 'make-print-copy';
+  id: number;
+  docx: ArrayBuffer;
+}
+
+export type ProducerRequest = CompareRequest | StaticRequest | RenderRequest | ChangedPagesRequest | InspectUploadRequest | PrintCopyRequest;
 
 export type ProducerResponse =
   | { type: 'compared'; id: number; trackedChanges: ArrayBuffer; engineMs: number }
   | { type: 'static-made'; id: number; staticRedline: ArrayBuffer; counts: { insertions: number; deletions: number; moves: number; formattingChanges: number } }
   | { type: 'rendered'; id: number; html: string }
   | { type: 'changed-pages-made'; id: number; pdf: ArrayBuffer; kept: number[]; total: number }
+  | { type: 'upload-inspected'; id: number; valid: boolean; hasTrackedChanges: boolean; mainTextBytes: number }
+  | { type: 'print-copy-made'; id: number; docx: ArrayBuffer }
   | { type: 'failed'; id: number; message: string };
 
 /** Author name given to the engine; each kind of change is then relabelled (see label-authors.ts). */

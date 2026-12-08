@@ -416,18 +416,37 @@ const pageBoxes = (root: ParentNode): HTMLElement[] => Array.from(root.querySele
  * cuts off at the foot. Such a page is made as long as its words need, so that all of them can be read, and its
  * label says so. (Whatever is fixed to the foot of the page, the footer and the footnotes, moves down with the foot.)
  */
-function lengthen(box: HTMLElement): boolean {
+interface LengthenPlan {
+  box: HTMLElement;
+  content: HTMLElement;
+  parts: Array<{ part: HTMLElement; top: number }>;
+  contentHeight: number;
+  boxHeight: number;
+}
+
+function measureLengthen(box: HTMLElement): LengthenPlan | undefined {
   const content = box.querySelector<HTMLElement>(':scope > .page-content');
-  if (!content) return false;
+  if (!content) return undefined;
   const extra = content.scrollHeight - content.clientHeight;
-  if (extra <= 2) return false;
+  if (extra <= 2) return undefined;
   const foot = content.offsetTop + content.offsetHeight;
+  const parts: Array<{ part: HTMLElement; top: number }> = [];
   for (const part of Array.from(box.children) as HTMLElement[]) {
-    if (part !== content && part.style.top && part.style.top !== 'auto' && part.offsetTop >= foot - 1) part.style.top = `${part.offsetTop + extra}px`;
+    if (part !== content && part.style.top && part.style.top !== 'auto' && part.offsetTop >= foot - 1) parts.push({ part, top: part.offsetTop + extra });
   }
-  content.style.height = `${content.getBoundingClientRect().height + extra}px`;
-  box.style.height = `${box.getBoundingClientRect().height + extra}px`;
-  return true;
+  return {
+    box,
+    content,
+    parts,
+    contentHeight: content.getBoundingClientRect().height + extra,
+    boxHeight: box.getBoundingClientRect().height + extra,
+  };
+}
+
+function applyLengthen(plan: LengthenPlan): void {
+  for (const { part, top } of plan.parts) part.style.top = `${top}px`;
+  plan.content.style.height = `${plan.contentHeight}px`;
+  plan.box.style.height = `${plan.boxHeight}px`;
 }
 
 /**
@@ -461,8 +480,8 @@ export async function layOut(host: HTMLElement, model: RedlineModel): Promise<Pa
   const changed: number[] = [];
   const repeats: number[] = [];
   const shown = new Set<string>();
-  boxes.forEach((box, index) => {
-    box.dataset.page = String(index + 1);
+  // Batch all DOM measurements before any DOM mutations to avoid per-page style recalculations and reflows.
+  const plans = boxes.map((box, index) => {
     if (index > 0) {
       const inText = Array.from(box.querySelectorAll<HTMLElement>(`:is(${MARKS}):not([data-legend])`)).some((mark) => !mark.closest(RUNNING));
       const running = runningChanges(box);
@@ -471,11 +490,16 @@ export async function layOut(host: HTMLElement, model: RedlineModel): Promise<Pa
       if (inText || fresh) changed.push(index + 1);
       else if (running.length > 0) repeats.push(index + 1);
     }
+    return { box, index, lengthenPlan: measureLengthen(box) };
+  });
+  for (const { box, index, lengthenPlan } of plans) {
+    box.dataset.page = String(index + 1);
+    if (lengthenPlan) applyLengthen(lengthenPlan);
     const label = document.createElement('div');
     label.className = 'rl-pagelabel';
-    label.textContent = `page ${index + 1} of ${boxes.length}${lengthen(box) ? ' · longer than the paper, so that nothing on it is cut off' : ''}`;
+    label.textContent = `page ${index + 1} of ${boxes.length}${lengthenPlan ? ' · longer than the paper, so that nothing on it is cut off' : ''}`;
     box.after(label);
-  });
+  }
   fit(host);
   return { pages: boxes.length, changed, repeats };
 }
@@ -532,4 +556,14 @@ export function showPages(host: HTMLElement, view: PagesView, which: 'all' | 'ch
     else close();
   });
   close();
+}
+
+/** Compute the vertical Y position (or Infinity if no visible element exists) for every stop 1..total in one scan. */
+export function measureStopPositions(elements: Iterable<HTMLElement>, total: number, origin: number): number[] {
+  const firsts = new Array<HTMLElement | undefined>(total).fill(undefined);
+  for (const el of elements) {
+    const chg = Number(el.dataset.chg);
+    if (chg >= 1 && chg <= total && !firsts[chg - 1] && !el.closest('[hidden]')) firsts[chg - 1] = el;
+  }
+  return firsts.map((first) => (first ? first.getBoundingClientRect().top - origin : Number.POSITIVE_INFINITY));
 }

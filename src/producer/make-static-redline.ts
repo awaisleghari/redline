@@ -6,7 +6,7 @@
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import { NS } from '../common/namespaces';
 import { unzip, zip } from '../common/zip';
-import { acceptTrackedChanges, hasTrackedChanges } from './accept-changes';
+import { acceptTrackedChangesInFiles, hasTrackedChangesInFiles } from './accept-changes';
 import { dropUnusedHeadersAndFooters } from './drop-unused-headers';
 import { coverPageXml, coverStylesXml, type CoverPageContent } from './cover-page';
 import { readOriginal, relationshipTargets, StyleSheet } from './original-reader';
@@ -199,7 +199,9 @@ function removeChangeRecords(xml: string): string {
 export async function makeStaticRedline(trackedChanges: Uint8Array, original: Uint8Array, options: StaticRedlineOptions): Promise<StaticRedline> {
   // The original document: the formatting its text had, and its clause numbers.
   // Tracked changes already in the original count as accepted: its formatting and numbering are read from the accepted copy.
-  const originalFiles = await unzip(await acceptTrackedChanges(original));
+  const originalFiles = await unzip(original, (name) => /\.(xml|rels)$/i.test(name));
+  const originalHadTracked = hasTrackedChangesInFiles(originalFiles);
+  acceptTrackedChangesInFiles(originalFiles);
   // Headers and footers that no section refers to are not document content (and are not in the tracked-changes file either).
   dropUnusedHeadersAndFooters(originalFiles);
   const origTypesKey = findPart(originalFiles, '[Content_Types].xml');
@@ -250,9 +252,9 @@ export async function makeStaticRedline(trackedChanges: Uint8Array, original: Ui
   }
 
   const stated = options.trackedChangesIn;
-  const trackedChangesIn = stated === 'original' || stated === 'modified' || stated === 'both' ? stated : stated === undefined && (await hasTrackedChanges(original)) ? 'original' : undefined;
+  const trackedChangesIn = stated === 'original' || stated === 'modified' || stated === 'both' ? stated : stated === undefined && originalHadTracked ? 'original' : undefined;
   const content: CoverPageContent = { originalName: options.originalName, modifiedName: options.modifiedName, comparedAt: options.comparedAt, ...counts, trackedChangesIn, alternativeInsertionColor, alternativeDeletionColor };
-  const settingsPart = [...files.keys()].find((name) => /(^|\/)settings\.xml$/.test(name));
+  const settingsPart = [...files.keys()].find((name) => /(^|\/)settings\.xml$/i.test(name));
   const facingPages = settingsPart !== undefined && /<w:(evenAndOddHeaders|mirrorMargins)(?![^>]*w:val="(0|false|off)")[^>]*>/.test(decoder.decode(files.get(settingsPart)!));
   converted.set(main, addCoverPage(converted.get(main)!, content, facingPages));
   for (const [part, xml] of converted) files.set(part, encoder.encode(xml));

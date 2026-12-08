@@ -51,7 +51,7 @@ export function partHasTrackedChanges(xml: string): boolean {
   return new RegExp(`<(?:${alternatives.join('|')})${TRACKED_NAMES}[\\s/>]`).test(text);
 }
 /** The parts looked at: everything under word/, including a template's building blocks. */
-const WORD_PART = /^word\/.+\.xml$/;
+const WORD_PART = /^word\/.+\.xml$/i;
 
 const isW = (node: Node | null | undefined, name?: string): node is El => !!node && node.nodeType === 1 && isWordNs((node as El).namespaceURI) && (name === undefined || (node as El).localName === name);
 const children = (element: El): El[] => {
@@ -160,16 +160,20 @@ export function acceptChangesInPart(xml: string): string {
   return new XMLSerializer().serializeToString(document);
 }
 
-/** Whether a Word file holds tracked changes in any of its parts. */
-export async function hasTrackedChanges(docx: Uint8Array): Promise<boolean> {
+/** Whether an already-unzipped package holds tracked changes in any of its Word parts. */
+export function hasTrackedChangesInFiles(files: Map<string, Uint8Array>): boolean {
   const decoder = new TextDecoder();
-  for (const [name, bytes] of await unzip(docx)) if (WORD_PART.test(name) && partHasTrackedChanges(decoder.decode(bytes))) return true;
+  for (const [name, bytes] of files) if (WORD_PART.test(name) && partHasTrackedChanges(decoder.decode(bytes))) return true;
   return false;
 }
 
-/** The upload with every tracked change accepted. An upload without tracked changes is returned as the very same bytes. */
-export async function acceptTrackedChanges(docx: Uint8Array): Promise<Uint8Array> {
-  const files = await unzip(docx);
+/** Whether a Word file holds tracked changes in any of its parts. */
+export async function hasTrackedChanges(docx: Uint8Array): Promise<boolean> {
+  return hasTrackedChangesInFiles(await unzip(docx, (name) => WORD_PART.test(name)));
+}
+
+/** Accept every tracked change inside an already-unzipped package map; returns whether any part changed. */
+export function acceptTrackedChangesInFiles(files: Map<string, Uint8Array>): boolean {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let changed = false;
@@ -182,5 +186,11 @@ export async function acceptTrackedChanges(docx: Uint8Array): Promise<Uint8Array
       changed = true;
     }
   }
-  return changed ? zip(files) : docx;
+  return changed;
+}
+
+/** The upload with every tracked change accepted. An upload without tracked changes is returned as the very same bytes. */
+export async function acceptTrackedChanges(docx: Uint8Array): Promise<Uint8Array> {
+  const files = await unzip(docx);
+  return acceptTrackedChangesInFiles(files) ? zip(files) : docx;
 }

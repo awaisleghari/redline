@@ -49,14 +49,13 @@ export function unwrapRowControlsInPart(xml: string): string {
   return changed ? new XMLSerializer().serializeToString(document) : xml;
 }
 
-/** The document with row-level content controls taken off. A document without any is returned as the very same bytes. */
-export async function unwrapRowControls(docx: Uint8Array): Promise<Uint8Array> {
-  const files = await unzip(docx);
+/** Take row-level content controls off inside an already-unzipped package map; returns whether any part changed. */
+export function unwrapRowControlsInFiles(files: Map<string, Uint8Array>): boolean {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let changed = false;
   for (const [name, bytes] of files) {
-    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(name)) continue;
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)) continue;
     const xml = decoder.decode(bytes);
     const unwrapped = unwrapRowControlsInPart(xml);
     if (unwrapped !== xml) {
@@ -64,5 +63,11 @@ export async function unwrapRowControls(docx: Uint8Array): Promise<Uint8Array> {
       changed = true;
     }
   }
-  return changed ? zip(files) : docx;
+  return changed;
+}
+
+/** The document with row-level content controls taken off. A document without any is returned as the very same bytes. */
+export async function unwrapRowControls(docx: Uint8Array): Promise<Uint8Array> {
+  const files = await unzip(docx);
+  return unwrapRowControlsInFiles(files) ? zip(files) : docx;
 }

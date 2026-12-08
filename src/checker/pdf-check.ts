@@ -843,7 +843,11 @@ export function comparePdf(reading: StoryReading, pdf: PdfReading): PdfCheckResu
   // character itself, in the change's colour.
   if (!colours) {
     const rulesOnPage = new Map<number, typeof pdf.rules>();
-    for (const rule of pdf.rules) rulesOnPage.set(rule.page, [...(rulesOnPage.get(rule.page) ?? []), rule]);
+    for (const rule of pdf.rules) {
+      let list = rulesOnPage.get(rule.page);
+      if (!list) rulesOnPage.set(rule.page, (list = []));
+      list.push(rule);
+    }
     const marked = (story: Story, expected: Expected, j: number): void => {
       if (colours) return;
       const char = chars[j]!;

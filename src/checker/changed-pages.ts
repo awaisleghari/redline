@@ -188,7 +188,9 @@ export function markedPages(full: PdfReading, colours: ChangeColours, margins: M
     for (const mark of running) if (!wasShown(mark)) shown.push(mark);
     for (const char of page.chars) {
       if (!running.some((mark) => onTheLineOf(char, mark, 6)) || wasPrinted(char)) continue;
-      printed.set(char.c, [...(printed.get(char.c) ?? []), char]);
+      let list = printed.get(char.c);
+      if (!list) printed.set(char.c, (list = []));
+      list.push(char);
     }
   });
   return result;

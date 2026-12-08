@@ -11,3 +11,13 @@
 # browser may keep them for good.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+# Self-hosted UI and look-alike font files do not change between deploys.
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# The .NET WASM engine files are unhashed filenames under /wasm/_framework/;
+# revalidate ETags so returning browsers never pair a new worker with stale WASM (SRI mismatch).
+/wasm/*
+  Cache-Control: public, max-age=0, must-revalidate
+
