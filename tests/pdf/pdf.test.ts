@@ -487,8 +487,8 @@ describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
     const signs = reading.chars.filter((char) => char.c === '¶' && char.page > 1);
     expect(signs.map((char) => char.color)).toEqual(['000000', '000000']);
     const printed = reading.chars.filter((char) => char.page > 1).map((char) => char.c).join('').replace(/\s+/g, '');
-    expect(printed).toContain('¶paragraphbreakadded');
-    expect(printed).toContain('¶paragraphbreakremoved');
+    expect(printed).toContain('¶breakadded');
+    expect(printed).toContain('¶breakremoved');
     expect(reading.chars.filter((char) => char.page > 1 && ['0000FF', 'FF0000', '008000'].includes(char.color))).toEqual([]);
     const pageOf = (words: string): number => {
       const pages = Array.from({ length: reading.pages }, (_, i) => i + 1).filter((n) => reading.chars.filter((char) => char.page === n).map((char) => char.c).join('').includes(words));
@@ -503,8 +503,8 @@ describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
     files.set('word/document.xml', new TextEncoder().encode(xml.replace(/<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/>(?:(?!<\/w:r>).)*<\/w:r>/g, '')));
     const lacking = await checkPdfComplete({ staticRedline: redline, pdf: await convert(await zip(files)) });
     expect(lacking.passed).toBe(false);
-    // (The two notes hold 42 letters and signs between them: exactly those are missed.)
-    expect(lacking.checks.find((c) => !c.passed)!.failure!.found).toMatch(/^42 fewer: /);
+    // (The two notes hold 24 letters and signs between them: exactly those are missed.)
+    expect(lacking.checks.find((c) => !c.passed)!.failure!.found).toMatch(/^24 fewer: /);
     // Changed pages: the cover page and the pages of the two notes, and nothing else is marked in the whole document.
     const made = await makeChangedPagesPdf(pdf, redline);
     expect(made.kept).toEqual([1, ...new Set(signs.map((char) => char.page))]);
