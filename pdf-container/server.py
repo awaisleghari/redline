@@ -9,12 +9,10 @@ Privacy rules (PLAN.md, "PDF step and privacy"):
   - nothing is logged: no file names, no contents, no sizes, no request lines;
   - the file is never given a name derived from the request.
 """
-import io
 import os
 import posixpath
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import threading
@@ -36,31 +34,10 @@ MAX_CHUNK_LINE = 4096
 MAX_TRAILER_LINES = 64
 HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
 
-# Which program converts: OnlyOffice's converter (the default) or LibreOffice. Both are installed; this one
-# setting chooses. Owner's decision, 2 December 2026, after both were run on 86 real contracts: OnlyOffice, with
-# LibreOffice kept ready. To go back: set CONVERTER=libreoffice for the container (wrangler.jsonc, and here).
-CONVERTER = os.environ.get("CONVERTER", "onlyoffice").strip().lower()
-if CONVERTER not in ("onlyoffice", "libreoffice"):
-    raise SystemExit("CONVERTER must be onlyoffice or libreoffice")
+# OnlyOffice's converter (x2t) is the PDF converter (owner's decisions, 2 and 7 December 2026).
 X2T = "/var/www/onlyoffice/documentserver/server/FileConverter/bin/x2t"
-# The names the converting programs run under, for the count in GET /state.
-OFFICE_PROCESSES = (b"soffice", b"x2t")
-
-# LibreOffice settings written into each request's throwaway profile: never
-# update links, and never load a linked picture or file from anywhere (a
-# document must not be able to pull a file from this machine, or from the
-# internet, into its PDF). OnlyOffice's converter is held to the same rule by
-# keep_inside_file(), below.
-PROFILE_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
-<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
-<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
-<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
-<item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item>
-<item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Field" oor:op="fuse"><value>false</value></prop></item>
-<item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Chart" oor:op="fuse"><value>false</value></prop></item>
-</oor:items>
-"""
+# The name the converting program runs under, for the count in GET /state.
+OFFICE_PROCESSES = (b"x2t",)
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 # Converting is heavy; convert at most two documents at a time.
 SLOTS = threading.BoundedSemaphore(2)
@@ -159,8 +136,8 @@ def state() -> str:
     Three numbers and nothing else: how many conversions this copy of the
     converter has attempted since it started, how many files or folders it is
     holding that were not there when it started (or whose content has changed
-    since; shared memory counts too), and how many converter
-    processes (OnlyOffice's or LibreOffice's) are running. Between conversions the last two must be 0. No name,
+    since; shared memory counts too), and how many OnlyOffice converter
+    processes (x2t) are running. Between conversions the last two must be 0. No name,
     size or content of anything is reported.
     """
     office = 0
@@ -191,8 +168,7 @@ def state_detail() -> str:
     return f"before_first={before} since_first={lasting} where={where}"
 
 
-# For OnlyOffice's converter. LibreOffice is told by its settings (above) never to load a linked file. OnlyOffice's
-# converter has no such setting, and reads whatever a document's relationships point at: a picture or an imported
+# OnlyOffice's converter (x2t) reads whatever a document's relationships point at: a picture or an imported
 # chunk whose target is a path on this machine would be read and printed in the PDF (found by the independent
 # review of 2 December 2026). So before it sees a document, every relationship is parsed with a strict XML parser
 # (handling UTF-8, UTF-16 and numeric character references, and rejecting DTD/ENTITY declarations) and every
@@ -385,31 +361,12 @@ def convert_file(folder: str, raw_path: str) -> bytes:
     process = None
     try:
         source = os.path.join(folder, "in.docx")
-        if CONVERTER == "onlyoffice":
-            keep_inside_file(raw_path, source)
-            os.unlink(raw_path)
-        else:
-            os.replace(raw_path, source)
+        keep_inside_file(raw_path, source)
+        os.unlink(raw_path)
         # Everything the converter writes, including its own scratch files, goes inside the folder.
         private = {"HOME": folder, "TMPDIR": folder, "TMP": folder, "TEMP": folder, "XDG_RUNTIME_DIR": folder,
                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
-        if CONVERTER == "onlyoffice":
-            command = [X2T, source, os.path.join(folder, "in.pdf")]
-        else:
-            os.makedirs(os.path.join(folder, "profile", "user"))
-            with open(os.path.join(folder, "profile", "user", "registrymodifications.xcu"), "w", encoding="utf-8") as handle:
-                handle.write(PROFILE_SETTINGS)
-            command = [
-                "soffice",
-                "--headless", "--norestore", "--nolockcheck", "--nodefault", "--nofirststartwizard",
-                # A profile of its own inside the temporary folder: nothing is remembered between requests.
-                f"-env:UserInstallation=file://{folder}/profile",
-                # Read the file strictly as a Word document, whatever it claims to be.
-                "--infilter=MS Word 2007 XML",
-                "--convert-to", "pdf:writer_pdf_Export",
-                "--outdir", folder,
-                source,
-            ]
+        command = [X2T, source, os.path.join(folder, "in.pdf")]
         process = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -436,7 +393,7 @@ def convert_file(folder: str, raw_path: str) -> bytes:
                 process.wait(timeout=10)
             except Exception:
                 pass
-            # Wait until every process of that group has really gone (they hold files and a socket open until then).
+            # Wait until every process of that group has really gone.
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
                 try:
@@ -460,35 +417,6 @@ def convert(docx: bytes) -> bytes:
         shutil.rmtree(folder, ignore_errors=True)
         with ATTEMPTS_LOCK:
             ACTIVE_FOLDERS.discard(folder)
-        remove_dead_sockets()
-
-
-def remove_dead_sockets() -> None:
-    """
-    LibreOffice keeps a small socket file in /tmp while it runs and removes it
-    when it finishes normally. One that was stopped leaves its socket behind.
-    Delete every such socket that nothing is listening on any more (a socket
-    still in use belongs to a conversion that is running, and is left alone).
-    """
-    try:
-        names = [name for name in os.listdir(tempfile.gettempdir()) if name.startswith("OSL_PIPE_")]
-    except OSError:
-        return
-    for name in names:
-        path = os.path.join(tempfile.gettempdir(), name)
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        probe.settimeout(1)
-        try:
-            probe.connect(path)
-        except (ConnectionRefusedError, FileNotFoundError):
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-        except OSError:
-            pass
-        finally:
-            probe.close()
 
 
 def stream_body_to_file(rfile, dst_path: str, is_chunked: bool, content_length: int, conn=None) -> tuple:
@@ -699,7 +627,6 @@ class Handler(BaseHTTPRequestHandler):
                 shutil.rmtree(folder, ignore_errors=True)
                 with ATTEMPTS_LOCK:
                     ACTIVE_FOLDERS.discard(folder)
-                remove_dead_sockets()
         finally:
             SLOTS.release()
 

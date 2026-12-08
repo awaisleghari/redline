@@ -1,13 +1,14 @@
 /**
- * Deliberately wrong PDFs ("checking the Checker", check 9).
+ * Deliberately wrong PDFs ("checking the Checker").
  *
  * Each case damages the genuine static redline of a generated pair and has the
  * real converter turn the DAMAGED file into a PDF. That PDF is then checked
  * against the GENUINE static redline, so it stands for a conversion that went
- * wrong in one specific way. Every one must be refused.
+ * wrong in one specific way.
  */
-import type { CheckId } from '../../src/checker';
 import type { ZipEntries } from '../../src/common/zip';
+
+export type BrokenPdfExpectation = 'pdf-text' | 'pdf-colours';
 
 export interface BrokenPdfCase {
   id: string;
@@ -15,8 +16,8 @@ export interface BrokenPdfCase {
   pairId: string;
   /** Damage the static redline before it is converted. */
   damage: (files: ZipEntries) => void;
-  /** 'pdf-text', or 'pdf-colours' alone when every character is right but a colour is not. */
-  caughtBy: CheckId[];
+  /** Whether the damage alters printed text or only its marking colour. */
+  caughtBy: BrokenPdfExpectation[];
 }
 
 const decoder = new TextDecoder();
@@ -42,7 +43,7 @@ const PARA = (text: string): string => `<w:p><w:r><w:t xml:space="preserve">${te
 const SERVICES_START = 'The Supplier shall provide the Services with ';
 const PAYMENT = 'The Customer shall pay the Fees within thirty days of the date of each invoice.';
 const LAW = 'This Agreement is governed by the laws of England and Wales.';
-const TEXT: CheckId[] = ['pdf-text', 'pdf-colours'];
+const TEXT: BrokenPdfExpectation[] = ['pdf-text', 'pdf-colours'];
 
 export const BROKEN_PDF_CASES: BrokenPdfCase[] = [
   // ----- the words -----

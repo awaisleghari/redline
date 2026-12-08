@@ -285,13 +285,13 @@ describe('selective ZIP, upload inspection, UploadCache, and worker recovery (Ba
       }
       throw new Error('respawn failed');
     });
-    const first = c2.checkPdf({ staticRedline: new Uint8Array([1]), pdf: new Uint8Array([2]) });
+    const first = c2.checkPdfComplete({ staticRedline: new Uint8Array([1]), pdf: new Uint8Array([2]) });
     checkerWorker.emitError('boom');
     await expect(first).rejects.toThrow('boom');
 
     let checkerThrewSync = false;
     try {
-      await expect(c2.checkPdf({ staticRedline: new Uint8Array([1]), pdf: new Uint8Array([2]) })).rejects.toThrow('respawn failed');
+      await expect(c2.checkPdfComplete({ staticRedline: new Uint8Array([1]), pdf: new Uint8Array([2]) })).rejects.toThrow('respawn failed');
     } catch {
       checkerThrewSync = true;
     }

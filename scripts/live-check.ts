@@ -112,7 +112,7 @@ const awake = after.filter((line) => line !== 'asleep');
 result(after.length === 1 && awake.length === 1 && awake.every((line) => COUNTS.test(line)), 'the state report gives counts only');
 result(conversionsIn(after) - conversionsIn(before) >= made, `the converter now awake is the one that did these ${made} conversions`, `${conversionsIn(after) - conversionsIn(before)} more counted than before`);
 result(awake.every((line) => COUNTS.exec(line)?.[2] === '0'), 'after converting, the converter holds no file that was not there when it started');
-result(awake.every((line) => COUNTS.exec(line)?.[3] === '0'), 'after converting, no LibreOffice process is left running');
+result(awake.every((line) => COUNTS.exec(line)?.[3] === '0'), 'after converting, no converter process is left running');
 
 console.log(failures === 0 ? '\nAll live checks passed.' : `\n${failures} live check(s) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);

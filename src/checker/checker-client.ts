@@ -91,12 +91,6 @@ export class CheckerClient {
     return this.sendRequest(request, [request.original, request.modified, request.output]);
   }
 
-  /** The word-for-word comparison of a PDF with its redline (reads the structure LibreOffice writes). */
-  async checkPdf(input: PdfCheckInput): Promise<CheckReport> {
-    const request: PdfCheckRequest = { type: 'check-pdf', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
-    return this.sendRequest(request, [request.staticRedline, request.pdf]);
-  }
-
   /** Is all of the redline's text in the PDF? */
   async checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
     const request: PdfCheckRequest = { type: 'check-pdf-complete', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };

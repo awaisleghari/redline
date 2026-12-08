@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { initialize } from 'docxodus/core';
 import { runPdf } from '../../../src/app/flow';
-import { checkPdf, checkStaticRedline } from '../../../src/checker';
+import { checkPdfComplete, checkStaticRedline } from '../../../src/checker';
 import { acceptTrackedChanges } from '../../../src/producer/accept-changes';
 import { makeStaticRedline } from '../../../src/producer/make-static-redline';
 import { makePrintCopy } from '../../../src/producer/print-copy';
@@ -35,7 +35,7 @@ for (const file of readdirSync(folder!).filter((n) => n.toLowerCase().endsWith('
           if (!reply.ok) throw new Error((await reply.text()).slice(0, 200));
           return new Uint8Array(await reply.arrayBuffer());
         },
-        check: (input) => checkPdf(input),
+        check: (input) => checkPdfComplete(input),
       });
       row.status = status;
       row.offered = !!result.file;

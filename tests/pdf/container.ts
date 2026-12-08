@@ -23,10 +23,9 @@ function docker(args: string[], allowFailure = false): string {
 }
 
 /**
- * `converter`: which program the container converts with (its CONVERTER setting); left out, the container's own default,
- * as on the live site.
+ * Start the OnlyOffice PDF converter container (redline-pdf).
  */
-export async function startContainer(converter?: 'libreoffice' | 'onlyoffice'): Promise<void> {
+export async function startContainer(): Promise<void> {
   // Docker Hub sometimes refuses the base-image lookup for a moment ("429 Too Many Requests"); try again before giving up.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -39,7 +38,7 @@ export async function startContainer(converter?: 'libreoffice' | 'onlyoffice'): 
   }
   docker(['rm', '-f', CONTAINER_NAME], true);
   // Read-only file system with only memory-backed scratch space, and no route out to the internet from inside.
-  docker(['run', '-d', '--name', CONTAINER_NAME, '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/home/converter', ...(converter ? ['-e', `CONVERTER=${converter}`] : []), '-p', `127.0.0.1:${CONTAINER_PORT}:8080`, 'redline-pdf']);
+  docker(['run', '-d', '--name', CONTAINER_NAME, '--read-only', '--tmpfs', '/tmp', '--tmpfs', '/home/converter', '-p', `127.0.0.1:${CONTAINER_PORT}:8080`, 'redline-pdf']);
   for (let attempt = 0; attempt < 60; attempt++) {
     try {
       if ((await fetch(`http://127.0.0.1:${CONTAINER_PORT}/health`)).ok) return;
@@ -68,9 +67,9 @@ export const containerScratchFiles = (name = CONTAINER_NAME): string[] =>
     .split('\n')
     .filter(Boolean);
 
-/** Processes of LibreOffice still running in the container. */
+/** Processes of OnlyOffice's converter (x2t) still running in the container. */
 export const containerOfficeProcesses = (name = CONTAINER_NAME): string[] =>
-  execFileSync('docker', ['exec', '-u', '0', name, 'sh', '-c', 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done | grep "[s]office" || true'], { encoding: 'utf8' })
+  execFileSync('docker', ['exec', '-u', '0', name, 'sh', '-c', 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done | grep "[x]2t" || true'], { encoding: 'utf8' })
     .split('\n')
     .filter(Boolean);
 
@@ -92,11 +91,9 @@ export async function convertToPdf(docx: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-// Vitest global setup and teardown. The PDF tests' main container converts with LibreOffice: most of them prove
-// the word-for-word comparison (check 9), which reads LibreOffice's PDFs. OnlyOffice has its own tests, which start
-// a second container with that setting.
+// Vitest global setup and teardown. The main container runs OnlyOffice (x2t), matching production.
 export async function setup(): Promise<void> {
-  await startContainer('libreoffice');
+  await startContainer();
 }
 export function teardown(): void {
   stopContainer();

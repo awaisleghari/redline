@@ -1,7 +1,7 @@
 /**
  * Producer: the copy of the static redline that is sent to the PDF converter.
  *
- * The converter (OnlyOffice's, or LibreOffice) is not Word. It lays a Word file out again with its own engine, and in
+ * The converter (OnlyOffice) is not Word. It lays a Word file out again with its own engine, and in
  * known ways it then prints something other than what the file holds:
  *
  *   - it works out cross-references again when it opens the file, and prints "Error: Reference source not found"

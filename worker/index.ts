@@ -35,8 +35,7 @@ export class PdfConverter extends Container {
   // little is gained by keeping it awake, and every minute awake is paid for.
   sleepAfter = '1m';
   enableInternet = false;
-  // Which program converts is the container's own default (OnlyOffice's converter; see pdf-container/). To use
-  // LibreOffice, which is installed beside it, add here:  envVars = { CONVERTER: 'libreoffice' };
+  // OnlyOffice's converter (x2t) inside pdf-container/ performs the conversion.
 
   /** Ephemeral in-memory rate limiter (never persisted to storage, never wakes the container). */
   private readonly salt = crypto.randomUUID();

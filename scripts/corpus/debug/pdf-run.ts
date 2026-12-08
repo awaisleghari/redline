@@ -1,8 +1,8 @@
-// pdf-run.ts <folder> <results.jsonl>: for each contract, ordinary edits -> both Word files -> PDF (local converter) -> check 9.
+// pdf-run.ts <folder> <results.jsonl>: for each contract, ordinary edits -> both Word files -> PDF (local converter) -> checkPdfComplete.
 import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { initialize } from 'docxodus/core';
-import { checkPdf, checkStaticRedline } from '../../../src/checker';
+import { checkPdfComplete, checkStaticRedline } from '../../../src/checker';
 import { acceptTrackedChanges } from '../../../src/producer/accept-changes';
 import { makeStaticRedline } from '../../../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../../../src/producer/produce';
@@ -33,7 +33,7 @@ for (const file of readdirSync(folder!).filter((n) => /\.docx$/i.test(n)).sort()
       const pdf = new Uint8Array(await reply.arrayBuffer());
       row.pdfBytes = pdf.byteLength;
       const t1 = Date.now();
-      const report = await checkPdf({ staticRedline: made.docx, pdf });
+      const report = await checkPdfComplete({ staticRedline: made.docx, pdf });
       row.checkSeconds = (Date.now() - t1) / 1000;
       row.pdfPassed = report.passed;
       row.pdfFailures = report.checks.filter((c) => !c.passed).map((c) => ({ id: c.id, message: c.failure?.message, where: c.failure?.where, expected: String(c.failure?.expected ?? '').slice(0, 80), found: String(c.failure?.found ?? '').slice(0, 80) }));
