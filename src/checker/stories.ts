@@ -75,6 +75,8 @@ export interface Para {
   markKind?: StaticKind;
   /** The links in the paragraph: which characters of `text` each covers, and where it points. Absent when there are none. */
   links?: LinkSpan[];
+  /** In a static redline: true when this paragraph belongs to the cover page rather than the document. */
+  cover?: boolean;
   /**
    * In a static redline: the places in `text` (each the index of the character that follows) where a paragraph
    * break that a note stands for is joined in this reading. Ordinary spaces at exactly such a place are not
@@ -491,7 +493,7 @@ function linkedContent(node: XmlElement, context: Context): string {
         // compared between the files; the picture of them that the file carries alongside is read as a picture
         // (see alternateContentBranch).
         partsRead.add(rel.partName);
-        context.source.inks.push(fingerprint(pkg.entries.get(rel.partName)!));
+        context.source.inks.push(fingerprint(pkg.get(rel.partName)!));
         continue;
       }
       partsRead.add(rel.partName);
@@ -500,7 +502,7 @@ function linkedContent(node: XmlElement, context: Context): string {
       text += `⟦linked content: ${texts.join(' | ')}⟧`;
     } else {
       partsRead.add(rel.partName);
-      text += `⟦file ${fingerprint(pkg.entries.get(rel.partName)!)}⟧`;
+      text += `⟦file ${fingerprint(pkg.get(rel.partName)!)}⟧`;
     }
   }
   return text;
@@ -606,7 +608,7 @@ function inkIn(element: XmlElement, context: Context): string[] {
     const rel = pkg.relationships(part).find((r) => r.id === id);
     if (rel && !rel.external && rel.partName && /\.xml$/i.test(rel.partName) && pkg.has(rel.partName) && pkg.xml(rel.partName).ns === INK_NS) {
       partsRead.add(rel.partName);
-      found.push(fingerprint(pkg.entries.get(rel.partName)!));
+      found.push(fingerprint(pkg.get(rel.partName)!));
     }
   }
   for (const c of element.children) found.push(...inkIn(c, context));
@@ -1100,7 +1102,9 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
   if (markRemoved && !formatKind && ownNote && !rowKind) context.joins.push(context.pending.length);
   if (markRemoved) return; // this paragraph joins the next one in this view
   closeParagraph(context, number, removed, listed, numbering.bulletOf(numPr), markKind);
-  if (styles.hasLeaderTab(properties)) context.paragraphs[context.paragraphs.length - 1]!.leader = true;
+  const closed = context.paragraphs[context.paragraphs.length - 1]!;
+  if (styles.hasLeaderTab(properties)) closed.leader = true;
+  if (markup === 'static' && context.view === 'all' && ownStyle && (attribute(ownStyle, W, 'val') ?? '').startsWith(STATIC_STYLE.coverPrefix)) closed.cover = true;
   const section = properties && child(properties, W, 'sectPr');
   if (section) {
     context.sections.push(section);

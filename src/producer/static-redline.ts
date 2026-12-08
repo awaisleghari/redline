@@ -234,39 +234,86 @@ export const INSERTED_COLOR = { standard: '0000FF', alternative: 'AA00AA' } as c
  */
 export const DELETED_COLOR = { standard: 'FF0000', alternative: 'C55A11' } as const;
 
-/** Whether a part's own runs or paragraph marks are formatted red with a (single) strikethrough, stated on the run or mark itself. */
-export function usesDeletionLook(xml: string): boolean {
-  if (!/w:val="FF0000"/i.test(xml) || !/<w:strike\b/.test(xml)) return false;
+function usesLookInPart(
+  xml: string,
+  styles: StyleSheet | undefined,
+  skipDeleted: boolean,
+  directMatches: (rPr: Element | undefined) => boolean,
+  effectiveMatches: (look: { color?: string; strike: boolean; doubleUnderline: boolean; hidden: boolean }) => boolean,
+): boolean {
   const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement as unknown as Element;
-  for (const name of ['r', 'pPr']) {
-    const owners = root.getElementsByTagNameNS(W, name);
-    for (let i = 0; i < owners.length; i++) {
-      const rPr = elementChildren(owners.item(i) as unknown as Element).find((c) => isW(c, 'rPr'));
-      if (!rPr) continue;
+  const walk = (element: Element, paragraph: Element | undefined): boolean => {
+    for (const c of elementChildren(element)) {
+      if (isW(c)) {
+        const name = c.localName!;
+        if (PROPERTY_CHANGE_RECORDS.has(name)) continue;
+        if (skipDeleted && (name === 'del' || name === 'moveFrom') && !(isW(element) && FLAG_PARENTS.has(element.localName!))) continue;
+        if (name === 'pPr') {
+          const mark = childW(c, 'rPr');
+          if (mark && !(skipDeleted && hasFlag(mark, ['del', 'moveFrom'])) && directMatches(mark)) return true;
+          continue;
+        }
+        if (name === 'p') {
+          if (walk(c, c)) return true;
+          continue;
+        }
+        if (name === 'r') {
+          const rPr = childW(c, 'rPr');
+          const content = elementChildren(c).filter((x) => !isW(x, 'rPr'));
+          if (content.length > 0) {
+            if (directMatches(rPr)) return true;
+            if (styles) {
+              const hasVisible = content.some((x) => !isW(x, 'lastRenderedPageBreak') && (!isW(x, 't') && !isW(x, 'delText') ? true : shownText(x) !== ''));
+              if (hasVisible) {
+                const look = styles.effectiveLook(rPr, paragraph);
+                if (!look.hidden && effectiveMatches(look)) return true;
+              }
+            }
+          }
+          for (const inner of content) if (walk(inner, paragraph)) return true;
+          continue;
+        }
+      }
+      if (walk(c, paragraph)) return true;
+    }
+    return false;
+  };
+  return walk(root, undefined);
+}
+
+/** Whether a part's own visible runs or paragraph marks carry red with a (single) strikethrough. */
+export function usesDeletionLook(xml: string, styles?: StyleSheet, skipDeleted = false): boolean {
+  if ((!/FF0000/i.test(xml) && !styles?.hasColorHex(DELETED_COLOR.standard)) || (!/<(?:[\w.-]+:)?strike\b/.test(xml) && !styles?.hasStrike)) return false;
+  return usesLookInPart(
+    xml,
+    styles,
+    skipDeleted,
+    (rPr) => {
+      if (!rPr) return false;
       const color = elementChildren(rPr).find((c) => isW(c, 'color'));
       const strike = elementChildren(rPr).find((c) => isW(c, 'strike'));
       const struck = !!strike && !['0', 'false', 'off'].includes(strike.getAttributeNS(W, 'val') ?? '');
-      if (color && !color.getAttributeNS(W, 'themeColor') && color.getAttributeNS(W, 'val')?.toUpperCase() === DELETED_COLOR.standard && struck) return true;
-    }
-  }
-  return false;
+      return !!color && !color.getAttributeNS(W, 'themeColor') && color.getAttributeNS(W, 'val')?.toUpperCase() === DELETED_COLOR.standard && struck;
+    },
+    (look) => look.color === DELETED_COLOR.standard && look.strike,
+  );
 }
 
-/** Whether a part's own runs or paragraph marks are formatted blue with a double underline (stated on the run or mark itself). */
-export function usesInsertionLook(xml: string): boolean {
-  if (!/w:val="0000FF"/i.test(xml) || !/<w:u\b[^>]*w:val="double"/.test(xml)) return false;
-  const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement as unknown as Element;
-  for (const name of ['r', 'pPr']) {
-    const owners = root.getElementsByTagNameNS(W, name);
-    for (let i = 0; i < owners.length; i++) {
-      const rPr = elementChildren(owners.item(i) as unknown as Element).find((c) => isW(c, 'rPr'));
-      if (!rPr) continue;
+/** Whether a part's own visible runs or paragraph marks carry blue with a double underline. */
+export function usesInsertionLook(xml: string, styles?: StyleSheet, skipDeleted = false): boolean {
+  if ((!/0000FF/i.test(xml) && !styles?.hasColorHex(INSERTED_COLOR.standard)) || (!(/<(?:[\w.-]+:)?u\b/.test(xml) && /["']double["']/.test(xml)) && !styles?.hasDoubleUnderline)) return false;
+  return usesLookInPart(
+    xml,
+    styles,
+    skipDeleted,
+    (rPr) => {
+      if (!rPr) return false;
       const color = elementChildren(rPr).find((c) => isW(c, 'color'));
       const underline = elementChildren(rPr).find((c) => isW(c, 'u'));
-      if (color && !color.getAttributeNS(W, 'themeColor') && color.getAttributeNS(W, 'val')?.toUpperCase() === INSERTED_COLOR.standard && underline?.getAttributeNS(W, 'val') === 'double') return true;
-    }
-  }
-  return false;
+      return !!color && !color.getAttributeNS(W, 'themeColor') && color.getAttributeNS(W, 'val')?.toUpperCase() === INSERTED_COLOR.standard && underline?.getAttributeNS(W, 'val') === 'double';
+    },
+    (look) => look.color === INSERTED_COLOR.standard && look.doubleUnderline,
+  );
 }
 
 export const DEFAULT_STYLE_OPTIONS: StaticRedlineStyleOptions = { deletionBeforeInsertion: true, unnumberRemovedParagraphs: true, showOldNumbers: true, markFormattingChanges: true, insertedColor: INSERTED_COLOR.standard, deletedColor: DELETED_COLOR.standard };

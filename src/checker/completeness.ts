@@ -3,7 +3,7 @@
  * left unread. The text checks only mean something if they covered everything.
  */
 import { NS } from '../common/namespaces';
-import type { DocxPackage } from './package';
+import { isXmlPart, type DocxPackage } from './package';
 import type { CheckFailure } from './report';
 import { isStructureMark, type Story, type StoryReading } from './stories';
 import { attribute, descendants, is, type XmlElement } from './xml';
@@ -23,7 +23,7 @@ function hasText(element: XmlElement): boolean {
  * glossary (a template's stock of building blocks, never shown in the document).
  */
 function isExempt(partName: string, root: XmlElement): boolean {
-  return is(root, W, 'comments') || is(root, W, 'glossaryDocument') || partName.includes('/glossary/');
+  return is(root, W, 'comments') || is(root, W, 'glossaryDocument') || partName.toLowerCase().includes('/glossary/');
 }
 
 /**
@@ -39,7 +39,7 @@ export function unreadText(pkg: DocxPackage, readings: StoryReading[], fileName:
   for (const reading of readings) for (const part of reading.partsRead) partsRead.add(part);
 
   for (const partName of pkg.partNames) {
-    if (!partName.endsWith('.xml') || partName === '[Content_Types].xml') continue;
+    if (!isXmlPart(partName)) continue;
     const root = pkg.xml(partName);
     if (isExempt(partName, root)) continue;
     // Charts, diagrams, pictures and embedded files are read where the document

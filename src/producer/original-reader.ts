@@ -45,17 +45,33 @@ export const BIT: Record<string, number> = { b: 1, i: 2, u: 4, caps: 8, smallCap
 interface Layer {
   set: number;
   on: number;
+  hasColor: boolean;
+  color?: string;
+  hasU: boolean;
+  doubleU: boolean;
 }
 
 function layerOf(rPr: El | undefined): Layer {
-  const layer: Layer = { set: 0, on: 0 };
+  const layer: Layer = { set: 0, on: 0, hasColor: false, hasU: false, doubleU: false };
   if (!rPr) return layer;
   for (const property of kids(rPr)) {
     if (!isWord(property)) continue;
-    const bit = BIT[property.localName!];
+    const name = property.localName!;
+    if (name === 'color') {
+      layer.hasColor = true;
+      const themed = property.hasAttributeNS ? property.hasAttributeNS(W, 'themeColor') : !!property.getAttributeNS(W, 'themeColor');
+      const v = val(property);
+      layer.color = themed || !v ? undefined : v.toUpperCase();
+      continue;
+    }
+    if (name === 'u') {
+      layer.hasU = true;
+      layer.doubleU = val(property) === 'double';
+    }
+    const bit = BIT[name];
     if (!bit) continue;
     const v = val(property);
-    const on = property.localName === 'u' ? v !== 'none' : v === undefined || v === '' || !['0', 'false', 'off'].includes(v);
+    const on = name === 'u' ? v !== 'none' : v === undefined || v === '' || !['0', 'false', 'off'].includes(v);
     layer.set |= bit;
     layer.on = on ? layer.on | bit : layer.on & ~bit;
   }
@@ -64,19 +80,43 @@ function layerOf(rPr: El | undefined): Layer {
 
 export class StyleSheet {
   private readonly byId = new Map<string, { basedOn?: string; layer: Layer; numPr?: El }>();
-  private defaults: Layer = { set: 0, on: 0 };
+  private defaults: Layer = { set: 0, on: 0, hasColor: false, hasU: false, doubleU: false };
   private defaultParagraph: string | undefined;
+  private readonly colors = new Set<string>();
+  private strikeInSheet = false;
+  private doubleUInSheet = false;
+
+  private recordSheetLayer(layer: Layer): void {
+    if (layer.color) this.colors.add(layer.color);
+    if ((layer.set & BIT.strike!) !== 0 && (layer.on & BIT.strike!) !== 0) this.strikeInSheet = true;
+    if (layer.doubleU) this.doubleUInSheet = true;
+  }
 
   constructor(stylesXml: string | undefined) {
     if (!stylesXml) return;
     for (const node of kids(parse(stylesXml))) {
-      if (isWord(node, 'docDefaults')) this.defaults = layerOf(kid(kid(node, 'rPrDefault'), 'rPr'));
+      if (isWord(node, 'docDefaults')) {
+        this.defaults = layerOf(kid(kid(node, 'rPrDefault'), 'rPr'));
+        this.recordSheetLayer(this.defaults);
+      }
       if (!isWord(node, 'style')) continue;
       const id = node.getAttributeNS(W, 'styleId') ?? '';
-      this.byId.set(id, { basedOn: valOf(node, 'basedOn'), layer: layerOf(kid(node, 'rPr')), numPr: kid(kid(node, 'pPr'), 'numPr') });
+      const layer = layerOf(kid(node, 'rPr'));
+      this.recordSheetLayer(layer);
+      this.byId.set(id, { basedOn: valOf(node, 'basedOn'), layer, numPr: kid(kid(node, 'pPr'), 'numPr') });
       const isDefault = node.getAttributeNS(W, 'default');
       if ((node.getAttributeNS(W, 'type') ?? 'paragraph') === 'paragraph' && isDefault && !['0', 'false', 'off'].includes(isDefault)) this.defaultParagraph = id;
     }
+  }
+
+  hasColorHex(hex: string): boolean {
+    return this.colors.has(hex.toUpperCase());
+  }
+  get hasStrike(): boolean {
+    return this.strikeInSheet;
+  }
+  get hasDoubleUnderline(): boolean {
+    return this.doubleUInSheet;
   }
 
   private lineage(id: string | undefined): { layer: Layer; numPr?: El }[] {
@@ -103,6 +143,31 @@ export class StyleSheet {
       known |= layer.set;
     }
     return bits;
+  }
+
+  /** Effective color, strike, double-underline, and hidden state resolved through the run -> styles -> defaults cascade. */
+  effectiveLook(rPr: El | undefined, paragraph: El | undefined): { color?: string; strike: boolean; doubleUnderline: boolean; hidden: boolean } {
+    const paragraphStyle = valOf(kid(paragraph, 'pPr'), 'pStyle') ?? this.defaultParagraph;
+    const layers = [layerOf(rPr), ...this.lineage(valOf(rPr, 'rStyle')).map((s) => s.layer), ...this.lineage(paragraphStyle).map((s) => s.layer), this.defaults];
+    let known = 0;
+    let bits = 0;
+    let colorKnown = false;
+    let color: string | undefined;
+    let uKnown = false;
+    let doubleUnderline = false;
+    for (const layer of layers) {
+      bits |= layer.on & layer.set & ~known;
+      known |= layer.set;
+      if (!colorKnown && layer.hasColor) {
+        colorKnown = true;
+        color = layer.color;
+      }
+      if (!uKnown && layer.hasU) {
+        uKnown = true;
+        doubleUnderline = layer.doubleU;
+      }
+    }
+    return { color, strike: (bits & BIT.strike!) !== 0, doubleUnderline, hidden: (bits & BIT.vanish!) !== 0 };
   }
 
   /** A paragraph's numbering: its own, or its style's. */

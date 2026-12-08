@@ -11,16 +11,16 @@ import { compareStories } from './compare-text';
 import { completenessFailure, coverageNote, unreadText } from './completeness';
 import { NS } from '../common/namespaces';
 import type { XmlElement } from './xml';
-import { DELETED_COLOUR, FORMAT, INSERTED_COLOUR, usesDeletionLook, usesInsertionLook, type ChangeColours } from './formatting';
+import { DELETED_COLOUR, FORMAT, INSERTED_COLOUR, Styles, usesDeletionLook, usesInsertionLook, type ChangeColours, type StaticKind } from './formatting';
 import { DELETED_LEGEND, INSERTED_LEGEND, countStaticChanges, coverPageFailure, unshownParagraphMarks, formatMarksFailure, formattingFailure, leftoverTrackedChanges, numberingFailure, oldNumberFailure, otherFormsFailure } from './detail-checks';
 import { alignLayoutNotes, type Aligned } from './layout-notes';
 import { foldSpacesAtNotedBreaks } from './break-notes';
-import { DocxPackage, PackageError } from './package';
+import { DocxPackage, isXmlPart, PackageError } from './package';
 import { compareChangedPages, marginsOf } from './changed-pages';
-import { PdfError, readPdf } from './pdf';
+import { isBlank, PdfError, readPdf } from './pdf';
 import { comparePdf, type PdfCheckResult } from './pdf-check';
 import { CHECK_TITLES, CHECKS_FOR, PDF_COMPLETE, type CheckFailure, type CheckId, type CheckReport, type CheckResult, type OutputKind } from './report';
-import { CHAR, readStories, type Story, type StoryReading } from './stories';
+import { CHAR, kindOfCode, readStories, type Story, type StoryReading } from './stories';
 import { structureProblems } from './structure';
 
 export type { CheckFailure, CheckId, CheckReport, CheckResult, OutputKind } from './report';
@@ -197,27 +197,34 @@ export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
 }
 
 /**
- * The letters, digits and brackets of a text, each with how often it occurs (capitals and compatibility forms folded
- * together). The paragraph sign is counted with them: the note the redline prints where a paragraph break came or
- * went with no word changed begins with one, and a PDF that lost the note would show nothing of that change (Stage 9).
+ * The letters, digits, brackets and key legal/currency/math symbols of a text, each with how often it occurs
+ * (capitals, compatibility forms and hyphen/minus variants folded together). The paragraph sign is counted with them:
+ * the note the redline prints where a paragraph break came or went with no word changed begins with one, and a PDF
+ * that lost the note would show nothing of that change (Stage 9).
  */
 function inventory(text: Iterable<string>, into = new Map<string, number>()): Map<string, number> {
   for (const piece of text) {
     // (A sharp s set in capitals is printed "SS" by one converter and as the capital sharp s by the other.)
-    for (const c of piece.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss')) {
-      if (/[\p{L}\p{N}\[\](){}¶]/u.test(c)) into.set(c, (into.get(c) ?? 0) + 1);
+    for (const c of piece.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').replace(/[\u2010\u2011\u2212]/g, '-')) {
+      if (/[\p{L}\p{N}\[\](){}¶$£€%.,\-/+=]/u.test(c)) into.set(c, (into.get(c) ?? 0) + 1);
     }
   }
   return into;
 }
 
+/** A PDF states a colour to a few decimal places: allow +-1 per channel for rounding. */
+function isColour(colour: string, target: string): boolean {
+  if (colour.length !== 6) return false;
+  for (let i = 0; i < 6; i += 2) if (Math.abs(parseInt(colour.slice(i, i + 2), 16) - parseInt(target.slice(i, i + 2), 16)) > 1) return false;
+  return true;
+}
+
 /**
- * Is all of the static redline's text in the PDF? Every letter, digit and bracket of the redline's main text,
- * notes and text boxes must be printed at least as often as the redline holds it. Order, position, colour and
- * marks are not looked at (the word-for-word comparison, `checkPdf`, does that, for PDFs it can read), and text
- * lost in one place can be hidden by the same characters printed elsewhere: this finds lost text, it does not
- * prove a PDF right. Headers and footers are left out of what is required (a section may print none), and so is
- * text the redline marks as hidden, which is not printed.
+ * Is all of the static redline's text in the PDF, with its change colours preserved? Every letter, digit, bracket and
+ * key symbol of the redline's main text, notes and body text boxes must be printed at least as often as the redline
+ * holds it, ignoring headers and footers (including text boxes anchored in them) and characters strictly inside the
+ * header/footer margin bands after page 1 so repeated headers/footers cannot mask missing body text. When the redline
+ * has visible changed text outside the cover page, its change colour must also be drawn after page 1.
  */
 export async function checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
   let failure: CheckFailure | undefined;
@@ -225,32 +232,81 @@ export async function checkPdfComplete(input: PdfCheckInput): Promise<CheckRepor
   try {
     const redline = await DocxPackage.open(input.staticRedline);
     const pdf = await readPdf(input.pdf);
+    const standard = readStories(redline, 'all', 'static');
+    const colours = coloursInLegend(standard);
+    const reading = colours.inserted !== INSERTED_COLOUR.standard || colours.deleted !== DELETED_COLOUR.standard ? readStories(redline, 'all', 'static', colours) : standard;
+
+    const isHeaderStory = (story: { kind: string; key: string }): boolean => story.kind === 'header' || story.key.startsWith('header/');
+    const isFooterStory = (story: { kind: string; key: string }): boolean => story.kind === 'footer' || story.key.startsWith('footer/');
+
     const wanted = new Map<string, number>();
-    for (const story of readStories(redline, 'all', 'static').stories) {
-      if (story.kind === 'header' || story.kind === 'footer') continue;
+    const expectedKinds = new Set<StaticKind>();
+    let hasCover = false;
+    for (const story of reading.stories) {
+      if (isHeaderStory(story) || isFooterStory(story)) continue;
       for (const paragraph of story.details) {
-        const shown = [...paragraph.text].filter((_, i) => {
+        if (paragraph.cover) hasCover = true;
+        const shown: string[] = [];
+        for (let i = 0; i < paragraph.text.length; i++) {
           const code = paragraph.meta.charCodeAt(i);
-          return (code & CHAR.isText) !== 0 && (code & FORMAT.hidden) === 0;
-        });
+          if ((code & CHAR.isText) === 0 || (code & FORMAT.hidden) !== 0) continue;
+          const ch = paragraph.text[i]!;
+          shown.push(ch);
+          if (!paragraph.cover && !isBlank(ch)) {
+            const kind = kindOfCode(code);
+            if (kind) expectedKinds.add(kind);
+          }
+        }
         inventory(shown, wanted);
       }
     }
-    const printed = inventory(pdf.chars.map((char) => char.c));
+
+    const margins = marginsOf(redline.xml(redline.mainDocumentPart()));
+    const hasHeaders = reading.stories.some(isHeaderStory);
+    const hasFooters = reading.stories.some(isFooterStory);
+    const bodyChars = pdf.chars.filter((char) => {
+      if (char.page <= 1) return true;
+      const [, height] = pdf.sizes[char.page - 1] ?? [0, 0];
+      const [, floor] = pdf.origins[char.page - 1] ?? [0, 0];
+      const banded = margins.top > 0 && margins.bottom > 0 && margins.top + margins.bottom < height;
+      if (!banded) return true;
+      if (hasHeaders && margins.top > 2 && char.y - floor > height - margins.top + 2) return false;
+      if (hasFooters && margins.bottom > 2 && char.y + char.size - floor < margins.bottom - 2) return false;
+      return true;
+    });
+
+    const printed = inventory(bodyChars.map((char) => char.c));
     const short = [...wanted].map(([c, n]) => [c, n - (printed.get(c) ?? 0)] as const).filter(([, n]) => n > 0);
     const total = [...wanted.values()].reduce((sum, n) => sum + n, 0);
     if (short.length > 0) {
       const lacking = short.reduce((sum, [, n]) => sum + n, 0);
       failure = {
         message: "The PDF does not hold all of the redline's text.",
-        expected: `${total} letters, digits and brackets`,
+        expected: `${total} letters, digits, brackets and symbols`,
         found: `${lacking} fewer: ${short
           .sort((a, b) => b[1] - a[1])
           .slice(0, 8)
           .map(([c, n]) => `"${c}" ${n} time${n === 1 ? '' : 's'}`)
           .join(', ')}`,
       };
-    } else note = `${total} letters, digits and brackets accounted for on ${pdf.pages} page${pdf.pages === 1 ? '' : 's'}.`;
+    } else {
+      const colourPool = hasCover ? bodyChars.filter((char) => char.page > 1) : bodyChars;
+      const checkedTargets: { hex: string; label: string }[] = [];
+      if (expectedKinds.has('inserted')) checkedTargets.push({ hex: colours.inserted, label: 'Inserted' });
+      if (expectedKinds.has('deleted')) checkedTargets.push({ hex: colours.deleted, label: 'Deleted' });
+      if (expectedKinds.has('movedFrom') || expectedKinds.has('movedTo')) checkedTargets.push({ hex: '008000', label: 'Moved' });
+      for (const { hex, label } of checkedTargets) {
+        if (!colourPool.some((char) => isColour(char.color, hex))) {
+          failure = {
+            message: 'The PDF is missing the marking colour for changed text.',
+            expected: `${label} text drawn in #${hex}`,
+            found: `no #${hex} text found${hasCover ? ' after the cover page' : ''}`,
+          };
+          break;
+        }
+      }
+      if (!failure) note = `${total} letters, digits, brackets and symbols accounted for on ${pdf.pages} page${pdf.pages === 1 ? '' : 's'}.`;
+    }
   } catch (error) {
     failure = { message: error instanceof PdfError ? error.message : describe(error) };
   }
@@ -303,17 +359,18 @@ const deletedSide = (upload: DocxPackage): StoryReading[] => (hadTrackedChanges(
  * Whether a document's own text (main text, headers, footers, notes) carries the standard look of a change:
  * blue with a double underline (an insertion), or red and struck through (a deletion).
  */
-function usesLookIn(upload: DocxPackage, usesLook: (root: XmlElement) => boolean): boolean {
+function usesLookIn(upload: DocxPackage, usesLook: (root: XmlElement, styles?: Styles) => boolean): boolean {
   // Headers and footers no section refers to are not document content, and are not carried into the redline.
   const main = upload.mainDocumentPart();
+  const styles = new Styles(upload, main);
   const referenced = new Set([...upload.relationshipsOfType(main, 'header'), ...upload.relationshipsOfType(main, 'footer')].filter((r) => referencedIn(upload.xml(main), r.id)).map((r) => r.partName));
   for (const partName of upload.partNames) {
-    if (!partName.endsWith('.xml') || partName === '[Content_Types].xml') continue;
+    if (!isXmlPart(partName)) continue;
     const root = upload.xml(partName);
     if (root.ns !== NS.w || !['document', 'hdr', 'ftr', 'footnotes', 'endnotes', 'comments'].includes(root.name)) continue;
     if ((root.name === 'hdr' || root.name === 'ftr') && !referenced.has(partName)) continue;
     // The upload is compared as if its own tracked changes had been accepted: text they delete does not count.
-    if (usesLook(withoutDeleted(root))) return true;
+    if (usesLook(withoutDeleted(root), styles)) return true;
   }
   return false;
 }

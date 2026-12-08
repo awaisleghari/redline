@@ -100,9 +100,36 @@ export class PdfError extends Error {}
 
 const hex = (n: number): string => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0').toUpperCase();
 
-function colourOf(args: unknown[]): string {
-  if (typeof args[0] === 'string') return args[0].replace('#', '').toUpperCase();
-  if (args.length >= 3 && args.every((v) => typeof v === 'number')) return hex(args[0] as number) + hex(args[1] as number) + hex(args[2] as number);
+const isHexString = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+const areFiniteNumbers = (args: unknown[]): args is number[] => args.length > 0 && args.every((v) => typeof v === 'number' && Number.isFinite(v));
+
+const rgbHex = (r: number, g: number, b: number): string => {
+  const scale = Math.max(r, g, b) <= 1 && Math.min(r, g, b) >= 0 ? 255 : 1;
+  return hex(r * scale) + hex(g * scale) + hex(b * scale);
+};
+
+const grayHex = (gray: number): string => {
+  const channel = hex(gray >= 0 && gray <= 1 ? gray * 255 : gray);
+  return channel + channel + channel;
+};
+
+const cmykHex = (c: number, m: number, y: number, k: number): string => {
+  const r = 255 * (1 - c) * (1 - k);
+  const g = 255 * (1 - m) * (1 - k);
+  const b = 255 * (1 - y) * (1 - k);
+  return hex(r) + hex(g) + hex(b);
+};
+
+/** Parse a PDF.js colour operator's operands into a 6-digit uppercase RGB hex string, or '?' when unknown/patterned. */
+export function parsePdfColour(kind: 'rgb' | 'gray' | 'cmyk' | 'pattern', args: unknown[]): string {
+  if (typeof args[0] === 'string') return isHexString(args[0]) ? args[0].slice(1).toUpperCase() : '?';
+  if (!areFiniteNumbers(args)) return '?';
+  if (kind === 'rgb') return args.length === 3 ? rgbHex(args[0]!, args[1]!, args[2]!) : '?';
+  if (kind === 'gray') return args.length === 1 ? grayHex(args[0]!) : '?';
+  if (kind === 'cmyk') return args.length === 4 ? cmykHex(args[0]!, args[1]!, args[2]!, args[3]!) : '?';
+  if (args.length === 1) return grayHex(args[0]!);
+  if (args.length === 3) return rgbHex(args[0]!, args[1]!, args[2]!);
+  if (args.length === 4) return cmykHex(args[0]!, args[1]!, args[2]!, args[3]!);
   return '?';
 }
 
@@ -224,9 +251,16 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
         } else if (fn === OPS.endMarkedContent) {
           if (marks.pop()) artifact--;
           pieces.pop();
-        } else if (fn === OPS.setFillRGBColor) state.colour = colourOf(args);
-        else if (fn === OPS.setFillGray || fn === OPS.setFillCMYKColor || fn === OPS.setFillColor || fn === OPS.setFillColorN) state.colour = colourOf(args);
-        else if (fn === OPS.setStrokeRGBColor || fn === OPS.setStrokeGray || fn === OPS.setStrokeCMYKColor || fn === OPS.setStrokeColor || fn === OPS.setStrokeColorN) state.stroke = colourOf(args);
+        } else if (fn === OPS.setFillRGBColor) state.colour = parsePdfColour('rgb', args);
+        else if (fn === OPS.setFillGray) state.colour = parsePdfColour('gray', args);
+        else if (fn === OPS.setFillCMYKColor) state.colour = parsePdfColour('cmyk', args);
+        else if (fn === OPS.setFillColor || fn === OPS.setFillColorN) state.colour = parsePdfColour('pattern', args);
+        else if (fn === OPS.setFillTransparent) state.colour = '?';
+        else if (fn === OPS.setStrokeRGBColor) state.stroke = parsePdfColour('rgb', args);
+        else if (fn === OPS.setStrokeGray) state.stroke = parsePdfColour('gray', args);
+        else if (fn === OPS.setStrokeCMYKColor) state.stroke = parsePdfColour('cmyk', args);
+        else if (fn === OPS.setStrokeColor || fn === OPS.setStrokeColorN) state.stroke = parsePdfColour('pattern', args);
+        else if (fn === OPS.setStrokeTransparent) state.stroke = '?';
         else if (fn === OPS.setLineWidth) state.lineWidth = typeof args[0] === 'number' ? args[0] : state.lineWidth;
         else if (fn === OPS.setTextRenderingMode) state.invisible = args[0] === 3;
         else if (fn === OPS.beginText) {

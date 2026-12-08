@@ -44,24 +44,32 @@ export interface StaticRedline {
 }
 
 function attributeValue(tag: string, name: string): string | undefined {
-  return tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1];
+  const m = tag.match(new RegExp(`\\b${name}=(?:"([^"]*)"|'([^']*)')`));
+  return m?.[1] ?? m?.[2];
+}
+
+function findPart(files: Map<string, Uint8Array>, wanted: string): string | undefined {
+  if (files.has(wanted)) return wanted;
+  const lower = wanted.toLowerCase();
+  for (const name of files.keys()) if (name.toLowerCase() === lower) return name;
+  return undefined;
 }
 
 /** Part names by declared content type, read from [Content_Types].xml. */
 function partsOfTypes(contentTypes: string, files: Map<string, Uint8Array>, wanted: string[]): { textParts: string[]; main?: string; styles?: string; numbering?: string } {
   const names = files.keys();
   const overrides = new Map<string, string>();
-  for (const tag of contentTypes.match(/<Override\b[^>]*>/g) ?? []) {
+  for (const tag of contentTypes.match(/<Override\b[^>]*>/gi) ?? []) {
     const part = attributeValue(tag, 'PartName');
     const type = attributeValue(tag, 'ContentType');
-    if (part && type) overrides.set(part.replace(/^\//, ''), type);
+    if (part && type) overrides.set(part.replace(/^\//, '').toLowerCase(), type);
   }
   const textParts: string[] = [];
   let main: string | undefined;
   let styles: string | undefined;
   let numbering: string | undefined;
   for (const name of names) {
-    const type = overrides.get(name);
+    const type = overrides.get(name.toLowerCase());
     if (!type) continue;
     if (wanted.some((w) => type.endsWith(w))) textParts.push(name);
     if (/\.(document|template)\.(macroEnabled\.)?main\+xml$/.test(type) || type.endsWith('macroEnabledTemplate.main+xml')) main = name;
@@ -71,15 +79,17 @@ function partsOfTypes(contentTypes: string, files: Map<string, Uint8Array>, want
   // styles), and taking those instead would read every clause number and all formatting from the wrong sheet.
   if (main) {
     const folder = main.slice(0, main.lastIndexOf('/') + 1);
-    const rels = files.get(`${folder}_rels/${main.slice(folder.length)}.rels`);
-    for (const tag of (rels ? decoder.decode(rels) : '').match(/<Relationship\b[^>]*>/g) ?? []) {
+    const relsKey = findPart(files, `${folder}_rels/${main.slice(folder.length)}.rels`);
+    const rels = relsKey ? files.get(relsKey) : undefined;
+    for (const tag of (rels ? decoder.decode(rels) : '').match(/<Relationship\b[^>]*>/gi) ?? []) {
       const type = attributeValue(tag, 'Type');
       const target = attributeValue(tag, 'Target');
       if (!type || !target || attributeValue(tag, 'TargetMode') === 'External') continue;
-      const name = resolveTarget(folder, target);
-      if (!files.has(name)) continue;
-      if (type.endsWith('/styles') && overrides.get(name)?.endsWith('wordprocessingml.styles+xml')) styles = name;
-      if (type.endsWith('/numbering') && overrides.get(name)?.endsWith('wordprocessingml.numbering+xml')) numbering = name;
+      const actual = findPart(files, resolveTarget(folder, target));
+      if (!actual) continue;
+      const overrideType = overrides.get(actual.toLowerCase());
+      if (type.endsWith('/styles') && overrideType?.endsWith('wordprocessingml.styles+xml')) styles = actual;
+      if (type.endsWith('/numbering') && overrideType?.endsWith('wordprocessingml.numbering+xml')) numbering = actual;
     }
   }
   return { textParts: textParts.sort(), main, styles, numbering };
@@ -192,10 +202,14 @@ export async function makeStaticRedline(trackedChanges: Uint8Array, original: Ui
   const originalFiles = await unzip(await acceptTrackedChanges(original));
   // Headers and footers that no section refers to are not document content (and are not in the tracked-changes file either).
   dropUnusedHeadersAndFooters(originalFiles);
-  const originalTypes = originalFiles.get('[Content_Types].xml');
+  const origTypesKey = findPart(originalFiles, '[Content_Types].xml');
+  const originalTypes = origTypesKey ? originalFiles.get(origTypesKey) : undefined;
   if (!originalTypes) throw new Error('the original document has no content types');
   const originalParts = partsOfTypes(decoder.decode(originalTypes), originalFiles, TEXT_PART_TYPES);
-  const text = (files: Map<string, Uint8Array>, name: string | undefined): string | undefined => (name && files.has(name) ? decoder.decode(files.get(name)!) : undefined);
+  const text = (files: Map<string, Uint8Array>, name: string | undefined): string | undefined => {
+    const actual = name ? findPart(files, name) : undefined;
+    return actual ? decoder.decode(files.get(actual)!) : undefined;
+  };
   /** The file that lists what a part links to. */
   const relsOf = (part: string): string => `${part.slice(0, part.lastIndexOf('/') + 1)}_rels/${part.slice(part.lastIndexOf('/') + 1)}.rels`;
   const info = readOriginal(
@@ -205,24 +219,27 @@ export async function makeStaticRedline(trackedChanges: Uint8Array, original: Ui
   );
 
   const files = await unzip(trackedChanges);
-  const contentTypes = files.get('[Content_Types].xml');
+  const contentTypesKey = findPart(files, '[Content_Types].xml');
+  const contentTypes = contentTypesKey ? files.get(contentTypesKey) : undefined;
   if (!contentTypes) throw new Error('the tracked-changes file has no content types');
   const { textParts, main, styles, numbering } = partsOfTypes(decoder.decode(contentTypes), files, TEXT_PART_TYPES);
   if (!main) throw new Error('the tracked-changes file has no main document part');
   if (!styles) throw new Error('the tracked-changes file has no styles part');
 
   // If either document itself uses blue double underline, insertions are shown in the alternative colour. The original is
-  // looked at as accepted; the modified document's text is all in the tracked-changes file.
-  const ownText = [...originalParts.textParts.map((name) => text(originalFiles, name)!), ...textParts.map((name) => decoder.decode(files.get(name)!))];
-  const alternativeInsertionColor = ownText.some(usesInsertionLook);
+  // looked at as accepted (its own style sheet); the modified document's text is the surviving text in the tracked-changes file (tracked styles).
+  const originalStyles = new StyleSheet(text(originalFiles, originalParts.styles));
+  const trackedStyles = new StyleSheet(text(files, styles));
+  const originalXml = originalParts.textParts.map((name) => text(originalFiles, name)!);
+  const trackedXml = textParts.map((name) => decoder.decode(files.get(name)!));
+  const alternativeInsertionColor = originalXml.some((xml) => usesInsertionLook(xml, originalStyles, false)) || trackedXml.some((xml) => usesInsertionLook(xml, trackedStyles, true));
   const insertedColor = alternativeInsertionColor ? INSERTED_COLOR.alternative : INSERTED_COLOR.standard;
   // The same for deletions: red struck-through text of the documents' own.
-  const alternativeDeletionColor = ownText.some(usesDeletionLook);
+  const alternativeDeletionColor = originalXml.some((xml) => usesDeletionLook(xml, originalStyles, false)) || trackedXml.some((xml) => usesDeletionLook(xml, trackedStyles, true));
   const deletedColor = alternativeDeletionColor ? DELETED_COLOR.alternative : DELETED_COLOR.standard;
 
   const counts: ChangeCounts = { insertions: 0, deletions: 0, moves: 0, formattingChanges: 0 };
   const converted = new Map<string, string>();
-  const trackedStyles = new StyleSheet(text(files, styles));
   for (const part of textParts) {
     const result = convertPart(decoder.decode(files.get(part)!), { ...DEFAULT_STYLE_OPTIONS, insertedColor, deletedColor, ...options.style }, { info, styles: trackedStyles, isMain: part === main, linkTarget: relationshipTargets(text(files, relsOf(part))) });
     converted.set(part, result.xml);

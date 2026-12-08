@@ -50,8 +50,9 @@ interface Token {
   /** 'mark' for a paragraph mark; otherwise what is needed to write it out again. */
   kind: 'text' | 'item' | 'field' | 'mark' | 'bare';
   text?: string;
-  /** The run's formatting, to be copied. */
+  /** The run's formatting, to be copied, and its serialized form (computed once per run). */
   rPr?: El;
+  rPrKey?: string;
   /** For an item (tab, break...): the element. For a field: its runs, in order. */
   source?: El[];
   /** The link element the token stands in, if any, and what identifies that link. */
@@ -61,8 +62,10 @@ interface Token {
   word?: boolean;
 }
 
-const IN_RUN_ITEM = new Set(['tab', 'br', 'cr', 'noBreakHyphen', 'softHyphen', 'sym']);
+const IN_RUN_ITEM = new Set(['tab', 'br', 'cr', 'noBreakHyphen', 'softHyphen', 'sym', 'footnoteRef', 'endnoteRef', 'separator', 'continuationSeparator']);
+const NOTE_MARKERS = new Set(['footnoteRef', 'endnoteRef', 'separator', 'continuationSeparator']);
 const PASSED_OVER = new Set(['proofErr']);
+const isIgnoredRunChild = (x: El): boolean => isW(x, 'rPr') || isW(x, 'lastRenderedPageBreak');
 // A figure is one unit, with its currency sign, separators, decimals and per cent sign ("$300,000", "12.5%", "1,200"):
 // a changed amount is shown replaced whole, never digit by digit. So is a word with its inner apostrophes or hyphens.
 const WORDS = /\p{Sc}?\p{N}+(?:[.,:\/-]\p{N}+)*%?|[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*|\s+|[^\p{L}\p{N}\s]/gu;
@@ -111,12 +114,12 @@ function tokensOf(paragraph: El): Token[] {
     const look = written(rPr);
     const linkKey = link ? written(link.cloneNode(false) as unknown as El) : '';
     for (const c of kids(r)) {
-      if (c.namespaceURI === W && c.localName === 'rPr') continue;
+      if (isIgnoredRunChild(c)) continue;
       if (c.namespaceURI !== W) throw new Unsupported();
       const name = c.localName!;
       if (name === 'fldChar') {
         const type = c.getAttributeNS(W, 'fldCharType');
-        if (kids(c).length > 0 || kids(r).filter((x) => !isW(x, 'rPr')).length !== 1) throw new Unsupported();
+        if (kids(c).length > 0 || kids(r).filter((x) => !isIgnoredRunChild(x)).length !== 1) throw new Unsupported();
         if (type === 'begin') {
           if (field || link) throw new Unsupported(); // a field inside a field, or inside a link: left alone
           field = { state, runs: [r], text: '{' };
@@ -132,7 +135,7 @@ function tokensOf(paragraph: El): Token[] {
         continue;
       }
       if (field) {
-        if (field.state !== state || kids(r).filter((x) => !isW(x, 'rPr')).length !== 1) throw new Unsupported();
+        if (field.state !== state || kids(r).filter((x) => !isIgnoredRunChild(x)).length !== 1) throw new Unsupported();
         if (!['t', 'delText', 'instrText', 'delInstrText'].includes(name)) throw new Unsupported();
         field.runs.push(r);
         field.text += c.textContent ?? '';
@@ -144,10 +147,10 @@ function tokensOf(paragraph: El): Token[] {
         const value = c.textContent ?? '';
         if (c.getAttribute('xml:space') !== 'preserve' && value !== value.trim()) throw new Unsupported();
         for (const piece of (c.textContent ?? '').match(WORDS) ?? []) {
-          out.push({ key: `t ${piece} ${look} ${linkKey}`, state, kind: 'text', text: piece, rPr, link, linkKey, word: /[\p{L}\p{N}]/u.test(piece) });
+          out.push({ key: `t ${piece} ${look} ${linkKey}`, state, kind: 'text', text: piece, rPr, rPrKey: look, link, linkKey, word: /[\p{L}\p{N}]/u.test(piece) });
         }
       } else if (IN_RUN_ITEM.has(name)) {
-        out.push({ key: `i ${written(c)} ${look} ${linkKey}`, state, kind: 'item', rPr, source: [c], link, linkKey });
+        out.push({ key: `i ${written(c)} ${look} ${linkKey}`, state, kind: 'item', rPr, rPrKey: look, source: [c], link, linkKey });
       } else throw new Unsupported();
     }
   };
@@ -183,23 +186,109 @@ function reading(stream: Token[], side: 'old' | 'new'): string[] {
   return stream.filter((t) => t.kind !== 'bare' && (t.state === 'both' || t.state === side)).map((t) => t.key);
 }
 
-/** The longest run of tokens the two readings share, in order: for each pair kept, its places in the two readings. */
-function shared(a: string[], b: string[]): [number, number][] {
-  const n = a.length;
-  const m = b.length;
-  const table = new Uint32Array((n + 1) * (m + 1));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      table[i * (m + 1) + j] = a[i] === b[j] ? table[(i + 1) * (m + 1) + j + 1]! + 1 : Math.max(table[(i + 1) * (m + 1) + j]!, table[i * (m + 1) + j + 1]!);
-    }
-  }
+/**
+ * The longest common subsequence of two token streams, computed in O(N + M) space using Myers divide-and-conquer.
+ * Returns undefined if the edit script exceeds the bounded edit-distance budget.
+ */
+export function shared(a: string[], b: string[]): [number, number][] | undefined {
+  if (a.length + b.length > 50_000) return undefined;
+  const maxD = Math.min(4000, Math.ceil((a.length + b.length) / 2));
+  const off = maxD + 1;
+  const vf = new Int32Array(2 * maxD + 3);
+  const vb = new Int32Array(2 * maxD + 3);
   const pairs: [number, number][] = [];
-  for (let i = 0, j = 0; i < n && j < m; ) {
-    if (a[i] === b[j]) pairs.push([i++, j++]);
-    else if (table[(i + 1) * (m + 1) + j]! >= table[i * (m + 1) + j + 1]!) i++;
-    else j++;
-  }
-  return pairs;
+
+  const conquer = (x0: number, x1: number, y0: number, y1: number): boolean => {
+    while (x0 < x1 && y0 < y1 && a[x0] === b[y0]) pairs.push([x0++, y0++]);
+    const suffix: [number, number][] = [];
+    while (x1 > x0 && y1 > y0 && a[x1 - 1] === b[y1 - 1]) suffix.push([--x1, --y1]);
+    const appendSuffix = (): void => {
+      for (let s = suffix.length - 1; s >= 0; s--) pairs.push(suffix[s]!);
+    };
+
+    const n = x1 - x0;
+    const m = y1 - y0;
+    if (n === 0 || m === 0) {
+      appendSuffix();
+      return true;
+    }
+    if (n === 1) {
+      const target = a[x0]!;
+      for (let y = y0; y < y1; y++) {
+        if (b[y] === target) {
+          pairs.push([x0, y]);
+          break;
+        }
+      }
+      appendSuffix();
+      return true;
+    }
+    if (m === 1) {
+      const target = b[y0]!;
+      for (let x = x0; x < x1; x++) {
+        if (a[x] === target) {
+          pairs.push([x, y0]);
+          break;
+        }
+      }
+      appendSuffix();
+      return true;
+    }
+
+    const delta = n - m;
+    const odd = (delta & 1) !== 0;
+    const limit = Math.min(maxD, Math.ceil((n + m) / 2));
+    vf[off + 1] = 0;
+    vb[off + 1] = 0;
+
+    for (let d = 0; d <= limit; d++) {
+      for (let k = -d; k <= d; k += 2) {
+        let x = k === -d || (k !== d && vf[off + k - 1]! < vf[off + k + 1]!) ? vf[off + k + 1]! : vf[off + k - 1]! + 1;
+        let y = x - k;
+        const sx = x;
+        const sy = y;
+        while (x < n && y < m && a[x0 + x] === b[y0 + y]) {
+          x++;
+          y++;
+        }
+        vf[off + k] = x;
+        if (odd) {
+          const c = delta - k;
+          if (c >= -(d - 1) && c <= d - 1 && x + vb[off + c]! >= n) {
+            if (!conquer(x0, x0 + sx, y0, y0 + sy)) return false;
+            for (let t = 0; t < x - sx; t++) pairs.push([x0 + sx + t, y0 + sy + t]);
+            if (!conquer(x0 + x, x1, y0 + y, y1)) return false;
+            appendSuffix();
+            return true;
+          }
+        }
+      }
+      for (let c = -d; c <= d; c += 2) {
+        let u = c === -d || (c !== d && vb[off + c - 1]! < vb[off + c + 1]!) ? vb[off + c + 1]! : vb[off + c - 1]! + 1;
+        let v = u - c;
+        const su = u;
+        const sv = v;
+        while (u < n && v < m && a[x1 - 1 - u] === b[y1 - 1 - v]) {
+          u++;
+          v++;
+        }
+        vb[off + c] = u;
+        if (!odd) {
+          const fk = delta - c;
+          if (fk >= -d && fk <= d && vf[off + fk]! + u >= n) {
+            if (!conquer(x0, x1 - u, y0, y1 - v)) return false;
+            for (let t = 0; t < u - su; t++) pairs.push([x1 - u + t, y1 - v + t]);
+            if (!conquer(x1 - su, x1, y1 - sv, y1)) return false;
+            appendSuffix();
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  return conquer(0, a.length, 0, b.length) ? pairs : undefined;
 }
 
 const MARK = '¶';
@@ -255,7 +344,8 @@ function refineStretch(blocks: El[], endsContainer: boolean, nextId: () => strin
   // (See above: a version that lacks the last paragraph ends with a mark, which is its fixed end.)
   if (lastState === 'new' && oldKeys[oldKeys.length - 1] === MARK) oldKeys.pop();
   if (lastState === 'old' && newKeys[newKeys.length - 1] === MARK) newKeys.pop();
-  if (oldKeys.length * newKeys.length > 6_000_000) return false;
+  const pairs = shared(oldKeys, newKeys);
+  if (!pairs) return false;
   const oldTokens = stream.filter((t) => t.kind !== 'bare' && t.state !== 'new').slice(0, oldKeys.length);
   const newTokens = stream.filter((t) => t.kind !== 'bare' && t.state !== 'old').slice(0, newKeys.length);
 
@@ -263,7 +353,6 @@ function refineStretch(blocks: El[], endsContainer: boolean, nextId: () => strin
   const plan: Token[] = [];
   let i = 0;
   let j = 0;
-  const pairs = shared(oldKeys, newKeys);
   // Words in both readings that stand alone between changes, with no word of three letters or more among them, read
   // as confetti: a stretch like that is shown changed as a whole.
   const keep = pairs.map(() => true);
@@ -273,7 +362,7 @@ function refineStretch(blocks: El[], endsContainer: boolean, nextId: () => strin
     const island = pairs.slice(s, e + 1).map(([a]) => oldTokens[a]!);
     const touchesStart = pairs[s]![0] === 0 && pairs[s]![1] === 0;
     const touchesEnd = pairs[e]![0] === oldKeys.length - 1 && pairs[e]![1] === newKeys.length - 1;
-    const weighty = island.some((t) => t.kind === 'mark' || t.kind === 'field' || (t.word && (t.text ?? '').length >= 3));
+    const weighty = island.some((t) => t.kind === 'mark' || t.kind === 'field' || (t.kind === 'item' && !!t.source?.[0] && NOTE_MARKERS.has(t.source[0].localName!)) || (t.word && (t.text ?? '').length >= 3));
     if (!weighty && !touchesStart && !touchesEnd) for (let k = s; k <= e; k++) keep[k] = false;
     s = e + 1;
   }
@@ -403,7 +492,7 @@ function refineStretch(blocks: El[], endsContainer: boolean, nextId: () => strin
         run = undefined;
         continue;
       }
-      const look = written(t.rPr);
+      const look = t.rPrKey ?? '';
       if (!run || runLook !== look) {
         run = make('r');
         runLook = look;

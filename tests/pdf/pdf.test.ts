@@ -286,8 +286,8 @@ describe("the check the page runs: all of the redline's text is in the PDF", () 
     expect(report.passed).toBe(true);
   });
 
-  // What it is for: text that did not reach the PDF. What it does not see is declared too.
-  const caught = ['pdf-dropped-word', 'pdf-changed-digit', 'pdf-dropped-paragraph', 'pdf-deleted-text-missing', 'pdf-text-hidden', 'pdf-footnote-altered', 'pdf-endnote-altered', 'pdf-text-box-altered', 'pdf-table-cell-altered'];
+  // What it is for: text that did not reach the PDF, and changed text that lost its marking colour. What it does not see is declared too.
+  const caught = ['pdf-dropped-word', 'pdf-changed-digit', 'pdf-dropped-full-stop', 'pdf-dropped-paragraph', 'pdf-deleted-text-missing', 'pdf-text-hidden', 'pdf-footnote-altered', 'pdf-endnote-altered', 'pdf-text-box-altered', 'pdf-table-cell-altered'];
   it.each(BROKEN_PDF_CASES.filter((c) => caught.includes(c.id)))('fails on $id ($description)', async (brokenCase) => {
     const pair = await (pdfDocumentById(brokenCase.pairId)?.build() ?? buildPair(pairById(brokenCase.pairId)));
     const genuine = await staticRedline(pair.original, pair.modified);
@@ -298,8 +298,21 @@ describe("the check the page runs: all of the redline's text is in the PDF", () 
     expect(report.checks[0]!.failure?.message).toBe("The PDF does not hold all of the redline's text.");
   });
 
-  it('does not see order, colour or added text (declared: it finds lost text, it does not prove a PDF right)', async () => {
-    for (const id of ['pdf-swapped-paragraphs', 'pdf-deletion-in-black', 'pdf-extra-word']) {
+  it('fails when changed text loses its change colour (pdf-deletion-in-black, pdf-insertion-in-red)', async () => {
+    for (const id of ['pdf-deletion-in-black', 'pdf-insertion-in-red']) {
+      const brokenCase = BROKEN_PDF_CASES.find((c) => c.id === id)!;
+      const pair = await buildPair(pairById(brokenCase.pairId));
+      const genuine = await staticRedline(pair.original, pair.modified);
+      const files = await unzip(genuine);
+      brokenCase.damage(files);
+      const report = await checkPdfComplete({ staticRedline: genuine, pdf: await convertToPdf(await zip(files)) });
+      expect(report.passed, id).toBe(false);
+      expect(report.checks[0]!.failure?.message, id).toBe('The PDF is missing the marking colour for changed text.');
+    }
+  });
+
+  it('does not see order or added text (declared: it finds lost text and missing change colours, it does not prove a PDF right)', async () => {
+    for (const id of ['pdf-swapped-paragraphs', 'pdf-extra-word']) {
       const brokenCase = BROKEN_PDF_CASES.find((c) => c.id === id)!;
       const pair = await buildPair(pairById(brokenCase.pairId));
       const genuine = await staticRedline(pair.original, pair.modified);

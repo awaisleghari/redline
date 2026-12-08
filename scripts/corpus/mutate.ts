@@ -70,16 +70,21 @@ const plainRun = (run: El): El | undefined => {
   const parts = kids(run).filter((k) => !isW(k, 'rPr'));
   return parts.length === 1 && isW(parts[0]!, 't') ? parts[0] : undefined;
 };
+/** A run that holds nothing but a footnoteRef or endnoteRef marker (plus optional rPr). */
+const noteRefRun = (run: El): boolean => {
+  const parts = kids(run).filter((k) => !isW(k, 'rPr'));
+  return parts.length === 1 && (isW(parts[0]!, 'footnoteRef') || isW(parts[0]!, 'endnoteRef'));
+};
 const textOfParagraph = (p: El): string => kids(p, 'r').map((r) => plainRun(r)?.textContent ?? '').join('');
 /** A paragraph it is safe to restructure: direct runs of plain text only (no fields, pictures, notes, links, section break). */
-function simple(p: El): boolean {
+function simple(p: El, allowNoteRefs = false): boolean {
   for (const k of kids(p)) {
     if (isW(k, 'pPr')) {
       if (kids(k, 'sectPr').length > 0) return false;
       continue;
     }
     if (isW(k, 'bookmarkStart') || isW(k, 'bookmarkEnd') || isW(k, 'proofErr')) continue;
-    if (!isW(k, 'r') || !plainRun(k)) return false;
+    if (!isW(k, 'r') || (!plainRun(k) && !(allowNoteRefs && noteRefRun(k)))) return false;
   }
   return true;
 }
@@ -99,7 +104,7 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
     t.appendChild(t.ownerDocument!.createTextNode(text));
     t.setAttribute('xml:space', 'preserve');
   };
-  /** Runs of a paragraph with enough words to edit. */
+  /** Runs of a paragraph (or hyperlink container) with enough words to edit. */
   const wordyRuns = (p: El, least: number): { run: El; t: El; words: string[] }[] =>
     kids(p, 'r').flatMap((run) => {
       const t = plainRun(run);
@@ -108,8 +113,8 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
     });
 
   // ---- edits inside one piece of text -------------------------------------------------
-  const wordEdits: Record<string, (p: El, part: string) => boolean> = {
-    'word replaced': (p, part) => {
+  const wordEdits: Record<string, (p: El, part: string, recordKind?: string) => boolean> = {
+    'word replaced': (p, part, recordKind = 'word replaced') => {
       const target = pick(wordyRuns(p, 4));
       if (!target) return false;
       const { t, words } = target;
@@ -121,7 +126,7 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
       const replacement = rule ? pick(rule[1]) : pick(SPARE_WORDS.filter((s) => s !== bare.toLowerCase()));
       words[i] = replacement + w.slice(bare.length);
       setText(t, words.join(' '));
-      note('word replaced', part, `${bare} -> ${replacement}`);
+      note(recordKind, part, `${bare} -> ${replacement}`);
       return true;
     },
     'figure changed': (p, part) => {
@@ -136,7 +141,7 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
       note('figure changed', part, `${m[0]} -> ${changed}`);
       return true;
     },
-    'words inserted': (p, part) => {
+    'words inserted': (p, part, recordKind = 'words inserted') => {
       const target = pick(wordyRuns(p, 4));
       if (!target) return false;
       const { t, words } = target;
@@ -144,7 +149,7 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
       const added = Array.from({ length: 1 + Math.floor(random() * 4) }, () => pick(SPARE_WORDS));
       words.splice(at, 0, ...added);
       setText(t, words.join(' '));
-      note('words inserted', part, added.join(' '));
+      note(recordKind, part, added.join(' '));
       return true;
     },
     'words deleted': (p, part) => {
@@ -171,7 +176,7 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
     'formatting changed': (p, part) => {
       const target = pick(wordyRuns(p, 6));
       if (!target) return false;
-      const { run, t, words } = target;
+      const { run, words } = target;
       const count = 1 + Math.floor(random() * 3);
       const at = 1 + Math.floor(random() * (words.length - count - 1));
       const doc = run.ownerDocument!;
@@ -203,7 +208,6 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
       parent.insertBefore(piece(middle, format), run);
       parent.insertBefore(piece(after), run);
       parent.removeChild(run);
-      void t;
       note('formatting changed', part, `${format}: ${middle}`);
       return true;
     },
@@ -244,6 +248,34 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
     const inside = row.getElementsByTagNameNS(W, 'p');
     for (let i = 0; i < inside.length; i++) if (!simple(inside.item(i) as El) || used.has(inside.item(i) as El)) return false;
     return true;
+  };
+
+  const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+  const usedLinks = new Set<El>();
+  const usedBoxes = new Set<El>();
+  const inMergedCell = (p: El): boolean => {
+    for (let n: Node | null = p.parentNode; n && n !== body; n = n.parentNode) {
+      if (isW(n, 'tc')) {
+        const tcPr = kids(n, 'tcPr')[0];
+        if (!tcPr) return false;
+        const vMerge = kids(tcPr, 'vMerge')[0];
+        if (vMerge) {
+          const val = vMerge.getAttributeNS(W, 'val') || vMerge.getAttribute('w:val');
+          return val === 'restart';
+        }
+        const span = kids(tcPr, 'gridSpan')[0];
+        if (!span) return false;
+        const val = Number(span.getAttributeNS(W, 'val') || span.getAttribute('w:val') || '1');
+        return val > 1;
+      }
+    }
+    return false;
+  };
+  const inAlternateContent = (e: El): boolean => {
+    for (let n: Node | null = e.parentNode; n && n !== body; n = n.parentNode) {
+      if (n.nodeType === 1 && (n as El).namespaceURI === MC && (n as El).localName === 'AlternateContent') return true;
+    }
+    return false;
   };
 
   const structural: Record<string, () => boolean> = {
@@ -368,10 +400,133 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
       note('alignment changed', mainName, value);
       return true;
     },
+    'hyperlink edited': () => {
+      const links = all('hyperlink').filter((link) => {
+        if (inTextBox(link) || usedLinks.has(link)) return false;
+        return kids(link, 'r').some((r) => {
+          const t = plainRun(r);
+          return t && (t.textContent ?? '').split(' ').filter((w) => /[A-Za-z]{2,}/.test(w)).length >= 3;
+        });
+      });
+      const link = pick(links);
+      if (!link) return false;
+      const runs = kids(link, 'r').flatMap((run) => {
+        const t = plainRun(run);
+        const words = t ? (t.textContent ?? '').split(' ') : [];
+        return t && words.filter((w) => /[A-Za-z]{2,}/.test(w)).length >= 3 ? [{ t, words }] : [];
+      });
+      const target = pick(runs);
+      if (!target) return false;
+      const candidates = target.words.map((w, i) => ({ w, i })).filter(({ w }) => /^[A-Za-z]{3,}[.,;:]?$/.test(w));
+      let detail: string;
+      if (candidates.length > 0 && random() < 0.7) {
+        const { w, i } = pick(candidates);
+        const bare = w.replace(/[.,;:]$/, '');
+        const rule = REPLACEMENTS.find(([pattern]) => pattern.test(bare));
+        const replacement = rule ? pick(rule[1]) : pick(SPARE_WORDS.filter((s) => s !== bare.toLowerCase()));
+        target.words[i] = replacement + w.slice(bare.length);
+        setText(target.t, target.words.join(' '));
+        detail = `${bare} -> ${replacement}`;
+      } else {
+        const at = 1 + Math.floor(random() * (target.words.length - 1));
+        const added = Array.from({ length: 1 + Math.floor(random() * 2) }, () => pick(SPARE_WORDS));
+        target.words.splice(at, 0, ...added);
+        setText(target.t, target.words.join(' '));
+        detail = added.join(' ');
+      }
+      usedLinks.add(link);
+      note('hyperlink edited', mainName, detail);
+      return true;
+    },
+    'merged cell edited': () => {
+      const p = pick(all('p').filter((x) => !used.has(x) && x.parentNode && !inTextBox(x) && simple(x) && inMergedCell(x) && wordyRuns(x, 4).length > 0));
+      if (!p) return false;
+      if (!wordEdits[pick(['word replaced', 'words inserted'])]!(p, mainName, 'merged cell edited')) return false;
+      used.add(p);
+      return true;
+    },
+    'text box edited': () => {
+      type BoxGroup = { anchor: El; paras: El[]; runIndex: number };
+      const groups: BoxGroup[] = [];
+      const childBoxes = (rootEl: El): El[] => {
+        const list = rootEl.getElementsByTagNameNS(W, 'txbxContent');
+        const out: El[] = [];
+        for (let i = 0; i < list.length; i++) {
+          const box = list.item(i) as El;
+          let nested = false;
+          for (let n: Node | null = box.parentNode; n && n !== rootEl; n = n.parentNode) {
+            if (isW(n, 'txbxContent')) { nested = true; break; }
+          }
+          if (!nested) out.push(box);
+        }
+        return out;
+      };
+      const addGroup = (anchor: El, boxes: El[]): void => {
+        if (usedBoxes.has(anchor) || boxes.length === 0) return;
+        const paraLists = boxes.map((bx) => kids(bx, 'p'));
+        if (paraLists.some((pl) => pl.length !== paraLists[0]!.length)) return;
+        for (let pi = 0; pi < paraLists[0]!.length; pi++) {
+          const paras = paraLists.map((pl) => pl[pi]!);
+          if (!paras.every((p) => simple(p))) return;
+          const firstText = textOfParagraph(paras[0]!);
+          if (paras.some((p) => textOfParagraph(p) !== firstText)) return;
+          const baseRuns = wordyRuns(paras[0]!, 4);
+          if (baseRuns.length === 0) continue;
+          for (let ri = 0; ri < baseRuns.length; ri++) {
+            const expectedText = baseRuns[ri]!.t.textContent ?? '';
+            if (paras.every((p) => {
+              const r = wordyRuns(p, 4);
+              return r.length === baseRuns.length && (r[ri]!.t.textContent ?? '') === expectedText;
+            })) {
+              groups.push({ anchor, paras, runIndex: ri });
+            }
+          }
+        }
+      };
+
+      const alts = body.getElementsByTagNameNS(MC, 'AlternateContent');
+      for (let i = 0; i < alts.length; i++) {
+        const alt = alts.item(i) as El;
+        if (inTextBox(alt)) continue;
+        addGroup(alt, childBoxes(alt));
+      }
+      for (const bx of all('txbxContent')) {
+        if (!inAlternateContent(bx)) addGroup(bx, [bx]);
+      }
+
+      const chosen = pick(groups);
+      if (!chosen) return false;
+      const target = wordyRuns(chosen.paras[0]!, 4)[chosen.runIndex]!;
+      const words = [...target.words];
+      const candidates = words.map((w, i) => ({ w, i })).filter(({ w }) => /^[A-Za-z]{3,}[.,;:]?$/.test(w));
+      let newText: string;
+      let detail: string;
+      if (candidates.length > 0 && random() < 0.7) {
+        const { w, i } = pick(candidates);
+        const bare = w.replace(/[.,;:]$/, '');
+        const rule = REPLACEMENTS.find(([pattern]) => pattern.test(bare));
+        const replacement = rule ? pick(rule[1]) : pick(SPARE_WORDS.filter((s) => s !== bare.toLowerCase()));
+        words[i] = replacement + w.slice(bare.length);
+        newText = words.join(' ');
+        detail = `${bare} -> ${replacement}`;
+      } else {
+        const at = 1 + Math.floor(random() * (words.length - 1));
+        const added = Array.from({ length: 1 + Math.floor(random() * 3) }, () => pick(SPARE_WORDS));
+        words.splice(at, 0, ...added);
+        newText = words.join(' ');
+        detail = added.join(' ');
+      }
+      for (const p of chosen.paras) setText(wordyRuns(p, 4)[chosen.runIndex]!.t, newText);
+      usedBoxes.add(chosen.anchor);
+      note('text box edited', mainName, detail);
+      return true;
+    },
   };
 
   // The mix of edits, weighted towards the small changes that make up most of a real turn of a draft.
+  // Special structures go first so rare merged cells or links are not exhausted by generic body edits.
   const plan: [string, number][] = [
+    ['hyperlink edited', 3], ['merged cell edited', 3], ['text box edited', 3],
     ['word replaced', 34], ['words inserted', 22], ['words deleted', 22], ['figure changed', 10], ['sentence added', 10], ['formatting changed', 20],
     ['clause added', 10], ['clause deleted', 10], ['clause moved', 6], ['clause split in two', 5], ['two clauses joined', 5],
     ['table row added', 3], ['table row deleted', 3], ['alignment changed', 6],
@@ -412,6 +567,10 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
   // ---- headers, footers and notes: a word or two each ---------------------------------
   for (const [name, bytes] of files) {
     if (!/^word\/(header|footer)\d*\.xml$|^word\/(footnotes|endnotes)\.xml$/.test(name)) continue;
+    const isFootnote = /^word\/footnotes\.xml$/.test(name);
+    const isEndnote = /^word\/endnotes\.xml$/.test(name);
+    const allowNoteRefs = isFootnote || isEndnote;
+    const recordKind = isFootnote ? 'footnote edited' : isEndnote ? 'endnote edited' : undefined;
     const part = new DOMParser().parseFromString(decoder.decode(bytes), 'application/xml') as unknown as Document;
     const paragraphs = part.getElementsByTagNameNS(W, 'p');
     const candidates: El[] = [];
@@ -420,13 +579,20 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
       // Not inside a text box: Word stores a text box twice (a modern and a legacy form), and an edit to one copy
       // alone makes a file no word processor would write (found on the held-out run: 21 documents so spoiled).
       let boxed = false;
-      for (let n: Node | null = p.parentNode; n; n = n.parentNode) if (isW(n, 'txbxContent')) boxed = true;
-      if (!boxed && simple(p) && textOfParagraph(p).trim().length >= 25) candidates.push(p);
+      let skippedNote = false;
+      for (let n: Node | null = p.parentNode; n; n = n.parentNode) {
+        if (isW(n, 'txbxContent')) boxed = true;
+        if (isW(n, 'footnote') || isW(n, 'endnote')) {
+          const noteType = n.getAttributeNS(W, 'type') || n.getAttribute('w:type');
+          if (noteType && noteType !== 'normal') skippedNote = true;
+        }
+      }
+      if (!boxed && !skippedNote && simple(p, allowNoteRefs) && textOfParagraph(p).trim().length >= 25) candidates.push(p);
     }
     let changed = false;
     for (let n = 0; n < Math.min(2, candidates.length); n++) {
       const p = candidates.splice(Math.floor(random() * candidates.length), 1)[0]!;
-      if (wordEdits[pick(['word replaced', 'words inserted'])]!(p, name)) changed = true;
+      if (wordEdits[pick(['word replaced', 'words inserted'])]!(p, name, recordKind)) changed = true;
     }
     if (changed) files.set(name, encoder.encode(serializer.serializeToString(part as unknown as Parameters<XMLSerializer['serializeToString']>[0])));
   }
