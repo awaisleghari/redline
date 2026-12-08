@@ -37,7 +37,7 @@ export const COVER_STYLE = { title: 'RedlineCoverTitle', heading: 'RedlineCoverH
 /** The legend's line for the note that shows a paragraph break which came or went (Stage 9): shaded, as the note is. */
 /** The font of the paragraph break note: one every copy of Word has, so that the note is never set in a paragraph's symbol font. */
 export const NOTE_FONT = 'Arial';
-export const PARAGRAPH_SIGN_LEGEND = `${PARAGRAPH_SIGN} paragraph break or table row added or removed`;
+export const PARAGRAPH_SIGN_LEGEND = `${PARAGRAPH_SIGN} paragraph break or table row changed`;
 
 export const LEGEND: Record<ChangeKind, string> = {
   inserted: 'Inserted text',

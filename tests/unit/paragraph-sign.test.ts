@@ -64,8 +64,8 @@ const countsOn = (xml: string): string => [...xml.matchAll(/>((?:Insertions|Dele
 /** Whether anything is formatted as an insertion, a deletion or a move. */
 const COLOURED = /<w:color w:val="(0000FF|FF0000|008000)"\/>/;
 
-const ADDED = '¶ paragraph break added';
-const REMOVED = '¶ paragraph break removed';
+const ADDED = '¶ break added';
+const REMOVED = '¶ break removed';
 const SERVICES = 'The Supplier shall provide the Services with reasonable skill and care.';
 const PAYMENT = 'The Customer shall pay the Fees within thirty days of the date of each invoice.';
 
@@ -240,7 +240,7 @@ describe('cases found by the second independent review of the revised stage', ()
       `<w:p>${markOf('ins', 1)}${equation}${change('ins', 2)}>${run(added)}</w:ins></w:p>${p(run('Beta stays.'))}`,
     );
     const xml = await partOf(redline);
-    expect(notesIn(xml).map((note) => note.says)).toEqual(['¶ paragraph break added']);
+    expect(notesIn(xml).map((note) => note.says)).toEqual(['¶ break added']);
     // The mark coloured as inserted in place of the note: the paragraph is not new from end to end, and it is caught.
     const coloured = await edited(redline, (x) =>
       x
@@ -290,7 +290,7 @@ describe('cases found by the second independent review of the revised stage', ()
     const line = { original: await withBody(p(run('Alpha stays.')) + p(run('Gamma stays.'))), modified: await withBody(p(run('Alpha stays.')) + `<w:p>${tight}</w:p>` + p(run('Gamma stays.'))) };
     const lineRedline = await redlineOf(line.original, line.modified);
     const lineXml = await partOf(lineRedline);
-    expect(notesIn(lineXml).map((note) => note.says)).toEqual(['¶ paragraph break added']);
+    expect(notesIn(lineXml).map((note) => note.says)).toEqual(['¶ break added']);
     expect(lineXml).not.toMatch(/w:lineRule="exact"/);
     const fixedLine = await edited(lineRedline, (x) => x.replace('w:lineRule="atLeast"', 'w:lineRule="exact"'));
     expect((await failures(line.original, line.modified, fixedLine)).map((f) => f.message).join(' ')).toMatch(/line of a fixed height too small to show it/);
@@ -327,8 +327,8 @@ describe('cases found by the third independent review of the revised stage', () 
     const movedTogether = await buildDocx({ blocks: [c, d, e, a, b].map(para) });
     const movedSpaced = await buildDocx({ blocks: [c, d, e, a, '', b].map(para) });
     for (const [original, modified, says, counted] of [
-      [together, movedSpaced, '¶ paragraph break added', 'Insertions'],
-      [spaced, movedTogether, '¶ paragraph break removed', 'Deletions'],
+      [together, movedSpaced, '¶ break added', 'Insertions'],
+      [spaced, movedTogether, '¶ break removed', 'Deletions'],
     ] as const) {
       const xml = await partOf(await redlineOf(original, modified));
       expect(notesIn(xml).map((note) => note.says)).toContain(says);
@@ -341,14 +341,14 @@ describe('cases found by the third independent review of the revised stage', () 
   it('an empty line added at the end of one table cell, and words typed into the next cell: the words do not stand for the line, which gets its note', async () => {
     const original = await withBody(tbl([tr([tc([p(run('Alpha'))]), tc([p()])])]));
     const modified = await withBody(tbl([tr([tc([p(run('Alpha')), p()]), tc([p(run('New words here'))])])]));
-    expect(notesIn(await partOf(await redlineOf(original, modified))).map((note) => note.says)).toEqual(['¶ paragraph break added']);
-    expect(notesIn(await partOf(await redlineOf(modified, original))).map((note) => note.says)).toEqual(['¶ paragraph break removed']);
+    expect(notesIn(await partOf(await redlineOf(original, modified))).map((note) => note.says)).toEqual(['¶ break added']);
+    expect(notesIn(await partOf(await redlineOf(modified, original))).map((note) => note.says)).toEqual(['¶ break removed']);
     // The same with a line before a table and the table's first cell.
     const table = (first: string): string => tbl([tr([tc([first === '' ? p() : p(run(first))]), tc([p(run('b'))])])]);
     const before = await withBody(p(run('Lead in.')) + table(''));
     const after = await withBody(p(run('Lead in.')) + p() + table('New words here'));
-    expect(notesIn(await partOf(await redlineOf(before, after))).map((note) => note.says)).toEqual(['¶ paragraph break added']);
-    expect(notesIn(await partOf(await redlineOf(after, before))).map((note) => note.says)).toEqual(['¶ paragraph break removed']);
+    expect(notesIn(await partOf(await redlineOf(before, after))).map((note) => note.says)).toEqual(['¶ break added']);
+    expect(notesIn(await partOf(await redlineOf(after, before))).map((note) => note.says)).toEqual(['¶ break removed']);
   });
 
   it('a note in a table row of a fixed height: the row may grow, also the row around a table inside it, and also where one line would fit but a narrow cell wraps the note', async () => {
@@ -411,11 +411,11 @@ describe('cases found by the independent review of the revised stage (the note i
   it('a new break beside changed words, where no whole paragraph came: the word is marked and the break gets its note', async () => {
     // "A. B." became "A." and "However, B.".
     const however = await partOf(await redlineOf(await withBody(p(run('A. B.'))), await withBody(p(run('A.')) + p(run('However, B.')))));
-    expect(notesIn(however)).toEqual([{ says: '¶ paragraph break added', before: 'A.' }]);
+    expect(notesIn(however)).toEqual([{ says: '¶ break added', before: 'A.' }]);
     expect(however).toContain('<w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr><w:t xml:space="preserve">However,</w:t>');
     // "A. B." became "A. More." and "B.".
     const more = await partOf(await redlineOf(await withBody(p(run('A. B.'))), await withBody(p(run('A. More.')) + p(run('B.')))));
-    expect(notesIn(more)).toEqual([{ says: '¶ paragraph break added', before: 'A. More.' }]);
+    expect(notesIn(more)).toEqual([{ says: '¶ break added', before: 'A. More.' }]);
   });
 
   it('an empty row added after a row of words that was added: the empty row gets the row note', async () => {
@@ -434,7 +434,7 @@ describe('cases found by the independent review of the revised stage (the note i
     const original = await withBody(tbl(tr(tc(p(run('Alpha'))), tc(p(run('Beta'))))));
     const modified = await withBody(tbl(tr(tc(p(run('Alpha')), p()), tc(p(run('Beta')), p()))));
     const honest = await redlineOf(original, modified);
-    expect(notesIn(await partOf(honest)).map((note) => note.says)).toEqual(['¶ paragraph break added', '¶ paragraph break added']);
+    expect(notesIn(await partOf(honest)).map((note) => note.says)).toEqual(['¶ break added', '¶ break added']);
     // The same file with the two notes replaced by one that says the row was added (and the count on the cover put
     // to match): each wording still reads right, and what the note says is false.
     let first = true;
@@ -451,7 +451,7 @@ describe('cases found by the independent review of the revised stage (the note i
     const modified = await withBody(p(run('Intro two.')) + p() + table + p(run('After.')));
     const honest = await redlineOf(original, modified);
     const xml = await partOf(honest);
-    expect(notesIn(xml)).toEqual([{ says: '¶ paragraph break added', before: '' }]);
+    expect(notesIn(xml)).toEqual([{ says: '¶ break added', before: '' }]);
     const struck = '<w:r><w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr><w:t xml:space="preserve"> </w:t></w:r><w:r><w:t>After.</w:t></w:r>';
     expect(xml).toContain(struck);
     // The struck space left out (and the cover's count put to match): the original's space would be lost unseen.
