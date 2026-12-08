@@ -284,7 +284,7 @@ describe('cases found by the second independent review of the revised stage', ()
     expect(notesIn(rowXml)).toEqual([{ says: '¶ table row added', before: '' }]);
     expect(rowXml).toMatch(/<w:trHeight w:val="40" w:hRule="atLeast"\/>/);
     const fixedRow = await edited(rowRedline, (x) => x.replace('w:hRule="atLeast"', 'w:hRule="exact"'));
-    expect((await failures(row.original, row.modified, fixedRow)).map((f) => f.message).join(' ')).toMatch(/table row of a fixed height too small to show it/);
+    expect((await failures(row.original, row.modified, fixedRow)).map((f) => f.message).join(' ')).toMatch(/table row of a fixed height, which could cut it off/);
 
     const tight = '<w:pPr><w:spacing w:line="20" w:lineRule="exact"/></w:pPr>';
     const line = { original: await withBody(p(run('Alpha stays.')) + p(run('Gamma stays.'))), modified: await withBody(p(run('Alpha stays.')) + `<w:p>${tight}</w:p>` + p(run('Gamma stays.'))) };
@@ -294,6 +294,94 @@ describe('cases found by the second independent review of the revised stage', ()
     expect(lineXml).not.toMatch(/w:lineRule="exact"/);
     const fixedLine = await edited(lineRedline, (x) => x.replace('w:lineRule="atLeast"', 'w:lineRule="exact"'));
     expect((await failures(line.original, line.modified, fixedLine)).map((f) => f.message).join(' ')).toMatch(/line of a fixed height too small to show it/);
+  });
+});
+
+describe('cases found by the third independent review of the revised stage', () => {
+  const run = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (...runs: string[]): string => `<w:p>${runs.join('')}</w:p>`;
+  const tc = (blocks: string[], width = 4000): string => `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/></w:tcPr>${blocks.join('')}</w:tc>`;
+  const tr = (cells: string[], properties = ''): string => `<w:tr>${properties}${cells.join('')}</w:tr>`;
+  const tbl = (rows: string[], widths = [4000, 4000]): string =>
+    `<w:tbl><w:tblPr><w:tblW w:w="${widths.reduce((a, b) => a + b)}" w:type="dxa"/></w:tblPr><w:tblGrid>${widths.map((width) => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>${rows.join('')}</w:tbl>`;
+  const para = (text: string) => ({ kind: 'p' as const, text });
+  const CLAUSES = [
+    'The Supplier shall provide the Services with reasonable skill and care and in accordance with good industry practice.',
+    'The Customer shall pay the Fees within thirty days of the date of each invoice issued under this Agreement.',
+    'Either party may terminate this Agreement on ninety days written notice to the other party at any time.',
+    'Neither party shall be liable for any failure to perform caused by events beyond its reasonable control.',
+    'This Agreement is governed by the laws of England and Wales and the parties submit to its courts.',
+  ] as const;
+  let base: Uint8Array;
+  const withBody = (blocks: string): Promise<Uint8Array> => edited(base, (xml) => xml.replace(/<w:p>(?:(?!<w:p>).)*?REPLACE.*?<\/w:p>/s, blocks));
+  const countOf = (xml: string, label: string): number => Number(new RegExp(`${label}: (\\d+)`).exec(xml)![1]);
+
+  beforeAll(async () => {
+    base = await buildDocx({ blocks: [{ kind: 'p', text: 'Intro.' }, { kind: 'p', text: 'REPLACE' }, { kind: 'p', text: 'End.' }] });
+  });
+
+  it('an empty line set into a block of clauses that moved, or taken out of one: it gets its note, and nothing is counted as inserted or deleted that is not printed so', async () => {
+    const [a, b, c, d, e] = CLAUSES;
+    const together = await buildDocx({ blocks: [a, b, c, d, e].map(para) });
+    const spaced = await buildDocx({ blocks: [a, '', b, c, d, e].map(para) });
+    const movedTogether = await buildDocx({ blocks: [c, d, e, a, b].map(para) });
+    const movedSpaced = await buildDocx({ blocks: [c, d, e, a, '', b].map(para) });
+    for (const [original, modified, says, counted] of [
+      [together, movedSpaced, '¶ paragraph break added', 'Insertions'],
+      [spaced, movedTogether, '¶ paragraph break removed', 'Deletions'],
+    ] as const) {
+      const xml = await partOf(await redlineOf(original, modified));
+      expect(notesIn(xml).map((note) => note.says)).toContain(says);
+      // Whatever the cover counts as inserted or deleted is printed in that colour somewhere.
+      const printed = (xml.match(counted === 'Insertions' ? /<w:r><w:rPr><w:color w:val="0000FF"\/><w:u w:val="double"\/><\/w:rPr>/g : /<w:r><w:rPr><w:strike\/><w:color w:val="FF0000"\/><\/w:rPr>/g) ?? []).length;
+      if (countOf(xml, counted) > 0) expect(printed).toBeGreaterThan(0);
+    }
+  });
+
+  it('an empty line added at the end of one table cell, and words typed into the next cell: the words do not stand for the line, which gets its note', async () => {
+    const original = await withBody(tbl([tr([tc([p(run('Alpha'))]), tc([p()])])]));
+    const modified = await withBody(tbl([tr([tc([p(run('Alpha')), p()]), tc([p(run('New words here'))])])]));
+    expect(notesIn(await partOf(await redlineOf(original, modified))).map((note) => note.says)).toEqual(['¶ paragraph break added']);
+    expect(notesIn(await partOf(await redlineOf(modified, original))).map((note) => note.says)).toEqual(['¶ paragraph break removed']);
+    // The same with a line before a table and the table's first cell.
+    const table = (first: string): string => tbl([tr([tc([first === '' ? p() : p(run(first))]), tc([p(run('b'))])])]);
+    const before = await withBody(p(run('Lead in.')) + table(''));
+    const after = await withBody(p(run('Lead in.')) + p() + table('New words here'));
+    expect(notesIn(await partOf(await redlineOf(before, after))).map((note) => note.says)).toEqual(['¶ paragraph break added']);
+    expect(notesIn(await partOf(await redlineOf(after, before))).map((note) => note.says)).toEqual(['¶ paragraph break removed']);
+  });
+
+  it('a note in a table row of a fixed height: the row may grow, also the row around a table inside it, and also where one line would fit but a narrow cell wraps the note', async () => {
+    // A table inside a row of 5 points gains an empty row.
+    const inner = (...rows: string[]): string => tbl(rows, [1900, 1900]);
+    const small = tr([tc([p(run('x'))], 1900), tc([p(run('y'))], 1900)]);
+    const outer = (table: string): string => tbl([tr([tc([table, p()]), tc([p(run('b'))])], '<w:trPr><w:trHeight w:val="100" w:hRule="exact"/></w:trPr>')]);
+    const nested = await partOf(await redlineOf(await withBody(outer(inner(small))), await withBody(outer(inner(small, tr([tc([p()], 1900), tc([p()], 1900)]))))));
+    expect(notesIn(nested)).toEqual([{ says: '¶ table row added', before: '' }]);
+    expect(nested).not.toMatch(/w:hRule="exact"/);
+    // Rows of 15 points with a narrow first column: the note needs two lines there.
+    const fixed = '<w:trPr><w:trHeight w:val="300" w:hRule="exact"/></w:trPr>';
+    const row = (number: string, text: string): string => tr([tc([number === '' ? p() : p(run(number))], 700), tc([text === '' ? p() : p(run(text))], 7300)], fixed);
+    const form = (...rows: string[]): string => tbl(rows, [700, 7300]);
+    const original = await withBody(form(row('1.', 'Name of the tenant'), row('2.', 'Address of the premises')));
+    const modified = await withBody(form(row('1.', 'Name of the tenant'), row('', ''), row('2.', 'Address of the premises')));
+    const redline = await redlineOf(original, modified);
+    const xml = await partOf(redline);
+    expect(notesIn(xml)).toEqual([{ says: '¶ table row added', before: '' }]);
+    expect(xml.match(/w:hRule="exact"/g)).toHaveLength(2);
+    expect(xml.match(/w:hRule="atLeast"/g)).toHaveLength(1);
+    const left = await edited(redline, (x) => x.replace('w:hRule="atLeast"', 'w:hRule="exact"'));
+    expect((await failures(original, modified, left)).map((f) => f.message).join(' ')).toMatch(/table row of a fixed height, which could cut it off/);
+  });
+
+  it('words in a table cell that stands in a custom XML wrapper are read: a word changed there unmarked is caught', async () => {
+    const wrapped = (text: string): string => `<w:customXml w:uri="urn:x" w:element="cell">${tc([p(run(text))])}</w:customXml>`;
+    const table = (cap: string, other: string): string => tbl([tr([wrapped(cap), tc([p(run(other))])])]);
+    const original = await withBody(table('Liability is capped at one million.', 'Old note'));
+    const modified = await withBody(table('Liability is capped at one million.', 'New note'));
+    const redline = await redlineOf(original, modified);
+    const forged = await edited(redline, (x) => x.replace('capped at one million', 'capped at ten pounds'));
+    expect((await failures(original, modified, forged)).map((f) => f.id)).toEqual(expect.arrayContaining(['static-old', 'static-new']));
   });
 });
 

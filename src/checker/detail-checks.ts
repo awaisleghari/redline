@@ -238,6 +238,8 @@ interface StaticParagraph {
   runs: { kind: StaticKind | 'unchanged'; words: boolean }[];
   /** The table rows the paragraph stands in. */
   rows: StaticRow[];
+  /** What the paragraph stands directly in: the body, a table cell, a content control. */
+  parent: XmlElement;
 }
 
 /** What a table row holds: the kinds of everything in it, and whether any of it is words. */
@@ -315,7 +317,7 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
             }
           };
           runs(node);
-          const paragraph: StaticParagraph = { kind: 'unchanged', runs: [], rows: [...open.rows] };
+          const paragraph: StaticParagraph = { kind: 'unchanged', runs: [], rows: [...open.rows], parent: element };
           open.paragraphs.push(paragraph);
           walk(node);
           open.paragraphs.pop();
@@ -392,8 +394,11 @@ export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = ST
  *    formatted as that change;
  *  - or it stands in a table row everything in which is that change, and which holds words.
  *
- * "That change" takes in a move: a paragraph whose words are partly moved away and partly deleted went from end to
- * end, and one whose words are partly moved here and partly inserted came from end to end.
+ * For a paragraph of words, and for a row that holds words, "that change" takes in a move: a paragraph whose words
+ * are partly moved away and partly deleted went from end to end, and one whose words are partly moved here and
+ * partly inserted came from end to end. For an empty line and for the clause after a break it does not; and
+ * "between", "follows" and "the next" mean paragraphs that stand directly one after another in the same table cell,
+ * body or content control (third review: the rule had looked from the last line of one cell into the next cell).
  *
  * Any other mark formatted as a change (a clause divided in two or two joined, whether or not a word changed
  * beside the break; an empty line or a row with no words that came or went) would print nothing to show that the
@@ -406,6 +411,11 @@ export function unshownParagraphMarks(pkg: DocxPackage, colours: ChangeColours =
   // dropped on the way is gone from end to end all the same). Likewise what came: text inserted and text moved here.
   const with_ = (kind: StaticKind): readonly (StaticKind | 'unchanged')[] => (kind === 'inserted' || kind === 'movedTo' ? ['inserted', 'movedTo'] : ['deleted', 'movedFrom']);
   const whole = (paragraph: StaticParagraph | undefined, kind: StaticKind): paragraph is StaticParagraph => !!paragraph && paragraph.runs.every((run) => with_(kind).includes(run.kind));
+  // For an empty line, and for a clause that follows the break, the one kind is asked for and nothing else: an empty
+  // line set into a block that moved is new, and the green clauses around it would not show that.
+  const exact = (paragraph: StaticParagraph | undefined, kind: StaticKind): paragraph is StaticParagraph => !!paragraph && paragraph.runs.every((run) => run.kind === kind);
+  // Paragraphs that follow one another directly: neighbours in the text, in the same cell, body or content control.
+  const beside = (one: StaticParagraph | undefined, other: StaticParagraph | undefined): boolean => !!one && !!other && one.parent === other.parent;
   const words = (paragraph: StaticParagraph): boolean => paragraph.runs.some((run) => run.words);
   for (const { texts } of staticPieces(pkg, colours)) {
     for (const text of texts) {
@@ -414,17 +424,18 @@ export function unshownParagraphMarks(pkg: DocxPackage, colours: ChangeColours =
         if (kind === 'unchanged') continue;
         if (own.rows.some((row) => row.words && [...row.kinds].every((held) => with_(kind).includes(held)))) continue;
         if (whole(own, kind) && words(own)) continue;
-        if (whole(own, kind)) {
-          const emptyLine = (paragraph: StaticParagraph | undefined): boolean => whole(paragraph, kind) && !words(paragraph) && with_(kind).includes(paragraph.kind);
-          let before = at - 1;
-          while (emptyLine(text[before])) before--;
-          let after = at + 1;
-          while (emptyLine(text[after])) after++;
-          const [first, last] = [text[before], text[after]];
-          if (whole(first, kind) && words(first) && with_(kind).includes(first.kind) && whole(last, kind) && words(last)) continue;
+        if (exact(own, kind)) {
+          const emptyLine = (paragraph: StaticParagraph | undefined): boolean => exact(paragraph, kind) && !words(paragraph) && paragraph.kind === kind;
+          let before = at;
+          while (beside(text[before - 1], text[before]) && emptyLine(text[before - 1])) before--;
+          let after = at;
+          while (beside(text[after], text[after + 1]) && emptyLine(text[after + 1])) after++;
+          const first = beside(text[before - 1], text[before]) ? text[before - 1] : undefined;
+          const last = beside(text[after], text[after + 1]) ? text[after + 1] : undefined;
+          if (exact(first, kind) && words(first) && first.kind === kind && exact(last, kind) && words(last)) continue;
         }
-        const next = text[at + 1];
-        if (whole(next, kind) && words(next) && !with_(kind).includes(next.kind)) continue;
+        const next = beside(own, text[at + 1]) ? text[at + 1] : undefined;
+        if (exact(next, kind) && words(next) && next.kind !== kind) continue;
         return ['A paragraph mark is marked as a change, and nothing printed shows that the paragraph break came or went: no whole paragraph of words came or went with it, and no note says so.'];
       }
     }

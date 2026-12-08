@@ -43,6 +43,18 @@ const SILENT = new Set(['bookmarkStart', 'bookmarkEnd', 'proofErr', 'permStart',
 /** Inside a run: what prints nothing in the text (the rest of a run's content does). */
 const PRINTS_NOTHING = new Set(['rPr', 'lastRenderedPageBreak', 'footnoteRef', 'endnoteRef', 'annotationRef', 'commentReference', 'separator', 'continuationSeparator']);
 const TEXT = new Set(['t', 'delText', 'instrText', 'delInstrText']);
+
+/** Does a run hold anything that is printed in the text (not just a comment mark or the like)? */
+export function runPrints(run: Element): boolean {
+  return kids(run).some((x) => {
+    if (x.namespaceURI !== W) return true;
+    if (PRINTS_NOTHING.has(x.localName ?? '')) return false;
+    if (TEXT.has(x.localName ?? '')) return (x.textContent ?? '') !== '';
+    // A holder for legacy shapes that holds none draws nothing.
+    if (x.localName === 'pict') return kids(x).some((shape) => shape.localName !== 'shapetype');
+    return true;
+  });
+}
 const OLD_ONLY = new Set(['del', 'moveFrom']);
 const NEW_ONLY = new Set(['ins', 'moveTo']);
 const FLAGS = new Set(['ins', 'del', 'moveFrom', 'moveTo']);
@@ -66,14 +78,7 @@ function holds(paragraph: El): Record<Reading, boolean> {
       if (OLD_ONLY.has(name)) walk(c, inOld, false);
       else if (NEW_ONLY.has(name)) walk(c, false, inNew);
       else if (name === 'r') {
-        const prints = kids(c).some((x) => {
-          if (x.namespaceURI !== W) return true;
-          if (PRINTS_NOTHING.has(x.localName ?? '')) return false;
-          if (TEXT.has(x.localName ?? '')) return (x.textContent ?? '') !== '';
-          // A holder for legacy shapes that holds none draws nothing.
-          if (x.localName === 'pict') return kids(x).some((shape) => shape.localName !== 'shapetype');
-          return true;
-        });
+        const prints = runPrints(c);
         if (prints && inOld) found.old = true;
         if (prints && inNew) found.new = true;
       } else walk(c, inOld, inNew);

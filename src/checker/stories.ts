@@ -871,7 +871,7 @@ function readLayoutNote(paragraph: XmlElement, context: Context): void {
 
 /** The smallest size, in half-points, at which a paragraph break note may be set: it is there to be read. */
 const NOTE_MIN_SIZE = 14;
-/** The least fixed height, in twentieths of a point, of a line or a table row in which a note can be read. */
+/** The least fixed height, in twentieths of a point, of a line in which a note can be read. */
 const NOTE_MIN_ROOM = 200;
 
 /** The runs of a paragraph, in reading order, that are its own: not those of a text box drawn inside it. */
@@ -933,7 +933,9 @@ function breakNoteOf(paragraph: XmlElement, formatKind: StaticKind | undefined, 
   if (!styles.defines(STATIC_STYLE.paragraphSign)) problem("A paragraph break note uses a style that the document's style sheet does not define.");
   // The size is the style's to state: left to the paragraph, a note in a spacer line set in 1 point could not be read.
   else if (!((styles.sizeStatedBy(STATIC_STYLE.paragraphSign) ?? 0) >= NOTE_MIN_SIZE)) problem('A paragraph break note is set too small to be read.');
-  else if (!statesPlainLook(styles.definitionOf(STATIC_STYLE.paragraphSign))) {
+  else if (!styles.definedUnambiguously(STATIC_STYLE.paragraphSign)) {
+    problem('The style of a paragraph break note is defined twice, or shares its name with another style, so that a program could take the wrong one.');
+  } else if (!statesPlainLook(styles.definitionOf(STATIC_STYLE.paragraphSign))) {
     problem('The style of a paragraph break note does not state a plain, readable look of its own, so the paragraph it stands in could make the note unreadable or dress it as a change.');
   }
   // A line of a fixed height too small for the note would cut it off.
@@ -954,8 +956,11 @@ function breakNoteOf(paragraph: XmlElement, formatKind: StaticKind | undefined, 
   return BREAK_NOTE[says];
 }
 
-/** Fonts that print signs in place of letters. */
-const SYMBOL_FONT = /symbol|dings|marlett|mt extra|zapf|bookshelf/i;
+/** Fonts the note may be set in: ordinary fonts of letters. (A closed list: any other could be a font of signs.) */
+const NOTE_FONTS = new Set(['arial', 'helvetica', 'liberation sans', 'calibri', 'verdana', 'tahoma', 'segoe ui', 'times new roman', 'liberation serif', 'cambria', 'georgia', 'courier new']);
+/** The largest size, in half-points, a note may be set in: beyond it the note no longer reads as a note on the line. */
+const NOTE_MAX_SIZE = 28;
+const noteSize = (value: string): boolean => /^\d+$/.test(value) && Number(value) >= NOTE_MIN_SIZE && Number(value) <= NOTE_MAX_SIZE;
 
 const isOff = (value: string | undefined): boolean => ['0', 'false', 'off'].includes(value ?? '');
 /** What the definition of the note's style may hold besides its run properties. */
@@ -968,8 +973,8 @@ const NOTE_LOOK_FREE = new Set(['b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'no
 const NOTE_LOOK_VALUE: Record<string, (value: string) => boolean> = {
   // A dark colour: each of red, green and blue at a third of full strength at most.
   color: (value) => /^[0-9A-Fa-f]{6}$/.test(value) && [0, 2, 4].every((at) => parseInt(value.slice(at, at + 2), 16) <= 0x55),
-  sz: (value) => Number(value) >= NOTE_MIN_SIZE,
-  szCs: (value) => Number(value) >= NOTE_MIN_SIZE,
+  sz: noteSize,
+  szCs: noteSize,
   u: (value) => value === 'none',
   effect: (value) => value === 'none',
   bdr: (value) => value === 'nil' || value === 'none',
@@ -1001,10 +1006,10 @@ function statesPlainLook(style: XmlElement | undefined): boolean {
   for (const property of rPr.children) {
     const names = [...property.attributes.keys()];
     if (property.name === 'rFonts') {
-      // Each font named outright (no theme font, no hint), and none of them a font of signs.
+      // Each font named outright (no theme font, no hint), and each of them a known font of letters.
       const slots = ['ascii', 'hAnsi', 'eastAsia', 'cs'].map((slot) => `${W}|${slot}`);
       if (names.some((name) => !slots.includes(name))) return false;
-      if ([...property.attributes.values()].some((font) => font.trim() === '' || SYMBOL_FONT.test(font))) return false;
+      if ([...property.attributes.values()].some((font) => !NOTE_FONTS.has(font.trim().toLowerCase()))) return false;
       if (!['ascii', 'hAnsi', 'cs'].every((slot) => attribute(property, W, slot) !== undefined)) return false;
     } else {
       if (names.some((name) => name !== `${W}|val`)) return false;
@@ -1108,6 +1113,8 @@ function readBlocks(container: XmlElement, context: Context): void {
   for (const [index, node] of container.children.entries()) {
     if (droppedIn(node, context.view)) continue;
     if (node.ns === NS.mc && node.name === 'AlternateContent') {
+      // (As at a table and a content control: what stands in such a wrapper does not follow a noted break directly.)
+      if (context.pending === '') context.joins = [];
       const branch = alternateContentBranch(node, context, (b, into) => {
         readBlocks(b, into);
         return '';
@@ -1210,30 +1217,36 @@ function readTableContainer(wrapper: XmlElement, context: Context): void {
 
 function readRow(row: XmlElement, context: Context): void {
   if (context.source.markup === 'tracked' && removedIn(child(row, W, 'trPr'), context.view, ['ins'], ['del'])) return;
+  // The row's cells: its own, and those that stand in a content control or a custom XML wrapper, at any depth.
+  // (Third review: cells in a custom XML wrapper were not read, so nothing in them was compared.)
   const cells: XmlElement[] = [];
-  for (const cell of row.children) {
-    if (w(cell, 'tc')) cells.push(cell);
-    else if (w(cell, 'sdt')) {
-      const content = child(cell, W, 'sdtContent');
-      for (const inner of content?.children ?? []) if (w(inner, 'tc')) cells.push(inner);
+  const collect = (holder: XmlElement): void => {
+    for (const cell of holder.children) {
+      if (w(cell, 'tc')) cells.push(cell);
+      else if (w(cell, 'sdt')) {
+        const content = child(cell, W, 'sdtContent');
+        if (content) collect(content);
+      } else if (w(cell, 'customXml')) collect(cell);
     }
-  }
+  };
+  collect(row);
   // Read the cells first: in a static redline a row is gone exactly when every one of its cells is gone.
   // In a static redline a row may say in its first cell that the whole row came or went (ROW_NOTE).
   const says = context.source.markup === 'static' && context.view !== 'all' && cells[0] && cellEndOf(cells[0]) ? noteTextOf(cellEndOf(cells[0])!) : undefined;
   const rowKind = says !== undefined && Object.hasOwn(ROW_NOTE, says) ? ROW_NOTE[says] : undefined;
   const kept = cells.map((cell, index) => readCell(cell, context, { first: index === 0, rowKind })).filter((cell): cell is Context => cell !== undefined);
-  // A row of a fixed height too small for a note would cut off any note that stands in it.
+  // A row of a fixed height would cut off a note that does not fit it: one in a spacer row of 2 points, or one that a
+  // narrow cell wraps onto a second line. So no note may stand in such a row, at any depth.
   if (context.source.markup === 'static') {
     const rowProperties = child(row, W, 'trPr');
     const height = rowProperties && child(rowProperties, W, 'trHeight');
-    if (height && attribute(height, W, 'hRule') === 'exact' && !(Number(attribute(height, W, 'val')) >= NOTE_MIN_ROOM)) {
+    if (height && attribute(height, W, 'hRule') === 'exact') {
       const isNote = (run: XmlElement): boolean => {
         const rPr = w(run, 'r') ? child(run, W, 'rPr') : undefined;
         const style = rPr && child(rPr, W, 'rStyle');
         return !!style && attribute(style, W, 'val') === STATIC_STYLE.paragraphSign;
       };
-      const problem = 'A paragraph break note stands in a table row of a fixed height too small to show it.';
+      const problem = 'A paragraph break note stands in a table row of a fixed height, which could cut it off.';
       if ([...descendants(row)].some(isNote) && !context.source.rootProblems.includes(problem)) context.source.rootProblems.push(problem);
     }
   }

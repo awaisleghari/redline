@@ -176,6 +176,16 @@ describe('the note of a paragraph mark that came or went', () => {
     expect(from.xml + to.xml).not.toMatch(/moved (from|to)/);
   });
 
+  it('the struck space stays where the next line would otherwise print nothing of the old text: a comment mark is not text (third review)', () => {
+    const SPACE = del('<w:delText xml:space="preserve"> </w:delText>');
+    const comment = '<w:r><w:commentReference w:id="7"/></w:r>';
+    const { xml } = convert(`<w:p>${mark('ins')}<w:r><w:t>Alpha stays.</w:t></w:r></w:p><w:p>${SPACE}${comment}</w:p>`);
+    expect(xml).toContain(`${ADDED}</w:p><w:p><w:r>${DEL}<w:t xml:space="preserve"> </w:t></w:r>${comment}</w:p>`);
+    // (With words after the space it is left out, as before.)
+    const words = convert(`<w:p>${mark('ins')}<w:r><w:t>Alpha stays.</w:t></w:r></w:p><w:p>${SPACE}<w:r><w:t>Beta.</w:t></w:r></w:p>`);
+    expect(words.xml).toContain(`${ADDED}</w:p><w:p><w:r><w:t>Beta.</w:t></w:r></w:p>`);
+  });
+
   it('a note is a formatting change of its own, whatever shaded text stands before it', () => {
     const shaded = '<w:r><w:rPr><w:b/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/></w:rPr><w:t>Bold now.</w:t></w:r>';
     const { xml, formattingChanges } = convert(`<w:p>${mark('ins')}${shaded}</w:p>${AFTER}`);
