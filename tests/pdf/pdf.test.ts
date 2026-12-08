@@ -581,15 +581,23 @@ describe("OnlyOffice's converter cannot be made to print a file from the server"
       }
       // (The converter's own folder for scratch files is the only place a test can put a file: the rest is read-only.)
       execFileSync('docker', ['exec', name, 'sh', '-c', "printf 'SERVERFILE7Q confidential line' > /tmp/victim.txt"]);
-      const attacks = {
-        'external, by path': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt" TargetMode="External"/>`,
-        'internal, by path': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt"/>`,
-        'internal, climbing out of the package': `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="../../../../../../../tmp/victim.txt"/>`,
-        'dressed as a picture': `<Relationship Id="rIdOutside" Type="${R}/image" Target="/tmp/victim.txt" TargetMode="External"/>`,
+      const attacks: Record<string, { relationship: string; utf16?: boolean }> = {
+        'external, by path': { relationship: `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt" TargetMode="External"/>` },
+        'internal, by path': { relationship: `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt"/>` },
+        'internal, climbing out of the package': { relationship: `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="../../../../../../../tmp/victim.txt"/>` },
+        'dressed as a picture': { relationship: `<Relationship Id="rIdOutside" Type="${R}/image" Target="/tmp/victim.txt" TargetMode="External"/>` },
+        'numeric entity disguised aFChunk': { relationship: `<Relationship Id="rIdOutside" Type="${R}/&#x61;FChunk" Target="&#47;tmp&#47;victim.txt" TargetMode="&#69;xternal"/>` },
+        'UTF-16LE encoded .rels': { relationship: `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt" TargetMode="External"/>`, utf16: true },
       };
       let printedWhenLeftAlone = 0;
-      for (const [how, relationship] of Object.entries(attacks)) {
-        const docx = await crafted(relationship);
+      for (const [how, spec] of Object.entries(attacks)) {
+        let docx = await crafted(spec.relationship);
+        if (spec.utf16) {
+          const files = await unzip(docx);
+          const relsText = new TextDecoder().decode(files.get('word/_rels/document.xml.rels')!).replace(/encoding="[^"]*"/i, 'encoding="UTF-16"');
+          files.set('word/_rels/document.xml.rels', new Uint8Array(Buffer.from(`\ufeff${relsText}`, 'utf16le')));
+          docx = await zip(files);
+        }
         // The converter run by hand, without the server in front of it: at least the first form must really work, or this test proves nothing.
         const alone = execFileSync('docker', ['exec', '-i', name, 'sh', '-c', `mkdir /tmp/alone && cd /tmp/alone && cat > in.docx && ${X2T} /tmp/alone/in.docx /tmp/alone/out.pdf >/dev/null 2>&1; cat out.pdf; cd / && rm -rf /tmp/alone`], { input: docx, maxBuffer: 64 * 1024 * 1024 });
         if ((await printedText(new Uint8Array(alone))).includes('SERVERFILE7Q')) printedWhenLeftAlone++;

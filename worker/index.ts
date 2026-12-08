@@ -10,12 +10,20 @@
  */
 import { Container } from '@cloudflare/containers';
 import { DOCX_TYPE, handlePdfRequest, PDF_PATH } from './pdf-route';
+import { SlidingWindowRateLimiter, type RateLimitResult } from './rate-limit';
 import { handleStateRequest, STATE_PATH } from './state-route';
 
 // The containers library looks for this export when it controls a container's outgoing connections.
 export { ContainerProxy } from '@cloudflare/containers';
 
 const CONVERTER_PORT = 8080;
+/** Ephemeral per-visitor cap: 20 PDF conversions per 10 minutes. */
+const RATE_LIMIT_MAX = 20;
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+
+function clientAddressFor(request: Request): string {
+  return request.headers.get('CF-Connecting-IP') ?? request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ?? 'unknown';
+}
 
 export class PdfConverter extends Container {
   defaultPort = CONVERTER_PORT;
@@ -26,6 +34,17 @@ export class PdfConverter extends Container {
   enableInternet = false;
   // Which program converts is the container's own default (OnlyOffice's converter; see pdf-container/). To use
   // LibreOffice, which is installed beside it, add here:  envVars = { CONVERTER: 'libreoffice' };
+
+  /** Ephemeral in-memory rate limiter (never persisted to storage, never wakes the container). */
+  private readonly salt = crypto.randomUUID();
+  private readonly rateLimiter = new SlidingWindowRateLimiter({ maxRequests: RATE_LIMIT_MAX, windowMs: RATE_LIMIT_WINDOW_MS });
+
+  /** Check whether this visitor may convert another PDF. Calling this never starts or wakes the container. */
+  async checkRateLimit(clientAddress: string): Promise<RateLimitResult> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${this.salt}:${clientAddress}`));
+    const key = Array.from(new Uint8Array(digest).subarray(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
+    return this.rateLimiter.check(key);
+  }
 
   /** The converter's three counts, or "asleep" when it is not running. Asking never starts it or keeps it awake. */
   async converterState(detail = false): Promise<string> {
@@ -58,10 +77,21 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === PDF_PATH) {
-      return handlePdfRequest(request, (docx) =>
-        converter(env, 0).fetch(
-          new Request('http://converter/convert', { method: 'POST', headers: { 'Content-Type': DOCX_TYPE, 'Content-Length': String(docx.byteLength) }, body: docx }),
-        ),
+      const stub = converter(env, 0);
+      return handlePdfRequest(
+        request,
+        (docx, meta) =>
+          stub.fetch(
+            new Request('http://converter/convert', {
+              method: 'POST',
+              headers: { 'Content-Type': DOCX_TYPE },
+              body: docx,
+              signal: meta.signal,
+            }),
+          ),
+        {
+          checkRateLimit: () => stub.checkRateLimit(clientAddressFor(request)),
+        },
       );
     }
     if (path === STATE_PATH) {

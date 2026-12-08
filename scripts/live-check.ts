@@ -101,6 +101,7 @@ for (const [id, docx] of documents) {
 // 4. Refusals.
 const sample = documents[0]![1];
 result((await askForPdf(sample, { Origin: 'https://elsewhere.example' })).status === 403, 'another website cannot use the converter');
+result((await fetch(`${site}/api/pdf`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([sample.slice().buffer]) })).status === 403, 'a request without an Origin header cannot use the converter');
 result((await fetch(`${site}/api/pdf`)).status === 405, 'the converter answers only when a document is sent');
 result((await askForPdf(new TextEncoder().encode('not a document'))).status === 400, 'a file that is not a Word document is refused');
 

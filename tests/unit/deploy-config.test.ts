@@ -46,7 +46,7 @@ describe('deployment settings', () => {
   });
 
   it('the Worker code itself writes no log line', () => {
-    for (const file of ['worker/index.ts', 'worker/pdf-route.ts', 'worker/state-route.ts']) expect(read(file), file).not.toMatch(/console\s*\./);
+    for (const file of ['worker/index.ts', 'worker/pdf-route.ts', 'worker/rate-limit.ts', 'worker/state-route.ts']) expect(read(file), file).not.toMatch(/console\s*\./);
   });
 
   it('cap the converter at the number of copies the Worker uses, with no internet access', () => {

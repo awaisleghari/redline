@@ -29,9 +29,10 @@ beforeAll(async () => {
 });
 
 describe('before any PDF has been asked for', () => {
-  it('no converter is running, and asking for the state report does not start one', async () => {
+  it('no converter is running, and asking for the state report or sending an unauthorized request does not start one', async () => {
     for (let ask = 0; ask < 5; ask++) expect(await converterState()).toEqual(['asleep']);
     await fetch(`${WORKER_URL}/`);
+    expect((await fetch(`${WORKER_URL}/api/pdf`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Uint8Array([0x50, 0x4b]) })).status).toBe(403);
     expect(converterContainers()).toEqual([]);
   });
 });
@@ -81,9 +82,11 @@ describe('the PDF route, through the Worker to the converter', () => {
     }
   });
 
-  it('refuses another site, anything but POST, and what is not a Word document', async () => {
+  it('refuses another site, missing Origin, cross-site fetch metadata, anything but POST, and what is not a Word document', async () => {
     const docx = await staticRedline('one-word-change');
     expect((await askForPdf(docx, { Origin: 'https://elsewhere.example' })).status).toBe(403);
+    expect((await fetch(`${WORKER_URL}/api/pdf`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx.slice().buffer]) })).status).toBe(403);
+    expect((await askForPdf(docx, { 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
     expect((await fetch(`${WORKER_URL}/api/pdf`)).status).toBe(405);
     expect((await askForPdf(docx, { 'Content-Type': 'application/pdf' })).status).toBe(415);
     expect((await askForPdf(new TextEncoder().encode('not a document'))).status).toBe(400);
