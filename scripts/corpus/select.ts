@@ -1,6 +1,6 @@
 /**
  * Stage 7 tooling: looks at every downloaded file and keeps the ones that are
- * usable: a real Word document, long enough (at least 15 pages as LibreOffice
+ * usable: a real Word document, long enough (at least 15 pages as the converter
  * lays it out), and able to take at least 150 edits.
  *
  * Usage: npx tsx scripts/corpus/select.ts <downloaded folder> <corpus folder> <report.json>

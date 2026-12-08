@@ -12,8 +12,6 @@ export type CheckId =
   | 'numbering'
   | 'completeness'
   | 'structure'
-  | 'pdf-text'
-  | 'pdf-colours'
   | 'pdf-complete'
   | 'changed-pages-kept'
   | 'changed-pages-true';
@@ -24,14 +22,13 @@ export type OutputKind = 'tracked-changes' | 'static-redline' | 'pdf' | 'changed
 export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
   'tracked-changes': ['accept-all', 'reject-all', 'formatting', 'numbering', 'completeness', 'structure'],
   'static-redline': ['static-new', 'static-old', 'no-tracked-changes', 'cover-page', 'formatting', 'format-marks', 'numbering', 'completeness', 'structure'],
-  pdf: ['pdf-text', 'pdf-colours'],
+  pdf: ['pdf-complete'],
   'changed-pages-pdf': ['changed-pages-kept', 'changed-pages-true'],
 };
 
 /**
- * The one check the page runs on a PDF (owner's decision, 2 December 2026): is all of the redline's text in it?
- * It does not hold the PDF back. The two checks above (the word-for-word comparison, check 9) read the structure
- * LibreOffice writes into its PDFs and cannot read OnlyOffice's; they remain for the day LibreOffice is used again.
+ * The check the page runs on a PDF (owner's decision, 2 December 2026): is all of the redline's text and
+ * expected change colour present in it? It does not hold the PDF back.
  */
 export const PDF_COMPLETE: CheckId = 'pdf-complete';
 
@@ -83,8 +80,6 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   numbering: 'Clause numbers match the modified document',
   completeness: 'Every part of the documents that holds text was checked',
   structure: 'The Word file is structurally sound',
-  'pdf-text': "The PDF's text matches the static redline, complete and in order",
-  'pdf-colours': 'Inserted, deleted and moved text is in the right colours, struck through or underlined, in the PDF',
   'pdf-complete': "The PDF holds all of the redline's text",
   'changed-pages-kept': 'Every page of the PDF on which a change is marked is in the changed-pages PDF (for a change in a header or footer: the first page it appears on)',
   'changed-pages-true': 'Every page of the changed-pages PDF is a page of the PDF, unaltered and in order, and its first page says truly which pages it holds',

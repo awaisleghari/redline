@@ -199,30 +199,6 @@ function coloursInLegend(reading: StoryReading): ChangeColours {
   };
 }
 
-/** Check a PDF against the static redline it was made from (check 9 of PLAN.md). */
-export async function checkPdf(input: PdfCheckInput): Promise<CheckReport> {
-  const failBoth = (message: string): CheckReport => ({ output: 'pdf', passed: false, checks: CHECKS_FOR.pdf.map((id) => fail(id, { message })) });
-  let isPdfError = (_error: unknown): boolean => false;
-  let result: Awaited<ReturnType<typeof import('./pdf-check').comparePdf>>;
-  try {
-    const [{ PdfError, readPdf }, { comparePdf }] = await Promise.all([import('./pdf'), import('./pdf-check')]);
-    isPdfError = (error) => error instanceof PdfError;
-    const redline = await DocxPackage.open(input.staticRedline);
-    const pdf = await readPdf(input.pdf);
-    const standard = readStories(redline, 'all', 'static');
-    const colours = coloursInLegend(standard);
-    result = comparePdf(colours.inserted !== INSERTED_COLOUR.standard || colours.deleted !== DELETED_COLOUR.standard ? readStories(redline, 'all', 'static', colours) : standard, pdf);
-  } catch (error) {
-    return failBoth(isPdfError(error) ? (error as Error).message : describe(error));
-  }
-  const checks: CheckResult[] = [
-    verdict('pdf-text', result.text, result.note),
-    // Colours can only be vouched for where the text itself was found.
-    verdict('pdf-colours', result.colours ?? (result.text ? { message: 'This could not be checked because the text does not match (see the text check).' } : undefined)),
-  ];
-  return finish('pdf', checks);
-}
-
 /**
  * The letters, digits, brackets and key legal/currency/math symbols of a text, each with how often it occurs
  * (capitals, compatibility forms and hyphen/minus variants folded together). The paragraph sign is counted with them:

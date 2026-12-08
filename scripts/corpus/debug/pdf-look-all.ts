@@ -1,6 +1,6 @@
 // pdf-look-all.ts <folder of pdf-one.ts out-dirs>: the PDF check on every saved pair, one line each, then a count by reason.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { checkPdf } from '../../../src/checker';
+import { checkPdfComplete } from '../../../src/checker';
 const parent = process.argv[2]!;
 const only = process.argv[3];
 const reasons = new Map<string, number>();
@@ -11,7 +11,7 @@ for (const name of readdirSync(parent).sort()) {
   if (!existsSync(`${dir}/redline.pdf`) || (only && !name.includes(only))) continue;
   total++;
   const started = Date.now();
-  const report = await checkPdf({ staticRedline: new Uint8Array(readFileSync(`${dir}/static.docx`)), pdf: new Uint8Array(readFileSync(`${dir}/redline.pdf`)) });
+  const report = await checkPdfComplete({ staticRedline: new Uint8Array(readFileSync(`${dir}/static.docx`)), pdf: new Uint8Array(readFileSync(`${dir}/redline.pdf`)) });
   const failure = report.checks.find((c) => !c.passed)?.failure;
   if (report.passed) passed++;
   else reasons.set(failure?.message ?? '?', (reasons.get(failure?.message ?? '?') ?? 0) + 1);

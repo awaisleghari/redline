@@ -93,10 +93,8 @@ runs the type check and all five.
 ## The PDF converter
 
 Making the PDF is the one step that happens on a server. `pdf-container/` holds
-a small image (Ubuntu, OnlyOffice's converter, LibreOffice, fonts) that turns a
-static redline into a PDF and keeps nothing. OnlyOffice's converter does the
-work; LibreOffice is installed beside it and takes over if the container is
-started with `CONVERTER=libreoffice`. To use it locally:
+a small image (Ubuntu, OnlyOffice's converter `x2t`, and open fonts) that turns a
+static redline into a PDF and keeps nothing. To use it locally:
 
 ```bash
 npm run build:pdf-image
@@ -202,7 +200,7 @@ locally: a few tests make deliberately wrong PDFs to prove they are withheld).
 `/api/converter-state` is a public, read-only report on the converter: either
 `asleep` or three counts (conversions attempted since it
 started, files it holds that were not there when it started (a file changed
-since then, or a block of shared memory, counts too), LibreOffice
+since then, or a block of shared memory, counts too), OnlyOffice converter
 processes running). Between conversions the last two must be 0. It never
 reports a name, a size or any content, and asking never starts the converter
 or keeps it awake. `/api/converter-state?detail` adds where any counted
@@ -238,7 +236,6 @@ this repository's own code:
 - OnlyOffice's converter (`x2t`) and layout scripts, AGPL-3.0, unmodified, taken
   from the `onlyoffice/documentserver` image. Source:
   <https://github.com/ONLYOFFICE/core> and <https://github.com/ONLYOFFICE/sdkjs>.
-- LibreOffice, MPL-2.0, from Ubuntu's packages.
 - Fonts: Liberation, Carlito, Caladea and DejaVu from Ubuntu's packages, the
   fonts OnlyOffice ships, and Gelasio (SIL Open Font License; the licence is in
   `pdf-container/fonts/gelasio/OFL.txt`).

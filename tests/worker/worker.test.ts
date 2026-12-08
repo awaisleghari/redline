@@ -145,7 +145,7 @@ describe('the converter keeps nothing and says nothing, as seen through the Work
       // Everything changed on the container's disk since it started, anywhere, searched as root.
       const changed = execFileSync('docker', ['diff', name], { encoding: 'utf8' }).split('\n').filter(Boolean);
       expect(changed.filter((line) => !/^[CA] \/(tmp|run|home|home\/converter)$/.test(line)), name).toEqual([]);
-      const office = execFileSync('docker', ['exec', '-u', '0', name, 'sh', '-c', 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done | grep "[s]office" || true'], { encoding: 'utf8' });
+      const office = execFileSync('docker', ['exec', '-u', '0', name, 'sh', '-c', 'for p in /proc/[0-9]*; do tr "\\0" " " < $p/cmdline 2>/dev/null; echo; done | grep "[x]2t" || true'], { encoding: 'utf8' });
       expect(office.trim(), name).toBe('');
       const log = spawnSync('docker', ['logs', name], { encoding: 'utf8' });
       expect(log.stdout + log.stderr, name).toBe('');

@@ -4,7 +4,7 @@
  *
  * For each copy of the converter it gives either "asleep" (not running: its
  * disk does not exist) or three counts: conversions attempted since it started,
- * files it is holding that were not there when it started, and LibreOffice
+ * files it is holding that were not there when it started, and OnlyOffice
  * processes running. It never reports a name, a size or any content.
  */
 export const STATE_PATH = '/api/converter-state';

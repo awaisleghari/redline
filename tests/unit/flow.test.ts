@@ -143,7 +143,7 @@ describe('PDF flow', () => {
   const convert = async (): Promise<Uint8Array> => bytes('%PDF-');
   const pass = async (): Promise<CheckReport> => report('pdf');
 
-  it('offers the PDF and says it matched when both comparisons pass, giving the Checker the redline and the PDF', async () => {
+  it('offers the PDF and says it matched when its check passes, giving the Checker the redline and the PDF', async () => {
     let seen: unknown;
     const result = await runPdf(bytes('static'), {
       convert,

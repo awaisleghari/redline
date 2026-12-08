@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { initialize } from 'docxodus/core';
 import { runComparison, runPdf } from '../src/app/flow';
 import { formatComparedAt } from '../src/app/format';
-import { checkPdf, checkStaticRedline, checkTrackedChanges } from '../src/checker';
+import { checkPdfComplete, checkStaticRedline, checkTrackedChanges } from '../src/checker';
 import { makeStaticRedline } from '../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../src/producer/produce';
 import { ALL_PAIR_SPECS, buildPair, pairById } from '../tests/fixtures/pairs';
@@ -59,11 +59,11 @@ for (const spec of specs) {
         if (!response.ok) throw new Error(await response.text());
         return new Uint8Array(await response.arrayBuffer());
       },
-      check: checkPdf,
+      check: checkPdfComplete,
     });
     if (pdf.file) {
       writeFileSync(join(folder, `${spec.id} - redline.pdf`), pdf.file);
-      console.log(`${spec.id}: PDF written (both checks passed)`);
+      console.log(`${spec.id}: PDF written (${pdf.matched ? 'text check passed' : 'text check flagged missing text'})`);
     } else {
       console.log(`${spec.id}: PDF WITHHELD: ${pdf.report.checks.find((c) => !c.passed)?.failure?.message}`);
       process.exitCode = 1;
