@@ -854,6 +854,32 @@ export const BROKEN_STATIC_CASES: BrokenStaticCase[] = [
       }),
     caughtBy: ['static-new', 'completeness', 'cover-page'],
   },
+  {
+    id: 'static-unrelated-move-pair',
+    description: 'Unrelated deletion "reasonable" and insertion "exceptional" are marked as a matched move and the cover counts adjusted to agree.',
+    pairId: 'one-word-change',
+    damage: (f) =>
+      edit(f, DOC, (x) =>
+        swap(
+          swap(
+            swap(
+              swap(
+                swap(x, `<w:r>${DEL}<w:t>reasonable</w:t></w:r>`, '<w:r><w:rPr><w:dstrike/><w:color w:val="008000"/></w:rPr><w:t>reasonable</w:t></w:r>'),
+                `<w:r>${INS}<w:t>exceptional</w:t></w:r>`,
+                '<w:r><w:rPr><w:color w:val="008000"/><w:u w:val="double"/></w:rPr><w:t>exceptional</w:t></w:r>',
+              ),
+              'Insertions: 1<',
+              'Insertions: 0<',
+            ),
+            'Deletions: 1<',
+            'Deletions: 0<',
+          ),
+          'Moves: 0<',
+          'Moves: 1<',
+        ),
+      ),
+    caughtBy: ['cover-page'],
+  },
 ];
 
 /** Every check expected to fail: the direct ones, plus those that cannot run once a text check has failed. */

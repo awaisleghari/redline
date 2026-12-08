@@ -92,6 +92,41 @@ describe("the Producer's accepted copy of an upload", () => {
       '<w:tbl><w:tr><w:trPr/><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
     );
   });
+
+  it('accepts Strict OOXML tracked changes consistently with partHasTrackedChanges (B3)', async () => {
+    const W_STRICT = 'xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"';
+    const A = 'w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"';
+    const strictDoc =
+      `<w:document ${W_STRICT}><w:body>` +
+      `<w:p><w:ins ${A}><w:r><w:t>added</w:t></w:r></w:ins><w:del ${A}><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>` +
+      `<w:p><w:pPr><w:rPr><w:del ${A}/></w:rPr></w:pPr><w:r><w:t>one </w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>` +
+      `<w:p><w:moveFromRangeStart w:id="2" w:name="m"/><w:moveFrom ${A}><w:r><w:t>moved</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="2"/><w:moveToRangeStart w:id="3" w:name="m"/><w:moveTo ${A}><w:r><w:t>moved</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="3"/></w:p>` +
+      `<w:tbl><w:tr><w:trPr><w:del ${A}/></w:trPr><w:tc><w:p/></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:rPr><w:b/><w:rPrChange ${A}><w:rPr/></w:rPrChange></w:rPr><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+      `</w:body></w:document>`;
+    const acceptedStrict = acceptChangesInPart(strictDoc);
+    expect(acceptedStrict).not.toContain('<w:ins');
+    expect(acceptedStrict).not.toContain('<w:del');
+    expect(acceptedStrict).not.toContain('<w:moveFrom');
+    expect(acceptedStrict).not.toContain('<w:moveTo');
+    expect(acceptedStrict).not.toContain('<w:rPrChange');
+    expect(acceptedStrict).not.toContain('gone');
+    expect(acceptedStrict).toContain('added');
+    expect(acceptedStrict).toContain('<w:r><w:t>one </w:t></w:r><w:r><w:t>two</w:t></w:r>');
+    expect(acceptedStrict).toContain('<w:r><w:rPr><w:b/></w:rPr><w:t>cell</w:t></w:r>');
+
+    // Also when packaged in a .docx (including default-namespace Strict XML):
+    const defaultStrict = `<document xmlns="http://purl.oclc.org/ooxml/wordprocessingml/main"><body ><p><ins id="1" author="a" date="2026-01-01T00:00:00Z"><r><t>kept</t></r></ins><del id="2" author="a" date="2026-01-01T00:00:00Z"><r><delText>dropped</delText></r></del></p></body></document>`;
+    const base = (await buildPair(pairById('one-word-change'))).original;
+    const files = await unzip(base);
+    files.set('word/document.xml', encoder.encode(defaultStrict));
+    const strictDocx = await zip(files);
+    expect(await hasTrackedChanges(strictDocx)).toBe(true);
+    const cleanDocx = await acceptTrackedChanges(strictDocx);
+    expect(await hasTrackedChanges(cleanDocx)).toBe(false);
+    const outXml = decoder.decode((await unzip(cleanDocx)).get('word/document.xml')!);
+    expect(outXml).toContain('kept');
+    expect(outXml).not.toContain('dropped');
+  });
 });
 
 describe('comparing when an upload contains tracked changes', () => {

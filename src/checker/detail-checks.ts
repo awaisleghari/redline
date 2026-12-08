@@ -220,6 +220,8 @@ export interface StaticCounts {
   formattingChanges: number;
   /** Stretches of text marked as moved to here (must be present exactly when moves are). */
   moveDestinations: number;
+  /** Present when moved-from text and moved-to text do not hold substantially the same words. */
+  moveMismatch?: CheckFailure;
 }
 
 /** One piece of a static redline in reading order: a run with content, a paragraph mark, or a boundary between notes. */
@@ -229,6 +231,8 @@ interface StaticPiece {
   mark: boolean;
   /** The piece is a run that itself holds text which is not blank. */
   words: boolean;
+  /** Shown text of this piece ('' for paragraph marks and boundaries). */
+  text: string;
 }
 
 /** A paragraph as the rule for paragraph marks needs it: what its mark is formatted as, its own runs, the table rows it stands in. */
@@ -325,7 +329,7 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
           paragraph.kind = staticKindOf(pPr && child(pPr, W, 'rPr'), colours) ?? 'unchanged';
           for (const row of paragraph.rows) row.kinds.add(paragraph.kind);
           open.text.push(paragraph);
-          pieces.push({ kind: paragraph.kind, mark: true, words: false });
+          pieces.push({ kind: paragraph.kind, mark: true, words: false, text: '' });
         } else if (node.name === 'r') {
           const rPr = child(node, W, 'rPr');
           // The old number typed in front of a removed clause belongs to that clause's change; it is not counted on its own.
@@ -333,7 +337,10 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
           if (node.children.some((x) => x !== rPr)) {
             const words = node.children.some((x) => is(x, W, 't') && shownText(x).trim() !== '');
             const kind = staticKindOf(rPr, colours) ?? 'unchanged';
-            pieces.push({ kind, mark: false, words });
+            const text = node.children
+              .map((x) => (is(x, W, 't') ? shownText(x) : is(x, W, 'tab') || is(x, W, 'br') || is(x, W, 'cr') ? ' ' : ''))
+              .join('');
+            pieces.push({ kind, mark: false, words, text });
             open.paragraphs[open.paragraphs.length - 1]?.runs.push({ kind, words });
             for (const row of open.rows) {
               row.kinds.add(kind);
@@ -342,9 +349,9 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
           }
           walk(node);
         } else if (node.name === 'footnote' || node.name === 'endnote' || node.name === 'comment') {
-          pieces.push({ kind: 'boundary', mark: false, words: false });
+          pieces.push({ kind: 'boundary', mark: false, words: false, text: '' });
           within([], () => walk(node));
-          pieces.push({ kind: 'boundary', mark: false, words: false });
+          pieces.push({ kind: 'boundary', mark: false, words: false, text: '' });
         } else if (node.name === 'txbxContent') {
           within([], () => walk(node));
         } else if (node.name === 'tr') {
@@ -362,6 +369,33 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
   return parts;
 }
 
+const moveWords = (text: string): string[] => text.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').match(/[\p{L}\p{N}]+/gu) ?? [];
+
+function wordBag(stretches: string[][]): { bag: Map<string, number>; total: number } {
+  const bag = new Map<string, number>();
+  let total = 0;
+  for (const words of stretches) {
+    for (const word of words) {
+      bag.set(word, (bag.get(word) ?? 0) + 1);
+      total++;
+    }
+  }
+  return { bag, total };
+}
+
+function stretchCoverage(stretch: string[], opposite: Map<string, number>): number {
+  const remaining = new Map(opposite);
+  let matched = 0;
+  for (const word of stretch) {
+    const left = remaining.get(word) ?? 0;
+    if (left > 0) {
+      remaining.set(word, left - 1);
+      matched++;
+    }
+  }
+  return matched / stretch.length;
+}
+
 /**
  * The Checker's own count of the changes in a static redline, read from the
  * formatting alone. Definition (PLAN.md): reading each part in order, a change
@@ -371,16 +405,66 @@ function staticPieces(pkg: DocxPackage, colours: ChangeColours): StaticPart[] {
  */
 export function countStaticChanges(pkg: DocxPackage, colours: ChangeColours = STANDARD_COLOURS): StaticCounts {
   const counts: Record<StaticKind, number> = { inserted: 0, deleted: 0, movedFrom: 0, movedTo: 0 };
+  const movedText: Record<'movedFrom' | 'movedTo', string[]> = { movedFrom: [], movedTo: [] };
   let formattingChanges = 0;
   for (const part of staticPieces(pkg, colours)) {
     formattingChanges += part.formattingChanges;
     let previous: StaticPiece['kind'] = 'boundary';
-    for (const { kind } of part.pieces) {
-      if (kind !== previous && kind !== 'unchanged' && kind !== 'boundary') counts[kind]++;
-      previous = kind;
+    let openMove = '';
+    const flushMove = (): void => {
+      if (previous === 'movedFrom' || previous === 'movedTo') {
+        movedText[previous].push(openMove);
+        openMove = '';
+      }
+    };
+    for (const { kind, mark, text } of part.pieces) {
+      if (kind !== previous) {
+        flushMove();
+        if (kind !== 'unchanged' && kind !== 'boundary') counts[kind]++;
+        previous = kind;
+      }
+      if (kind === 'movedFrom' || kind === 'movedTo') openMove += mark ? ' ' : text;
+    }
+    flushMove();
+  }
+
+  let moveMismatch: CheckFailure | undefined;
+  if (counts.movedFrom > 0 && counts.movedTo > 0) {
+    const fromStretches = movedText.movedFrom.map(moveWords).filter((w) => w.length > 0);
+    const toStretches = movedText.movedTo.map(moveWords).filter((w) => w.length > 0);
+    const from = wordBag(fromStretches);
+    const to = wordBag(toStretches);
+    if ((from.total === 0) !== (to.total === 0)) {
+      moveMismatch = {
+        message: 'Text marked as moved away does not match the text marked as moved to here.',
+        expected: 'moved-from and moved-to text both hold matching words',
+        found: `${from.total} moved-from word(s), ${to.total} moved-to word(s)`,
+      };
+    } else if (from.total > 0) {
+      let overlap = 0;
+      for (const [word, count] of from.bag) overlap += Math.min(count, to.bag.get(word) ?? 0);
+      const dice = (2 * overlap) / (from.total + to.total);
+      const orphan =
+        fromStretches.some((s) => s.length >= 2 && stretchCoverage(s, to.bag) < 0.5) ||
+        toStretches.some((s) => s.length >= 2 && stretchCoverage(s, from.bag) < 0.5);
+      if (dice < 0.8 || orphan) {
+        moveMismatch = {
+          message: 'Text marked as moved away does not match the text marked as moved to here.',
+          expected: 'moved-from and moved-to text hold substantially the same words',
+          found: `${Math.round(dice * 100)}% word overlap across ${counts.movedFrom} moved-from and ${counts.movedTo} moved-to stretch(es)`,
+        };
+      }
     }
   }
-  return { insertions: counts.inserted, deletions: counts.deleted, moves: counts.movedFrom, formattingChanges, moveDestinations: counts.movedTo };
+
+  return {
+    insertions: counts.inserted,
+    deletions: counts.deleted,
+    moves: counts.movedFrom,
+    formattingChanges,
+    moveDestinations: counts.movedTo,
+    moveMismatch,
+  };
 }
 
 /**
@@ -478,6 +562,7 @@ export function coverPageFailure(cover: string[], coverLooks: string[], expectat
       found: `${counts.moves} moved-from, ${counts.moveDestinations} moved-to`,
     };
   }
+  if (counts.moveMismatch) return counts.moveMismatch;
   const insertedLegend = expectation.alternativeInsertionColour ? INSERTED_LEGEND.alternative : INSERTED_LEGEND.standard;
   const deletedLegend = expectation.alternativeDeletionColour ? DELETED_LEGEND.alternative : DELETED_LEGEND.standard;
   const expected = [

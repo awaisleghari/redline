@@ -22,7 +22,7 @@
  */
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import { NS } from '../common/namespaces';
-import { acceptChangesInPart } from './accept-changes';
+import { acceptChangesInElement } from './accept-changes';
 
 const W = NS.w;
 type El = Element;
@@ -111,13 +111,15 @@ const flagOf = (row: El): 'ins' | 'del' | undefined => {
   return child(trPr, 'ins') ? 'ins' : child(trPr, 'del') ? 'del' : undefined;
 };
 
-/** A row as one version has it: the row's XML with every change accepted. */
-function accepted(row: El, declarations: string): string {
-  const xml = `<w:document ${declarations}><w:body><w:tbl>${serializer.serializeToString(row as never)}</w:tbl></w:body></w:document>`;
-  const done = acceptChangesInPart(xml);
-  const start = done.indexOf('<w:tr');
-  const end = done.lastIndexOf('</w:tr>');
-  return start < 0 || end < 0 ? '' : done.slice(start, end + '</w:tr>'.length);
+/** A row as one version has it: cloned and accepted in an unattached table element without re-parsing XML. */
+function acceptedRow(row: El): El | undefined {
+  const doc = row.ownerDocument!;
+  const tbl = doc.createElementNS(W, 'w:tbl') as unknown as El;
+  tbl.appendChild(row.cloneNode(true) as unknown as Node);
+  acceptChangesInElement(tbl);
+  const out = child(tbl, 'tr');
+  if (out) tbl.removeChild(out as unknown as Node);
+  return out;
 }
 /**
  * What a row is compared by: its XML without the attributes that only identify an editing session or a paragraph
@@ -130,6 +132,7 @@ const keyOf = (rowXml: string): string =>
     .replace(/\s+\/>/g, '/>')
     .replace(/<w:rPr\/>|<w:rPr><\/w:rPr>/g, '')
     .replace(/<w:pPr><\/w:pPr>|<w:pPr\/>|<w:trPr><\/w:trPr>|<w:trPr\/>/g, '');
+const rowKey = (row: El): string => keyOf(serializer.serializeToString(row as never));
 
 /** Pairs of places, in order, at which the two lists hold the same thing. */
 function pairsOf(a: string[], b: string[]): [number, number][] {
@@ -146,9 +149,8 @@ function pairsOf(a: string[], b: string[]): [number, number][] {
 }
 
 /** A clean row marked as removed or added whole: the flag on the row, every run inside the change, every paragraph mark but each cell's last flagged. */
-function wholeRow(rowXml: string, declarations: string, as: 'ins' | 'del', into: Document, stamp: () => string): El {
-  const parsed = new DOMParser().parseFromString(`<w:document ${declarations}><w:body><w:tbl>${rowXml}</w:tbl></w:body></w:document>`, 'application/xml');
-  const row = into.importNode(all(parsed.documentElement as unknown as El, 'tr')[0]! as unknown as Node, true) as unknown as El;
+function wholeRow(cleanRow: El, as: 'ins' | 'del', into: Document, stamp: () => string): El {
+  const row = cleanRow.cloneNode(true) as unknown as El;
   const make = (name: string): El => {
     const e = into.createElementNS(W, `w:${name}`) as unknown as El;
     for (const [attribute, value] of stamp().split('|').map((pair) => pair.split('=') as [string, string])) e.setAttributeNS(W, `w:${attribute}`, value);
@@ -209,7 +211,13 @@ function markParagraph(p: El, as: 'ins' | 'del', flagMark: boolean, into: Docume
   mark.insertBefore(make(as) as unknown as Node, mark.firstChild);
 }
 
-const wordsOf = (rowXml: string): string[] => rowXml.replace(/<w:tc[ >]/g, ' ').replace(/<[^>]+>/g, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const wordsOf = (row: El): string[] =>
+  kids(row)
+    .filter((c) => isW(c, 'tc'))
+    .map((c) => c.textContent ?? '')
+    .join(' ')
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
 /** How alike two rows are, by the words they hold (0 to 1). */
 function likeness(a: string[], b: string[]): number {
   if (a.length === 0 && b.length === 0) return 1;
@@ -226,25 +234,20 @@ function likeness(a: string[], b: string[]): number {
   return (2 * both) / (a.length + b.length);
 }
 
-const parseRow = (rowXml: string, declarations: string, into: Document): El => {
-  const parsed = new DOMParser().parseFromString(`<w:document ${declarations}><w:body><w:tbl>${rowXml}</w:tbl></w:body></w:document>`, 'application/xml');
-  return into.importNode(all(parsed.documentElement as unknown as El, 'tr')[0]! as unknown as Node, true) as unknown as El;
-};
-
 /**
  * A row for an old row and a new row that belong together but that the engine did not pair: the new row, with each
  * cell that differs holding the old paragraphs removed and the new ones added, in the one form a cell allows (the
  * last old paragraph and the first new one share a paragraph; the cell's last mark is untouched). The refining
  * step then compares those cells word by word. Undefined if the rows are not shaped alike.
  */
-function rePaired(oldXml: string, newXml: string, declarations: string, into: Document, stamp: () => string): El | undefined {
+function rePaired(cleanOld: El, cleanNew: El, into: Document, stamp: () => string): El | undefined {
   const make = (name: string): El => {
     const e = into.createElementNS(W, `w:${name}`) as unknown as El;
     for (const [attribute, value] of stamp().split('|').map((pair) => pair.split('=') as [string, string])) e.setAttributeNS(W, `w:${attribute}`, value);
     return e;
   };
-  const oldRow = parseRow(oldXml, declarations, into);
-  const row = parseRow(newXml, declarations, into);
+  const oldRow = cleanOld.cloneNode(true) as unknown as El;
+  const row = cleanNew.cloneNode(true) as unknown as El;
   const shape = (r: El): string => kids(r).filter((c) => isW(c, 'tc')).map((c) => child(child(c, 'tcPr'), 'gridSpan')?.getAttributeNS(W, 'val') ?? '1').join(',');
   const ser = (e: El | undefined): string => (e ? keyOf(serializer.serializeToString(e as never)) : '');
   if (shape(oldRow) !== shape(row) || ser(child(oldRow, 'trPr')) !== ser(child(row, 'trPr'))) return undefined;
@@ -253,8 +256,8 @@ function rePaired(oldXml: string, newXml: string, declarations: string, into: Do
   for (let k = 0; k < cells.length; k++) {
     const cell = cells[k]!;
     const before = oldCells[k]!;
-    if (keyOf(serializer.serializeToString(before as never)) === keyOf(serializer.serializeToString(cell as never))) continue;
-    if (keyOf(serializer.serializeToString((child(before, 'tcPr') ?? before) as never)) !== keyOf(serializer.serializeToString((child(cell, 'tcPr') ?? cell) as never))) return undefined;
+    if (rowKey(before) === rowKey(cell)) continue;
+    if (ser(child(before, 'tcPr')) !== ser(child(cell, 'tcPr'))) return undefined;
     const olds = kids(before).filter((c) => !isW(c, 'tcPr'));
     const news = kids(cell).filter((c) => !isW(c, 'tcPr'));
     if (olds.length === 0 || news.length === 0 || ![...olds, ...news].every((c) => isW(c, 'p'))) return undefined;
@@ -313,11 +316,6 @@ export function realignRows(xml: string): string | undefined {
   const document = new DOMParser().parseFromString(xml, 'application/xml');
   const root = document.documentElement as unknown as El;
   if (root.prefix !== 'w') return undefined;
-  let declarations = '';
-  for (let a = 0; a < root.attributes.length; a++) {
-    const attribute = root.attributes.item(a)!;
-    if (attribute.name.startsWith('xmlns')) declarations += ` ${attribute.name}="${attribute.value}"`;
-  }
   let highest = 0;
   for (const match of xml.matchAll(/\bw:id="(\d+)"/g)) highest = Math.max(highest, Number(match[1]));
   const stamped = /<w:(?:ins|del)\b[^>]*\bw:author="([^"|=]*)"[^>]*\bw:date="([^"|=]*)"/.exec(xml);
@@ -333,28 +331,28 @@ export function realignRows(xml: string): string | undefined {
     if (rows.length < 2 || rows.length > 600) continue;
 
     // The two versions' rows, and for each of the engine's rows which row of each version it stands for.
-    const oldRows: string[] = [];
-    const newRows: string[] = [];
+    const oldRows: El[] = [];
+    const newRows: El[] = [];
     const engine: { row: El; old?: number; new?: number }[] = [];
     let broken = false;
     for (const row of rows) {
       const flag = flagOf(row);
       const entry: { row: El; old?: number; new?: number } = { row };
       if (flag !== 'ins') {
-        const before = accepted(turnedRound(row), declarations);
+        const before = acceptedRow(turnedRound(row));
         if (!before) broken = true;
-        entry.old = oldRows.push(before) - 1;
+        else entry.old = oldRows.push(before) - 1;
       }
       if (flag !== 'del') {
-        const after = accepted(row, declarations);
+        const after = acceptedRow(row);
         if (!after) broken = true;
-        entry.new = newRows.push(after) - 1;
+        else entry.new = newRows.push(after) - 1;
       }
       engine.push(entry);
     }
     if (broken) continue;
-    const oldKeys = oldRows.map(keyOf);
-    const newKeys = newRows.map(keyOf);
+    const oldKeys = oldRows.map(rowKey);
+    const newKeys = newRows.map(rowKey);
     const same = pairsOf(oldKeys, newKeys);
     const oldWords = oldRows.map(wordsOf);
     const newWords = newRows.map(wordsOf);
@@ -390,22 +388,22 @@ export function realignRows(xml: string): string | undefined {
       let i = oldFrom;
       let j = newFrom;
       for (const [a, b] of pairs) {
-        while (i < a) rebuilt.push(wholeRow(oldRows[i++]!, declarations, 'del', document as never, stamp));
-        while (j < b) rebuilt.push(wholeRow(newRows[j++]!, declarations, 'ins', document as never, stamp));
+        while (i < a) rebuilt.push(wholeRow(oldRows[i++]!, 'del', document as never, stamp));
+        while (j < b) rebuilt.push(wholeRow(newRows[j++]!, 'ins', document as never, stamp));
         const kept = enginePair.get(`${a} ${b}`);
-        const row = kept ? (kept.cloneNode(true) as unknown as El) : rePaired(oldRows[a]!, newRows[b]!, declarations, document as never, stamp);
+        const row = kept ? (kept.cloneNode(true) as unknown as El) : rePaired(oldRows[a]!, newRows[b]!, document as never, stamp);
         if (row) {
           rebuilt.push(row);
           mine += likeness(oldWords[a]!, newWords[b]!);
         } else {
-          rebuilt.push(wholeRow(oldRows[a]!, declarations, 'del', document as never, stamp));
-          rebuilt.push(wholeRow(newRows[b]!, declarations, 'ins', document as never, stamp));
+          rebuilt.push(wholeRow(oldRows[a]!, 'del', document as never, stamp));
+          rebuilt.push(wholeRow(newRows[b]!, 'ins', document as never, stamp));
         }
         i = a + 1;
         j = b + 1;
       }
-      while (i < oldTo) rebuilt.push(wholeRow(oldRows[i++]!, declarations, 'del', document as never, stamp));
-      while (j < newTo) rebuilt.push(wholeRow(newRows[j++]!, declarations, 'ins', document as never, stamp));
+      while (i < oldTo) rebuilt.push(wholeRow(oldRows[i++]!, 'del', document as never, stamp));
+      while (j < newTo) rebuilt.push(wholeRow(newRows[j++]!, 'ins', document as never, stamp));
     };
     let i = 0;
     let j = 0;
@@ -413,10 +411,7 @@ export function realignRows(xml: string): string | undefined {
       gap(i, a, j, b);
       const kept = enginePair.get(`${a} ${b}`);
       if (kept) rebuilt.push(kept.cloneNode(true) as unknown as El);
-      else {
-        const parsed = new DOMParser().parseFromString(`<w:document ${declarations}><w:body><w:tbl>${newRows[b]!}</w:tbl></w:body></w:document>`, 'application/xml');
-        rebuilt.push((document as unknown as Document).importNode(all(parsed.documentElement as unknown as El, 'tr')[0]! as unknown as Node, true) as unknown as El);
-      }
+      else rebuilt.push(newRows[b]!.cloneNode(true) as unknown as El);
       i = a + 1;
       j = b + 1;
     }
@@ -431,8 +426,14 @@ export function realignRows(xml: string): string | undefined {
     const backNew: string[] = [];
     for (const row of rebuilt) {
       const flag = flagOf(row);
-      if (flag !== 'ins') backOld.push(keyOf(accepted(turnedRound(row), declarations)));
-      if (flag !== 'del') backNew.push(keyOf(accepted(row, declarations)));
+      if (flag !== 'ins') {
+        const acc = acceptedRow(turnedRound(row));
+        backOld.push(acc ? rowKey(acc) : '');
+      }
+      if (flag !== 'del') {
+        const acc = acceptedRow(row);
+        backNew.push(acc ? rowKey(acc) : '');
+      }
     }
     if (backOld.join('\u0000') !== oldKeys.join('\u0000') || backNew.join('\u0000') !== newKeys.join('\u0000')) continue;
     const firstRow = rows[0]!;

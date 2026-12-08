@@ -48,8 +48,16 @@ export function resolveTarget(sourcePart: string, target: string): string {
 export class DocxPackage {
   private readonly parsed = new Map<string, XmlElement>();
   private readonly rels = new Map<string, Relationship[]>();
+  private readonly lower = new Map<string, string>();
 
-  private constructor(readonly entries: ZipEntries) {}
+  private constructor(readonly entries: ZipEntries) {
+    for (const name of entries.keys()) this.lower.set(name.toLowerCase(), name);
+  }
+
+  private resolve(partName: string): string | undefined {
+    if (this.entries.has(partName)) return partName;
+    return this.lower.get(partName.toLowerCase());
+  }
 
   static async open(bytes: Uint8Array): Promise<DocxPackage> {
     let entries: ZipEntries;
@@ -71,21 +79,25 @@ export class DocxPackage {
    * and Word opens it).
    */
   has(partName: string): boolean {
-    if (this.entries.has(partName)) return true;
-    const wanted = partName.toLowerCase();
-    for (const name of this.entries.keys()) if (name.toLowerCase() === wanted) return true;
-    return false;
+    return this.resolve(partName) !== undefined;
+  }
+
+  /** Raw bytes of a part (compared without regard to capitals), or undefined when absent. */
+  get(partName: string): Uint8Array | undefined {
+    const actual = this.resolve(partName);
+    return actual !== undefined ? this.entries.get(actual) : undefined;
   }
 
   /** Parsed XML of a part. Throws PackageError if the part is missing or not well-formed. */
   xml(partName: string): XmlElement {
-    const cached = this.parsed.get(partName);
+    const actual = this.resolve(partName);
+    if (actual === undefined) throw new PackageError(`The part "${partName}" is missing.`);
+    const cached = this.parsed.get(actual);
     if (cached) return cached;
-    const bytes = this.entries.get(partName);
-    if (!bytes) throw new PackageError(`The part "${partName}" is missing.`);
+    const bytes = this.entries.get(actual)!;
     try {
       const root = parseXml(bytes);
-      this.parsed.set(partName, root);
+      this.parsed.set(actual, root);
       return root;
     } catch (error) {
       if (error instanceof XmlError) throw new PackageError(`The part "${partName}" is not well-formed XML: ${error.message}`);
@@ -95,25 +107,28 @@ export class DocxPackage {
 
   /** Relationships owned by a part ("" for the package itself). Empty when it has none. */
   relationships(sourcePart: string): Relationship[] {
-    const cached = this.rels.get(sourcePart);
+    const actualSource = sourcePart === '' ? '' : (this.resolve(sourcePart) ?? sourcePart);
+    const cached = this.rels.get(actualSource);
     if (cached) return cached;
-    const path = relsPathFor(sourcePart);
+    const path = relsPathFor(actualSource);
     const list: Relationship[] = [];
-    if (this.entries.has(path)) {
+    if (this.has(path)) {
       for (const element of this.xml(path).children) {
         if (element.ns !== NS.rels || element.name !== 'Relationship') continue;
         const target = attribute(element, '', 'Target') ?? '';
         const external = attribute(element, '', 'TargetMode') === 'External';
+        const resolved = external ? undefined : resolveTarget(actualSource, target);
+        const partName = resolved !== undefined ? (this.resolve(resolved) ?? resolved) : undefined;
         list.push({
           id: attribute(element, '', 'Id') ?? '',
           type: attribute(element, '', 'Type') ?? '',
           target,
           external,
-          partName: external ? undefined : resolveTarget(sourcePart, target),
+          partName,
         });
       }
     }
-    this.rels.set(sourcePart, list);
+    this.rels.set(actualSource, list);
     return list;
   }
 
@@ -126,7 +141,8 @@ export class DocxPackage {
   mainDocumentPart(): string {
     const rel = this.relationshipsOfType('', 'officeDocument')[0];
     if (!rel?.partName) throw new PackageError('The file has no main document part.');
-    if (!this.entries.has(rel.partName)) throw new PackageError(`The main document part "${rel.partName}" is missing.`);
-    return rel.partName;
+    const actual = this.resolve(rel.partName);
+    if (actual === undefined) throw new PackageError(`The main document part "${rel.partName}" is missing.`);
+    return actual;
   }
 }

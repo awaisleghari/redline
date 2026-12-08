@@ -14,6 +14,8 @@ import { NS } from '../common/namespaces';
 import { unzip, zip } from '../common/zip';
 
 const W = NS.w;
+const W_STRICT = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
+const isWordNs = (ns: string | null | undefined): boolean => ns === W || ns === W_STRICT;
 type El = Element;
 
 /** Wrappers whose content stays when accepted, and those whose content goes. */
@@ -51,7 +53,7 @@ export function partHasTrackedChanges(xml: string): boolean {
 /** The parts looked at: everything under word/, including a template's building blocks. */
 const WORD_PART = /^word\/.+\.xml$/;
 
-const isW = (node: Node | null | undefined, name?: string): node is El => !!node && node.nodeType === 1 && (node as El).namespaceURI === W && (name === undefined || (node as El).localName === name);
+const isW = (node: Node | null | undefined, name?: string): node is El => !!node && node.nodeType === 1 && isWordNs((node as El).namespaceURI) && (name === undefined || (node as El).localName === name);
 const children = (element: El): El[] => {
   const out: El[] = [];
   for (let n = element.firstChild; n; n = n.nextSibling) if (n.nodeType === 1) out.push(n as El);
@@ -65,15 +67,19 @@ const unwrap = (element: El): void => {
 };
 const flagOn = (owner: El | undefined, names: string[]): El | undefined => (owner ? children(owner).find((c) => isW(c) && names.includes(c.localName!)) : undefined);
 
-export function acceptChangesInPart(xml: string): string {
-  if (!partHasTrackedChanges(xml)) return xml;
-  const document = new DOMParser().parseFromString(xml, 'application/xml');
-  const root = document.documentElement as unknown as El;
-
+/** Accept every tracked change inside `root` in place (handles both transitional and strict WordprocessingML). */
+export function acceptChangesInElement(root: El): void {
   const all = (): El[] => {
-    const list = root.getElementsByTagNameNS(W, '*');
     const out: El[] = [];
-    for (let i = 0; i < list.length; i++) out.push(list.item(i) as unknown as El);
+    const walk = (node: El): void => {
+      for (let n = node.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType !== 1) continue;
+        const el = n as El;
+        if (isWordNs(el.namespaceURI)) out.push(el);
+        walk(el);
+      }
+    };
+    walk(root);
     return out;
   };
 
@@ -113,7 +119,7 @@ export function acceptChangesInPart(xml: string): string {
       // Nothing to join it to: it is the last paragraph of a cell, a note or the text, or a table follows. If nothing of it
       // remains (everything in it is deleted or moved away), it goes whole, provided its container still ends properly:
       // a table follows it, or a paragraph stands before it.
-      const leavesNothing = (c: El): boolean => c.namespaceURI === W && (c.localName === 'pPr' || REMOVED_WRAPPERS.has(c.localName!) || BETWEEN_PARAGRAPHS.test(c.localName!));
+      const leavesNothing = (c: El): boolean => isWordNs(c.namespaceURI) && (c.localName === 'pPr' || REMOVED_WRAPPERS.has(c.localName!) || BETWEEN_PARAGRAPHS.test(c.localName!));
       const kept = children(paragraph).some((c) => !leavesNothing(c));
       let previous: Node | null = paragraph.previousSibling;
       while (previous && !(previous.nodeType === 1 && !(isW(previous) && BETWEEN_PARAGRAPHS.test((previous as El).localName!)))) previous = previous.previousSibling;
@@ -145,6 +151,12 @@ export function acceptChangesInPart(xml: string): string {
       remove(element);
     }
   }
+}
+
+export function acceptChangesInPart(xml: string): string {
+  if (!partHasTrackedChanges(xml)) return xml;
+  const document = new DOMParser().parseFromString(xml, 'application/xml');
+  acceptChangesInElement(document.documentElement as unknown as El);
   return new XMLSerializer().serializeToString(document);
 }
 

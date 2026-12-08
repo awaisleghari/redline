@@ -39,25 +39,29 @@ function contentTypeProblems(pkg: DocxPackage): string[] {
   if (!pkg.has('[Content_Types].xml')) return ['The file has no [Content_Types].xml part.'];
   const types = pkg.xml('[Content_Types].xml');
   const defaults = new Map<string, string>();
-  const overrides = new Map<string, string>();
+  const overrides = new Map<string, { raw: string; type: string }>();
   for (const entry of types.children) {
     if (entry.ns !== NS.contentTypes) continue;
     const type = attribute(entry, '', 'ContentType') ?? '';
     if (entry.name === 'Default') defaults.set((attribute(entry, '', 'Extension') ?? '').toLowerCase(), type);
-    if (entry.name === 'Override') overrides.set((attribute(entry, '', 'PartName') ?? '').replace(/^\//, ''), type);
+    if (entry.name === 'Override') {
+      const raw = (attribute(entry, '', 'PartName') ?? '').replace(/^\//, '');
+      overrides.set(raw.toLowerCase(), { raw, type });
+    }
   }
   const typeOf = (partName: string): string | undefined => {
     const extension = partName.includes('.') ? partName.slice(partName.lastIndexOf('.') + 1).toLowerCase() : '';
-    return overrides.get(partName) ?? defaults.get(extension);
+    return overrides.get(partName.toLowerCase())?.type ?? defaults.get(extension);
   };
   for (const partName of pkg.partNames) {
-    if (partName === '[Content_Types].xml') continue;
+    const lowerName = partName.toLowerCase();
+    if (lowerName === '[content_types].xml') continue;
     // Word sometimes leaves discarded items in a "[trash]" folder. The file format says these are not parts of the document.
-    if (partName.startsWith('[trash]/')) continue;
+    if (lowerName.startsWith('[trash]/')) continue;
     if (typeOf(partName) === undefined) problems.push(`The part "${partName}" has no declared content type.`);
   }
-  for (const partName of overrides.keys()) {
-    if (!pkg.has(partName)) problems.push(`A content type is declared for "${partName}", which does not exist.`);
+  for (const { raw } of overrides.values()) {
+    if (!pkg.has(raw)) problems.push(`A content type is declared for "${raw}", which does not exist.`);
   }
   // Parts with a defined role must be declared as what they are.
   const sources = ['', ...pkg.partNames.filter((p) => !p.endsWith('.rels'))];
@@ -131,7 +135,11 @@ function markupProblems(pkg: DocxPackage, partName: string, root: XmlElement, co
   // setting on some outer element would read differently to any program that does not apply such a
   // setting to everything inside, so it is refused. (Uploads may be written that way; outputs may not.)
   const MATH = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
-  const carriesText = (e: XmlElement): boolean => (e.ns === W && ['t', 'delText', 'instrText', 'delInstrText'].includes(e.name)) || (e.ns === MATH && e.name === 't');
+  const DRAWING_MAIN = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const carriesText = (e: XmlElement): boolean =>
+    (e.ns === W && ['t', 'delText', 'instrText', 'delInstrText'].includes(e.name)) ||
+    (e.ns === MATH && e.name === 't') ||
+    (e.ns === DRAWING_MAIN && e.name === 't');
   for (const node of [root, ...descendants(root)]) {
     if (node.attributes.has('http://www.w3.org/XML/1998/namespace|space') && !carriesText(node)) {
       problems.push(`"${partName}" sets how white space is treated on something other than a piece of text.`);

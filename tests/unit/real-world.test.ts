@@ -637,6 +637,117 @@ describe('a document that itself uses red strikethrough', () => {
   });
 });
 
+describe('colour collision inherited through paragraph and character styles (B4)', () => {
+  const bodyOf = async (docx: Uint8Array): Promise<string> => decoder.decode((await unzip(docx)).get('word/document.xml')!);
+  const withStyleAndRun = async (docx: Uint8Array, extraStyles: string, wrapPara: (p: string) => string): Promise<Uint8Array> => {
+    const files = await unzip(docx);
+    files.set('word/styles.xml', encoder.encode(decoder.decode(files.get('word/styles.xml')!).replace('</w:styles>', `${extraStyles}</w:styles>`)));
+    const doc = decoder.decode(files.get('word/document.xml')!);
+    const replaced = doc.replace(/<w:p>.*?<\/w:p>/s, wrapPara);
+    expect(replaced).not.toBe(doc);
+    files.set('word/document.xml', encoder.encode(replaced));
+    return zip(files);
+  };
+
+  it('blue double underline inherited from a paragraph style, character style, basedOn chain, or combined style + run triggers magenta in both Producer and Checker', async () => {
+    const pair = await buildPair(pairById('several-changes'));
+    const cases: { name: string; styles: string; run: string; pStyle?: string }[] = [
+      {
+        name: 'paragraph style',
+        styles: '<w:style w:type="paragraph" w:styleId="BlueClause"><w:name w:val="BlueClause"/><w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:style>',
+        pStyle: 'BlueClause',
+        run: '<w:r><w:t>Styled blue clause.</w:t></w:r>',
+      },
+      {
+        name: 'character style via basedOn chain',
+        styles:
+          '<w:style w:type="character" w:styleId="BlueBase"><w:name w:val="BlueBase"/><w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:style>' +
+          '<w:style w:type="character" w:styleId="BlueChild"><w:name w:val="BlueChild"/><w:basedOn w:val="BlueBase"/></w:style>',
+        run: '<w:r><w:rPr><w:rStyle w:val="BlueChild"/></w:rPr><w:t>Child blue span.</w:t></w:r>',
+      },
+      {
+        name: 'mixed paragraph style colour + direct double underline',
+        styles: '<w:style w:type="paragraph" w:styleId="OnlyBlue"><w:name w:val="OnlyBlue"/><w:rPr><w:color w:val="0000FF"/></w:rPr></w:style>',
+        pStyle: 'OnlyBlue',
+        run: '<w:r><w:rPr><w:u w:val="double"/></w:rPr><w:t>Mixed blue span.</w:t></w:r>',
+      },
+    ];
+
+    for (const c of cases) {
+      const modStyled = await withStyleAndRun(pair.modified, c.styles, (p) =>
+        `<w:p>${c.pStyle ? `<w:pPr><w:pStyle w:val="${c.pStyle}"/></w:pPr>` : ''}${c.run}</w:p>${p}`,
+      );
+      const { staticRedline } = await bothPass(pair.original, modStyled);
+      const xml = await bodyOf(staticRedline);
+      expect(xml, c.name).toContain('shown in magenta');
+      expect(xml, c.name).toContain('w:val="AA00AA"');
+      // Forcing standard blue is rejected by the Checker because the styled run collides.
+      const tracked = await produceTrackedChanges(pair.original, modStyled);
+      const forcedBlue = await makeStaticRedline(tracked, pair.original, { ...COVER, style: { insertedColor: '0000FF' } });
+      expect(await failed(checkStaticRedline({ original: pair.original, modified: modStyled, output: forcedBlue.docx, ...COVER })), c.name).not.toEqual([]);
+    }
+  });
+
+  it('red strikethrough inherited from paragraph/character/basedOn styles triggers dark orange in both Producer and Checker', async () => {
+    const pair = await buildPair(pairById('several-changes'));
+    const origStyled = await withStyleAndRun(
+      pair.original,
+      '<w:style w:type="paragraph" w:styleId="RedBase"><w:name w:val="RedBase"/><w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr></w:style>' +
+        '<w:style w:type="paragraph" w:styleId="RedDerived"><w:name w:val="RedDerived"/><w:basedOn w:val="RedBase"/></w:style>',
+      (p) => `<w:p><w:pPr><w:pStyle w:val="RedDerived"/></w:pPr><w:r><w:t>Red derived text.</w:t></w:r></w:p>${p}`,
+    );
+    const { staticRedline } = await bothPass(origStyled, pair.modified);
+    const xml = await bodyOf(staticRedline);
+    expect(xml).toContain('shown in dark orange');
+    expect(xml).toContain('w:val="C55A11"');
+    const tracked = await produceTrackedChanges(origStyled, pair.modified);
+    const forcedRed = await makeStaticRedline(tracked, origStyled, { ...COVER, style: { deletedColor: 'FF0000' } });
+    expect(await failed(checkStaticRedline({ original: origStyled, modified: pair.modified, output: forcedRed.docx, ...COVER }))).not.toEqual([]);
+  });
+
+  it('overridden styles, empty runs, and style-hidden runs do NOT trigger alternative colours, while direct hidden non-empty runs do consistently', async () => {
+    const pair = await buildPair(pairById('several-changes'));
+
+    // 1. Style overridden with u="none", strike="0", themeColor, or different hex color -> stays standard!
+    const overridden = await withStyleAndRun(
+      pair.modified,
+      '<w:style w:type="paragraph" w:styleId="CollidingBase"><w:name w:val="CollidingBase"/><w:rPr><w:strike/><w:color w:val="FF0000"/><w:u w:val="double"/></w:rPr></w:style>',
+      (p) =>
+        `<w:p><w:pPr><w:pStyle w:val="CollidingBase"/></w:pPr>` +
+        `<w:r><w:rPr><w:strike w:val="0"/><w:color w:val="0000FF"/><w:u w:val="none"/></w:rPr><w:t>Overridden off.</w:t></w:r>` +
+        `<w:r><w:rPr><w:color w:themeColor="accent1" w:val="0000FF"/><w:strike w:val="0"/></w:rPr><w:t>Themed.</w:t></w:r>` +
+        `</w:p>${p}`,
+    );
+    const res1 = await bodyOf((await bothPass(pair.original, overridden)).staticRedline);
+    expect(res1).not.toContain('magenta');
+    expect(res1).not.toContain('dark orange');
+
+    // 2. Empty runs with collision properties + style-hidden run with collision properties -> stays standard!
+    const emptyAndStyleHidden = await withStyleAndRun(
+      pair.modified,
+      '<w:style w:type="character" w:styleId="HiddenBlue"><w:name w:val="HiddenBlue"/><w:rPr><w:vanish/><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:style>',
+      (p) =>
+        `<w:p>` +
+        `<w:r><w:rPr><w:strike/><w:color w:val="FF0000"/></w:rPr></w:r>` +
+        `<w:r><w:rPr><w:color w:val="0000FF"/><w:u w:val="double"/></w:rPr></w:r>` +
+        `<w:r><w:rPr><w:rStyle w:val="HiddenBlue"/></w:rPr><w:t>Hidden styled draft note.</w:t></w:r>` +
+        `</w:p>${p}`,
+    );
+    const res2 = await bodyOf((await bothPass(pair.original, emptyAndStyleHidden)).staticRedline);
+    expect(res2).not.toContain('magenta');
+    expect(res2).not.toContain('dark orange');
+
+    // 3. Direct non-empty run with vanish + FF0000 + strike -> switches to dark orange and passes static check!
+    const directHidden = await withStyleAndRun(
+      pair.modified,
+      '',
+      (p) => `<w:p><w:r><w:rPr><w:vanish/><w:strike/><w:color w:val="FF0000"/></w:rPr><w:t>Secret struck note.</w:t></w:r></w:p>${p}`,
+    );
+    const res3 = await bodyOf((await bothPass(pair.original, directHidden)).staticRedline);
+    expect(res3).toContain('dark orange');
+  });
+});
+
 /**
  * Found on real contracts (Stage 7): the last clause in a table cell is deleted and words are deleted from the
  * middle of the clause before it. The engine then records the removed paragraph break on the clause before (a cell's last mark cannot
@@ -1831,6 +1942,41 @@ describe('a table that loses a row keeps its other rows unmarked', () => {
       expect(markedWords(decoder.decode((await unzip(better)).get('word/document.xml')!))).toBeLessThanOrEqual(45);
     });
   }
+
+  it('rows whose cells have no tcPr element still pair cell by cell when shifted (B2)', async () => {
+    const swaps: [string, string][] = [['fully understand', 'accept'], ['any relevant', 'a named'], ['nature and extent', 'scope'], ['improper', 'unlawful'], ['remains open', 'stays open'], ['actual potential or perceived', 'known']];
+    const shorter = ROWS.slice(1).map((r, index) => [r[0]!, r[1]!.replace(swaps[index]![0], swaps[index]![1]), r[2]!]);
+    const bareTable = (rows: string[][]): string =>
+      `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>` +
+      rows.map((r) => `<w:tr>${r.map((c) => `<w:tc>${P(c)}</w:tc>`).join('')}</w:tr>`).join('') +
+      `</w:tbl>`;
+    const stamp = 'w:author="Redline" w:date="2026-11-26T00:00:00Z"';
+    let id = 9900;
+    const gone = (text: string): string => `<w:del w:id="${id++}" ${stamp}><w:r><w:delText xml:space="preserve">${text}</w:delText></w:r></w:del>`;
+    const come = (text: string): string => `<w:ins w:id="${id++}" ${stamp}><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:ins>`;
+    const bareTc = (inner: string): string => `<w:tc><w:p>${inner}</w:p></w:tc>`;
+    const paired = Array.from({ length: shorter.length }, (_, k) => `<w:tr>${shorter[k]!.map((text, c) => bareTc(text === ROWS[k]![c] ? `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>` : gone(ROWS[k]![c]!) + come(text))).join('')}</w:tr>`).join('');
+    const last = `<w:tr><w:trPr><w:del w:id="${id++}" ${stamp}/></w:trPr>${ROWS[ROWS.length - 1]!.map((text) => bareTc(gone(text))).join('')}</w:tr>`;
+    const byPosition = `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${paired}${last}</w:tbl>`;
+
+    const base = (await buildPair(pairById('one-word-change'))).original;
+    const original = await editPart(base, /^word\/document\.xml$/, (xml) => xml.replace(/<w:p>.*?<\/w:p>/s, (first) => first + bareTable(ROWS)));
+    const modified = await editPart(base, /^word\/document\.xml$/, (xml) => xml.replace(/<w:p>.*?<\/w:p>/s, (first) => first + bareTable(shorter)));
+    const engineLike = await editPart(base, /^word\/document\.xml$/, (xml) => xml.replace(/<w:p>.*?<\/w:p>/s, (first) => first + byPosition));
+
+    const better = await editPart(engineLike, /^word\/document\.xml$/, (xml) => {
+      const realigned = realignRows(xml);
+      expect(realigned).toBeDefined();
+      return refineChanges(realigned!) ?? realigned!;
+    });
+    const betterXml = decoder.decode((await unzip(better)).get('word/document.xml')!);
+    expect(markedWords(betterXml)).toBeLessThanOrEqual(45);
+    // Cells were re-paired (not emitted as whole-row delete + insert for shifted changed rows).
+    expect((betterXml.match(/<w:trPr>(?:(?!<\/w:trPr>).)*<w:(?:ins|del)\b/gs) ?? []).length).toBe(1);
+    expect(await failed(checkTrackedChanges({ original, modified, output: better }))).toEqual([]);
+    const made = await makeStaticRedline(better, original, COVER);
+    expect((await checkStaticRedline({ original, modified, output: made.docx, ...COVER })).checks.filter((c) => !c.passed)).toEqual([]);
+  });
 
   it('a change in the look of a paragraph mark is not lost when rows are paired again (review finding)', () => {
     // Two rows; the engine-like output pairs them crosswise. The second old row's mark was bold; the new one's is not.

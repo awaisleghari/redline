@@ -212,17 +212,19 @@ export async function makeStaticRedline(trackedChanges: Uint8Array, original: Ui
   if (!styles) throw new Error('the tracked-changes file has no styles part');
 
   // If either document itself uses blue double underline, insertions are shown in the alternative colour. The original is
-  // looked at as accepted; the modified document's text is all in the tracked-changes file.
-  const ownText = [...originalParts.textParts.map((name) => text(originalFiles, name)!), ...textParts.map((name) => decoder.decode(files.get(name)!))];
-  const alternativeInsertionColor = ownText.some(usesInsertionLook);
+  // looked at as accepted (its own style sheet); the modified document's text is the surviving text in the tracked-changes file (tracked styles).
+  const originalStyles = new StyleSheet(text(originalFiles, originalParts.styles));
+  const trackedStyles = new StyleSheet(text(files, styles));
+  const originalXml = originalParts.textParts.map((name) => text(originalFiles, name)!);
+  const trackedXml = textParts.map((name) => decoder.decode(files.get(name)!));
+  const alternativeInsertionColor = originalXml.some((xml) => usesInsertionLook(xml, originalStyles, false)) || trackedXml.some((xml) => usesInsertionLook(xml, trackedStyles, true));
   const insertedColor = alternativeInsertionColor ? INSERTED_COLOR.alternative : INSERTED_COLOR.standard;
   // The same for deletions: red struck-through text of the documents' own.
-  const alternativeDeletionColor = ownText.some(usesDeletionLook);
+  const alternativeDeletionColor = originalXml.some((xml) => usesDeletionLook(xml, originalStyles, false)) || trackedXml.some((xml) => usesDeletionLook(xml, trackedStyles, true));
   const deletedColor = alternativeDeletionColor ? DELETED_COLOR.alternative : DELETED_COLOR.standard;
 
   const counts: ChangeCounts = { insertions: 0, deletions: 0, moves: 0, formattingChanges: 0 };
   const converted = new Map<string, string>();
-  const trackedStyles = new StyleSheet(text(files, styles));
   for (const part of textParts) {
     const result = convertPart(decoder.decode(files.get(part)!), { ...DEFAULT_STYLE_OPTIONS, insertedColor, deletedColor, ...options.style }, { info, styles: trackedStyles, isMain: part === main, linkTarget: relationshipTargets(text(files, relsOf(part))) });
     converted.set(part, result.xml);

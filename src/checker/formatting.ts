@@ -46,20 +46,39 @@ export function isOn(element: XmlElement): boolean {
 interface Stated {
   mask: number;
   value: number;
+  hasColor: boolean;
+  color?: string;
+  hasU: boolean;
+  doubleU: boolean;
 }
 
 function stated(rPr: XmlElement | undefined): Stated {
   let mask = 0;
   let value = 0;
+  let hasColor = false;
+  let color: string | undefined;
+  let hasU = false;
+  let doubleU = false;
   for (const property of rPr?.children ?? []) {
     if (property.ns !== W) continue;
+    if (property.name === 'color') {
+      hasColor = true;
+      const themed = attribute(property, W, 'themeColor') !== undefined;
+      const v = attribute(property, W, 'val');
+      color = themed || !v ? undefined : v.toUpperCase();
+      continue;
+    }
+    if (property.name === 'u') {
+      hasU = true;
+      doubleU = attribute(property, W, 'val') === 'double';
+    }
     const bit = PROPERTY[property.name];
     if (!bit) continue;
     mask |= bit;
     if (isOn(property)) value |= bit;
     else value &= ~bit;
   }
-  return { mask, value };
+  return { mask, value, hasColor, color, hasU, doubleU };
 }
 
 interface Style {
@@ -93,7 +112,7 @@ export class Styles {
   private readonly styles = new Map<string, Style>();
   /** Every style definition in the style sheet, in order: its id and its name. */
   private readonly definitions: { id: string; name: string }[] = [];
-  private defaults: Stated = { mask: 0, value: 0 };
+  private defaults: Stated = { mask: 0, value: 0, hasColor: false, hasU: false, doubleU: false };
   private defaultParagraphStyle: string | undefined;
 
   constructor(pkg: DocxPackage, mainPart: string) {
@@ -187,6 +206,37 @@ export class Styles {
     return bits;
   }
 
+  /** Resolved effective color, strike, double-underline, and hidden state for a run through styles and defaults. */
+  effectiveLook(runProperties: XmlElement | undefined, paragraphStyle: string | undefined): { color?: string; strike: boolean; doubleUnderline: boolean; hidden: boolean } {
+    const characterStyle = runProperties && child(runProperties, W, 'rStyle');
+    const layers: Stated[] = [
+      stated(runProperties),
+      ...this.chain(characterStyle && attribute(characterStyle, W, 'val')).map((s) => s.stated),
+      ...this.chain(paragraphStyle ?? this.defaultParagraphStyle).map((s) => s.stated),
+      this.defaults,
+    ];
+    let decided = 0;
+    let bits = 0;
+    let colorDecided = false;
+    let color: string | undefined;
+    let uDecided = false;
+    let doubleUnderline = false;
+    for (const layer of layers) {
+      const fresh = layer.mask & ~decided;
+      bits |= layer.value & fresh;
+      decided |= layer.mask;
+      if (!colorDecided && layer.hasColor) {
+        colorDecided = true;
+        color = layer.color;
+      }
+      if (!uDecided && layer.hasU) {
+        uDecided = true;
+        doubleUnderline = layer.doubleU;
+      }
+    }
+    return { color, strike: (bits & FORMAT.strike) !== 0, doubleUnderline, hidden: (bits & FORMAT.hidden) !== 0 };
+  }
+
   /** The numbering a paragraph has: its own, or else its style's. Undefined when it has none. */
   numberingOf(paragraphProperties: XmlElement | undefined): XmlElement | undefined {
     const direct = paragraphProperties && child(paragraphProperties, W, 'numPr');
@@ -229,24 +279,44 @@ export interface ChangeColours {
 }
 export const STANDARD_COLOURS: ChangeColours = { inserted: INSERTED_COLOUR.standard, deleted: DELETED_COLOUR.standard };
 
+const CHANGE_RECORDS = new Set(['rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'tcPrChange', 'trPrChange', 'tblGridChange', 'numberingChange']);
+const shownTextOf = (element: XmlElement): string => (element.preserveSpace ? element.text : element.text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
+
 /** Whether a document's own text or paragraph marks carry the standard look of the given kind of change. */
-function usesLook(root: XmlElement, kind: StaticKind): boolean {
-  for (const node of [root, ...descendantsOf(root)]) {
-    if (node.ns !== W || (node.name !== 'r' && node.name !== 'pPr')) continue;
-    if (staticKindOf(child(node, W, 'rPr'), STANDARD_COLOURS) === kind) return true;
-  }
-  return false;
+function usesLook(root: XmlElement, kind: StaticKind, styles?: Styles): boolean {
+  const walk = (element: XmlElement, paragraphStyle: string | undefined): boolean => {
+    if (element.ns === W && CHANGE_RECORDS.has(element.name)) return false;
+    if (is(element, W, 'p')) {
+      const pPr = child(element, W, 'pPr');
+      if (pPr && staticKindOf(child(pPr, W, 'rPr'), STANDARD_COLOURS) === kind) return true;
+      const pStyle = pPr && child(pPr, W, 'pStyle');
+      const nextStyle = pStyle ? attribute(pStyle, W, 'val') : undefined;
+      return element.children.some((c) => c !== pPr && walk(c, nextStyle));
+    }
+    if (is(element, W, 'pPr')) return staticKindOf(child(element, W, 'rPr'), STANDARD_COLOURS) === kind;
+    if (is(element, W, 'r')) {
+      const rPr = child(element, W, 'rPr');
+      const content = element.children.filter((c) => c !== rPr);
+      if (content.length > 0) {
+        if (staticKindOf(rPr, STANDARD_COLOURS) === kind) return true;
+        if (styles) {
+          const hasVisible = content.some((c) => !is(c, W, 'lastRenderedPageBreak') && (!(c.ns === W && (c.name === 't' || c.name === 'delText')) || shownTextOf(c) !== ''));
+          if (hasVisible) {
+            const look = styles.effectiveLook(rPr, paragraphStyle);
+            if (!look.hidden && (kind === 'deleted' ? look.color === DELETED_COLOUR.standard && look.strike : look.color === INSERTED_COLOUR.standard && look.doubleUnderline)) return true;
+          }
+        }
+      }
+      return content.some((c) => walk(c, paragraphStyle));
+    }
+    return element.children.some((c) => walk(c, paragraphStyle));
+  };
+  return walk(root, undefined);
 }
 /** Whether a document's own text or paragraph marks carry the standard look of an insertion. */
-export const usesInsertionLook = (root: XmlElement): boolean => usesLook(root, 'inserted');
+export const usesInsertionLook = (root: XmlElement, styles?: Styles): boolean => usesLook(root, 'inserted', styles);
 /** Whether a document's own text or paragraph marks carry the standard look of a deletion. */
-export const usesDeletionLook = (root: XmlElement): boolean => usesLook(root, 'deleted');
-function* descendantsOf(element: XmlElement): Generator<XmlElement> {
-  for (const c of element.children) {
-    yield c;
-    yield* descendantsOf(c);
-  }
-}
+export const usesDeletionLook = (root: XmlElement, styles?: Styles): boolean => usesLook(root, 'deleted', styles);
 
 /**
  * Which change, if any, a set of run properties marks in a static redline,

@@ -564,7 +564,7 @@ test.describe('reading the redline', () => {
     await expect(menu).toBeVisible();
     await expect(more).toHaveAttribute('aria-expanded', 'true');
     await expect(menu.getByRole('menuitemradio')).toHaveText([/pdf\s*Static redline, ready to share/, /pdf · changed pages\s*Cover page and the pages with changes/, /word · static redline\s*Marked up, no tracked changes/, /word · tracked changes\s*Accept or reject each change in Word/]);
-    await expect(menu).toContainText('A format is offered only when every check on it has passed. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
+    await expect(menu).toContainText('Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
     await expect(menu.getByRole('menuitemradio', { name: /^PDF|^pdf/ }).first()).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(menu.getByRole('menuitemradio', { name: /pdf · changed pages/ })).toBeFocused();
