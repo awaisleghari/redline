@@ -40,39 +40,53 @@ export async function produceTrackedChanges(original: Uint8Array, modified: Uint
   const files = await unzip(result);
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  const keyOf = <T>(map: Map<string, T>, wanted: string): string | undefined => {
+    if (map.has(wanted)) return wanted;
+    const lower = wanted.toLowerCase();
+    for (const key of map.keys()) if (key.toLowerCase() === lower) return key;
+    return undefined;
+  };
+  const getPart = <T>(map: Map<string, T>, wanted: string): T | undefined => {
+    const key = keyOf(map, wanted);
+    return key === undefined ? undefined : map.get(key);
+  };
   // The engine's output, part by part: first repaired where the engine is known to go wrong, then relabelled.
   const parts = new Map<string, string>();
-  for (const [name, bytes] of files) if (/^word\/[^/]+\.xml$/.test(name)) parts.set(name, decoder.decode(bytes));
+  for (const [name, bytes] of files) if (/^word\/[^/]+\.xml$/i.test(name)) parts.set(name, decoder.decode(bytes));
   for (const [name, xml] of repairNotes(parts)) parts.set(name, xml);
   const modifiedFiles = preparedModified.files;
   const originalFiles = preparedOriginal.files;
   // Pictures stored as text come out rewritten; they are given back the uploaded bytes (restore-pictures.ts).
   restorePictures(files, [originalFiles, modifiedFiles]);
-  const modifiedMain = modifiedFiles.get('word/document.xml');
-  const trackedMain = parts.get('word/document.xml');
-  if (modifiedMain && trackedMain) {
+  const modifiedMain = getPart(modifiedFiles, 'word/document.xml');
+  const trackedMainKey = keyOf(parts, 'word/document.xml');
+  const trackedMain = trackedMainKey ? parts.get(trackedMainKey) : undefined;
+  if (modifiedMain && trackedMain && trackedMainKey) {
     const repaired = repairParagraphProperties(trackedMain, decoder.decode(modifiedMain));
-    if (repaired) parts.set('word/document.xml', repaired);
+    if (repaired) parts.set(trackedMainKey, repaired);
   }
   // A change of wording in a footnote or endnote separator, which the engine does not compare, is shown (repair-separators.ts).
   for (const name of ['word/footnotes.xml', 'word/endnotes.xml']) {
-    const [mine, before, after] = [parts.get(name), originalFiles.get(name), modifiedFiles.get(name)];
-    if (!mine || !before || !after) continue;
-    const date = /\bw:date="([^"]+)"/.exec(parts.get('word/document.xml') ?? '')?.[1] ?? new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+    const mineKey = keyOf(parts, name);
+    const [mine, before, after] = [mineKey ? parts.get(mineKey) : undefined, getPart(originalFiles, name), getPart(modifiedFiles, name)];
+    if (!mine || !mineKey || !before || !after) continue;
+    const docXml = getPart(parts, 'word/document.xml') ?? '';
+    const date = /\bw:date="([^"]+)"/.exec(docXml)?.[1] ?? new Date().toISOString().replace(/\.\d+Z$/, 'Z');
     const repaired = repairSeparators(mine, decoder.decode(before), decoder.decode(after), date);
-    if (repaired) parts.set(name, repaired);
+    if (repaired) parts.set(mineKey, repaired);
   }
   // Where a section break is shown removed and added, the engine names the wrong headers for later sections (repair-section-references.ts).
-  const relsOf = (from: Map<string, Uint8Array>): string => decoder.decode(from.get('word/_rels/document.xml.rels') ?? new Uint8Array());
-  const mainNow = parts.get('word/document.xml');
-  const originalMain = originalFiles.get('word/document.xml');
-  if (mainNow && modifiedMain && originalMain) {
+  const relsOf = (from: Map<string, Uint8Array>): string => decoder.decode(getPart(from, 'word/_rels/document.xml.rels') ?? new Uint8Array());
+  const mainNowKey = keyOf(parts, 'word/document.xml');
+  const mainNow = mainNowKey ? parts.get(mainNowKey) : undefined;
+  const originalMain = getPart(originalFiles, 'word/document.xml');
+  if (mainNow && mainNowKey && modifiedMain && originalMain) {
     const repaired = repairSectionReferences(mainNow, relsOf(files), { main: decoder.decode(originalMain), rels: relsOf(originalFiles) }, { main: decoder.decode(modifiedMain), rels: relsOf(modifiedFiles) });
-    if (repaired) parts.set('word/document.xml', repaired);
+    if (repaired) parts.set(mainNowKey, repaired);
   }
   // Text nobody changed is not shown removed and typed again: over-marked stretches are compared word by word (refine-changes.ts).
   for (const [name, xml] of parts) {
-    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(name)) continue;
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)) continue;
     // (First the rows of changed tables are paired again by what they say: realign-rows.ts.)
     const realigned = realignRows(xml) ?? xml;
     const refined = refineChanges(realigned) ?? (realigned === xml ? undefined : realigned);

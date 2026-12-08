@@ -51,7 +51,7 @@ export function partHasTrackedChanges(xml: string): boolean {
   return new RegExp(`<(?:${alternatives.join('|')})${TRACKED_NAMES}[\\s/>]`).test(text);
 }
 /** The parts looked at: everything under word/, including a template's building blocks. */
-const WORD_PART = /^word\/.+\.xml$/;
+const WORD_PART = /^word\/.+\.xml$/i;
 
 const isW = (node: Node | null | undefined, name?: string): node is El => !!node && node.nodeType === 1 && isWordNs((node as El).namespaceURI) && (name === undefined || (node as El).localName === name);
 const children = (element: El): El[] => {

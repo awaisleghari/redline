@@ -24,6 +24,7 @@ function uploadsFor(request: CheckRequest): UploadCache | undefined {
 self.addEventListener('message', async (event: MessageEvent<CheckRequest | PdfCheckRequest | ChangedPagesCheckRequest>) => {
   const request = event.data;
   if (request.type === 'check-changed-pages') {
+    cached = undefined;
     let reply: CheckResponse;
     try {
       reply = { type: 'checked', id: request.id, report: await checkChangedPages({ staticRedline: new Uint8Array(request.staticRedline), pdf: new Uint8Array(request.pdf), changedPages: new Uint8Array(request.changedPages) }) };
@@ -34,6 +35,7 @@ self.addEventListener('message', async (event: MessageEvent<CheckRequest | PdfCh
     return;
   }
   if (request.type === 'check-pdf' || request.type === 'check-pdf-complete') {
+    cached = undefined;
     let reply: CheckResponse;
     try {
       reply = { type: 'checked', id: request.id, report: await (request.type === 'check-pdf' ? checkPdf : checkPdfComplete)({ staticRedline: new Uint8Array(request.staticRedline), pdf: new Uint8Array(request.pdf) }) };

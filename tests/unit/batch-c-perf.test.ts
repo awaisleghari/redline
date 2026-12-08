@@ -223,4 +223,100 @@ describe('selective ZIP, upload inspection, UploadCache, and worker recovery (Ba
     await expect(client.checkTrackedChanges({ original: new Uint8Array([1]), modified: new Uint8Array([2]), output: new Uint8Array([3]) })).rejects.toThrow();
     expect(spawned).toHaveLength(3);
   });
+
+  it('Producer handles mixed-case .docx entry names (word/Document.XML with tracked changes) consistently with inspectUploadBytes and Checker', async () => {
+    const pair = await buildPair(pairById('one-word-change'));
+    const origFiles = await unzip(pair.original);
+    // Give original mixed-case ZIP entry names AND a tracked insertion of its own in word/Document.XML:
+    const docXml = dec.decode(origFiles.get('word/document.xml')!).replace(
+      '</w:body>',
+      '<w:p><w:ins w:id="99" w:author="Someone" w:date="2026-12-08T00:00:00Z"><w:r><w:t>Prior addition.</w:t></w:r></w:ins></w:p></w:body>',
+    );
+    const mixedOrig = new Map<string, Uint8Array>();
+    for (const [n, b] of origFiles) {
+      if (n === '[Content_Types].xml') {
+        const types = dec.decode(b)
+          .replace('/word/document.xml', '/word/Document.XML')
+          .replace('/word/styles.xml', '/word/Styles.xml');
+        mixedOrig.set('[content_types].xml', enc.encode(types));
+      } else if (n === 'word/document.xml') mixedOrig.set('word/Document.XML', enc.encode(docXml));
+      else if (n === 'word/_rels/document.xml.rels') mixedOrig.set('word/_rels/Document.XML.rels', b);
+      else if (n === 'word/styles.xml') mixedOrig.set('word/Styles.xml', b);
+      else if (n === 'word/settings.xml') mixedOrig.set('word/Settings.XML', b);
+      else mixedOrig.set(n, b);
+    }
+    const origBytes = await zip(mixedOrig);
+    const inspected = await inspectUploadBytes(origBytes);
+    expect(inspected.valid).toBe(true);
+    expect(inspected.hasTrackedChanges).toBe(true);
+
+    const tracked = await produceTrackedChanges(origBytes, pair.modified);
+    const trackedReport = await checkTrackedChanges({ original: origBytes, modified: pair.modified, output: tracked });
+    expect(trackedReport.passed, JSON.stringify(trackedReport)).toBe(true);
+
+    const staticOut = await makeStaticRedline(tracked, origBytes, COVER);
+    const staticReport = await checkStaticRedline({ original: origBytes, modified: pair.modified, output: staticOut.docx, ...COVER });
+    expect(staticReport.passed, JSON.stringify(staticReport)).toBe(true);
+  });
+
+  it('measureStopPositions fills Infinity densely for stops lacking a visible element instead of leaving sparse undefined holes', async () => {
+    const mod = await import('../../src/app/redline-view');
+    const measureStopPositions = (mod as { measureStopPositions?: (els: Iterable<HTMLElement>, total: number, origin: number) => number[] }).measureStopPositions;
+    expect(typeof measureStopPositions).toBe('function');
+    const el2 = {
+      dataset: { chg: '2' },
+      closest: () => null,
+      getBoundingClientRect: () => ({ top: 150 }),
+    } as unknown as HTMLElement;
+    const positions = measureStopPositions!([el2], 3, 50);
+    expect(positions).toEqual([Number.POSITIVE_INFINITY, 100, Number.POSITIVE_INFINITY]);
+    expect(0 in positions).toBe(true);
+    expect(2 in positions).toBe(true);
+  });
+
+  it('CheckerClient and CompareClient return rejected Promises (not synchronous throws) when createWorker fails on respawn', async () => {
+    let checkerWorker!: FakeWorker;
+    let checkerN = 0;
+    const c2 = new CheckerClient(() => {
+      checkerN++;
+      if (checkerN === 1) {
+        checkerWorker = new FakeWorker(() => {});
+        return checkerWorker as unknown as Worker;
+      }
+      throw new Error('respawn failed');
+    });
+    const first = c2.checkPdf({ staticRedline: new Uint8Array([1]), pdf: new Uint8Array([2]) });
+    checkerWorker.emitError('boom');
+    await expect(first).rejects.toThrow('boom');
+
+    let checkerThrewSync = false;
+    try {
+      await expect(c2.checkPdf({ staticRedline: new Uint8Array([1]), pdf: new Uint8Array([2]) })).rejects.toThrow('respawn failed');
+    } catch {
+      checkerThrewSync = true;
+    }
+    expect(checkerThrewSync).toBe(false);
+
+    let compareWorker!: FakeWorker;
+    let compareN = 0;
+    const p2 = new CompareClient(() => {
+      compareN++;
+      if (compareN === 1) {
+        compareWorker = new FakeWorker(() => {});
+        return compareWorker as unknown as Worker;
+      }
+      throw new Error('compare respawn failed');
+    });
+    const firstCmp = p2.compare(new Uint8Array([1]), new Uint8Array([2]));
+    compareWorker.emitError('cmp boom');
+    await expect(firstCmp).rejects.toThrow('cmp boom');
+
+    let compareThrewSync = false;
+    try {
+      await expect(p2.compare(new Uint8Array([1]), new Uint8Array([2]))).rejects.toThrow('compare respawn failed');
+    } catch {
+      compareThrewSync = true;
+    }
+    expect(compareThrewSync).toBe(false);
+  });
 });

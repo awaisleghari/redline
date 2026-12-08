@@ -557,3 +557,13 @@ export function showPages(host: HTMLElement, view: PagesView, which: 'all' | 'ch
   });
   close();
 }
+
+/** Compute the vertical Y position (or Infinity if no visible element exists) for every stop 1..total in one scan. */
+export function measureStopPositions(elements: Iterable<HTMLElement>, total: number, origin: number): number[] {
+  const firsts = new Array<HTMLElement | undefined>(total).fill(undefined);
+  for (const el of elements) {
+    const chg = Number(el.dataset.chg);
+    if (chg >= 1 && chg <= total && !firsts[chg - 1] && !el.closest('[hidden]')) firsts[chg - 1] = el;
+  }
+  return firsts.map((first) => (first ? first.getBoundingClientRect().top - origin : Number.POSITIVE_INFINITY));
+}

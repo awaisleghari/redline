@@ -55,7 +55,7 @@ export function unwrapRowControlsInFiles(files: Map<string, Uint8Array>): boolea
   const encoder = new TextEncoder();
   let changed = false;
   for (const [name, bytes] of files) {
-    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(name)) continue;
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)) continue;
     const xml = decoder.decode(bytes);
     const unwrapped = unwrapRowControlsInPart(xml);
     if (unwrapped !== xml) {

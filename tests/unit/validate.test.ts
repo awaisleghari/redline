@@ -94,5 +94,10 @@ describe('uploads: what is refused, and what is recognised', () => {
     expect(await containsTrackedChanges(brokenMedia)).toBe(false);
     const { mainTextSize } = await import('../../src/app/validate');
     expect(await mainTextSize(brokenMedia)).toBeGreaterThan(0);
+
+    const alt = new JSZip();
+    alt.file('[Content_Types].xml', '<Types/>');
+    alt.file('word/Document2.XML', `<w:document ${NS}><w:body><w:p><w:r><w:t>Two</w:t></w:r></w:p></w:body></w:document>`);
+    expect(await mainTextSize(await alt.generateAsync({ type: 'uint8array' }))).toBeGreaterThan(0);
   });
 });

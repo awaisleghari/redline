@@ -8,7 +8,7 @@
 import { ProducerError, runChangedPages, runComparison, runPdf, type FlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
-import { buildRedline, clear, contentOf, fit, layOut, showPages, type PagesView, type RedlineModel } from './app/redline-view';
+import { buildRedline, clear, contentOf, fit, layOut, measureStopPositions, showPages, type PagesView, type RedlineModel } from './app/redline-view';
 import { invalidDocxMessage, refusalForMeta, TRACKED_NOTICE } from './app/validate-meta';
 import { OUTPUT_NAME, reportAsText, type CheckReport } from './checker/report';
 import { CheckerClient } from './checker/checker-client';
@@ -215,7 +215,9 @@ async function choose(role: Role, file: File | undefined): Promise<void> {
   let refusal: string | undefined;
   let entry: ChosenFile | undefined;
   validating++;
+  closeMenu(false);
   render();
+  renderExport();
   try {
     if (file) {
       refusal = refusalForMeta(file, role);
@@ -231,6 +233,7 @@ async function choose(role: Role, file: File | undefined): Promise<void> {
   } finally {
     validating--;
     render();
+    renderExport();
   }
   if (id !== choiceId[role] || running) return;
   chosen[role] = refusal ? undefined : entry;
@@ -331,7 +334,8 @@ function renderExport(): void {
     item.setAttribute('aria-checked', String(which === current));
     sub.textContent = blocked(which) ? whyBlocked(which) : sub.dataset.sub!;
   }
-  downloadButton.disabled = !current || running;
+  downloadButton.disabled = !current || running || validating > 0;
+  moreButton.disabled = running || validating > 0;
   setHidden('download-icon', makingPdf || cuttingPages);
   setHidden('download-spinner', !(makingPdf || cuttingPages));
   element('download-label').textContent = makingPdf ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}` : cuttingPages ? 'preparing changed pages' : DOWNLOAD_LABEL[current ?? format];
@@ -392,7 +396,7 @@ const PDF_NOTE = 'Some text of the redline may be missing from this PDF. It was 
 async function makePdf(): Promise<void> {
   const current = released;
   const staticRedline = current?.staticRedline;
-  if (!current || !staticRedline || running || current.pdf || current.pdfFailed) return;
+  if (!current || !staticRedline || running || validating > 0 || current.pdf || current.pdfFailed) return;
   running = true;
   makingPdf = true;
   render();
@@ -544,7 +548,7 @@ function startPdfClock(): () => void {
 downloadButton.addEventListener('click', async () => {
   const which = offered();
   const current = released;
-  if (!which || !current || running) return;
+  if (!which || !current || running || validating > 0) return;
   if (which === 'tracked' && current.tracked) save(current.tracked, DOCX, 'redline-tracked-changes.docx');
   else if (which === 'static' && current.staticRedline) save(current.staticRedline, DOCX, 'redline-static.docx');
   else if (which === 'pdf') {
@@ -716,14 +720,7 @@ function onScroll(): void {
     const total = model.stops;
     const whole = pageScrolls();
     const origin = whole ? -window.scrollY : viewer.getBoundingClientRect().top - viewer.scrollTop;
-    if (!positions) {
-      const firsts: Array<HTMLElement | undefined> = new Array(total);
-      for (const el of contentOf(doc).querySelectorAll<HTMLElement>('[data-chg]')) {
-        const chg = Number(el.dataset.chg);
-        if (chg >= 1 && chg <= total && !firsts[chg - 1] && !el.closest('[hidden]')) firsts[chg - 1] = el;
-      }
-      positions = firsts.map((first) => (first ? first.getBoundingClientRect().top - origin : Number.POSITIVE_INFINITY));
-    }
+    positions ??= measureStopPositions(contentOf(doc).querySelectorAll<HTMLElement>('[data-chg]'), total, origin);
     const line = whole ? window.scrollY + window.innerHeight / 3 : viewer.scrollTop + viewer.clientHeight / 3;
     let nearest = 0;
     for (let i = 1; i < total; i++) if (Math.abs(positions[i]! - line) < Math.abs(positions[nearest]! - line)) nearest = i;

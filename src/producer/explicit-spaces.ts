@@ -79,7 +79,7 @@ export function makeSpacesExplicitInFiles(files: Map<string, Uint8Array>): boole
   const encoder = new TextEncoder();
   let changed = false;
   for (const [name, bytes] of files) {
-    if (!name.endsWith('.xml') || name === '[Content_Types].xml') continue;
+    if (!/\.xml$/i.test(name) || name.toLowerCase() === '[content_types].xml') continue;
     const xml = decoder.decode(bytes);
     const explicit = makeSpacesExplicitInPart(xml);
     if (explicit !== xml) {

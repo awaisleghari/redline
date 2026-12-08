@@ -58,7 +58,8 @@ describe('the site, as Cloudflare serves it', () => {
     expect(asset.headers.get('Cache-Control')).toContain('immutable');
     const engine = await fetch(`${WORKER_URL}/wasm/_framework/dotnet.js`);
     expect(engine.status).toBe(200);
-    expect(engine.headers.get('Cache-Control')).toContain('max-age=86400');
+    expect(engine.headers.get('Cache-Control')).toContain('max-age=0');
+    expect(engine.headers.get('Cache-Control')).toContain('must-revalidate');
     await engine.arrayBuffer();
     const font = await fetch(`${WORKER_URL}/fonts/Geist-Regular.woff2`);
     expect(font.status).toBe(200);

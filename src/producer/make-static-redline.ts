@@ -254,7 +254,7 @@ export async function makeStaticRedline(trackedChanges: Uint8Array, original: Ui
   const stated = options.trackedChangesIn;
   const trackedChangesIn = stated === 'original' || stated === 'modified' || stated === 'both' ? stated : stated === undefined && originalHadTracked ? 'original' : undefined;
   const content: CoverPageContent = { originalName: options.originalName, modifiedName: options.modifiedName, comparedAt: options.comparedAt, ...counts, trackedChangesIn, alternativeInsertionColor, alternativeDeletionColor };
-  const settingsPart = [...files.keys()].find((name) => /(^|\/)settings\.xml$/.test(name));
+  const settingsPart = [...files.keys()].find((name) => /(^|\/)settings\.xml$/i.test(name));
   const facingPages = settingsPart !== undefined && /<w:(evenAndOddHeaders|mirrorMargins)(?![^>]*w:val="(0|false|off)")[^>]*>/.test(decoder.decode(files.get(settingsPart)!));
   converted.set(main, addCoverPage(converted.get(main)!, content, facingPages));
   for (const [part, xml] of converted) files.set(part, encoder.encode(xml));

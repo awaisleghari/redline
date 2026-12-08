@@ -64,7 +64,7 @@ export class CheckerClient {
     });
   }
 
-  checkTrackedChanges(input: CheckInput, comparisonId?: number): Promise<CheckReport> {
+  async checkTrackedChanges(input: CheckInput, comparisonId?: number): Promise<CheckReport> {
     const request: CheckRequest = {
       type: 'check-tracked-changes',
       id: this.nextId++,
@@ -76,7 +76,7 @@ export class CheckerClient {
     return this.sendRequest(request, [request.original, request.modified, request.output]);
   }
 
-  checkStaticRedline(input: StaticCheckInput, comparisonId?: number): Promise<CheckReport> {
+  async checkStaticRedline(input: StaticCheckInput, comparisonId?: number): Promise<CheckReport> {
     const request: CheckRequest = {
       type: 'check-static-redline',
       id: this.nextId++,
@@ -92,19 +92,19 @@ export class CheckerClient {
   }
 
   /** The word-for-word comparison of a PDF with its redline (reads the structure LibreOffice writes). */
-  checkPdf(input: PdfCheckInput): Promise<CheckReport> {
+  async checkPdf(input: PdfCheckInput): Promise<CheckReport> {
     const request: PdfCheckRequest = { type: 'check-pdf', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
     return this.sendRequest(request, [request.staticRedline, request.pdf]);
   }
 
   /** Is all of the redline's text in the PDF? */
-  checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
+  async checkPdfComplete(input: PdfCheckInput): Promise<CheckReport> {
     const request: PdfCheckRequest = { type: 'check-pdf-complete', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf) };
     return this.sendRequest(request, [request.staticRedline, request.pdf]);
   }
 
   /** Does the changed-pages PDF hold every page on which a change is marked, and only true pages of the PDF? */
-  checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
+  async checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
     const request: ChangedPagesCheckRequest = { type: 'check-changed-pages', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf), changedPages: copy(input.changedPages) };
     return this.sendRequest(request, [request.staticRedline, request.pdf, request.changedPages]);
   }

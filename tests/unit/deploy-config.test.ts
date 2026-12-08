@@ -79,6 +79,6 @@ describe('deployment settings', () => {
     expect(headers).toContain('X-Frame-Options: DENY');
     expect(headers).toContain('Referrer-Policy: no-referrer');
     expect(headers).toMatch(/\/fonts\/\*[\s\S]*Cache-Control:\s*public,\s*max-age=31536000,\s*immutable/);
-    expect(headers).toMatch(/\/wasm\/\*[\s\S]*Cache-Control:\s*public,\s*max-age=86400,\s*stale-while-revalidate=604800/);
+    expect(headers).toMatch(/\/wasm\/\*[\s\S]*Cache-Control:\s*public,\s*max-age=0,\s*must-revalidate/);
   });
 });

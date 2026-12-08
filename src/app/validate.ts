@@ -41,7 +41,9 @@ export async function containsTrackedChanges(docx: Uint8Array): Promise<boolean>
 
 /** How much main text a Word file holds: the size of its text part, unpacked, in bytes (0 if it has none). */
 export async function mainTextSize(docx: Uint8Array): Promise<number> {
-  for (const [, bytes] of await unzip(docx, (part) => part.toLowerCase() === 'word/document.xml')) return bytes.length;
+  const docs = await unzip(docx, (part) => /^word\/document\d*\.xml$/i.test(part));
+  for (const [name, bytes] of docs) if (name.toLowerCase() === 'word/document.xml') return bytes.length;
+  for (const [, bytes] of docs) return bytes.length;
   return 0;
 }
 
