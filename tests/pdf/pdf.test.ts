@@ -503,7 +503,8 @@ describe("the changed-pages PDF, cut from each converter's own PDFs", () => {
     files.set('word/document.xml', new TextEncoder().encode(xml.replace(/<w:r><w:rPr><w:rStyle w:val="RedlineParagraphSign"\/>(?:(?!<\/w:r>).)*<\/w:r>/g, '')));
     const lacking = await checkPdfComplete({ staticRedline: redline, pdf: await convert(await zip(files)) });
     expect(lacking.passed).toBe(false);
-    expect(lacking.checks.find((c) => !c.passed)!.failure!.found).toContain('¶');
+    // (The two notes hold 42 letters and signs between them: exactly those are missed.)
+    expect(lacking.checks.find((c) => !c.passed)!.failure!.found).toMatch(/^42 fewer: /);
     // Changed pages: the cover page and the pages of the two notes, and nothing else is marked in the whole document.
     const made = await makeChangedPagesPdf(pdf, redline);
     expect(made.kept).toEqual([1, ...new Set(signs.map((char) => char.page))]);

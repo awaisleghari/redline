@@ -1380,11 +1380,12 @@ test.describe('the PDF of the changed pages only', () => {
     // The viewer: the one change is the note, at the end of the first half, on the shading of a formatting change.
     // Nothing is marked as inserted or deleted.
     await expect(page.locator('#changes-total')).toHaveText('1');
-    const sign = page.locator('#doc .rl-fmt', { hasText: '¶' });
+    // (The legend on the cover page shows a note as well: it says more, and is not a change one steps to.)
+    const sign = page.locator('#doc .rl-fmt', { hasText: /^¶ paragraph break added$/ });
     await expect(sign).toHaveCount(1);
     await expect(sign).toHaveText('¶ paragraph break added');
     expect(await sign.evaluate((element) => element.closest('p')?.textContent ?? '')).toBe(`${first}¶ paragraph break added`);
-    await expect(page.locator('#doc .rl-ins, #doc .rl-del')).toHaveCount(0);
+    expect(await sign.evaluate((element) => element.closest('p')!.querySelectorAll('.rl-ins, .rl-del').length)).toBe(0);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(page.locator('#change-counter')).toHaveText('1 / 1');
     await expect(sign).toBeInViewport();
