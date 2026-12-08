@@ -10,7 +10,7 @@
  */
 import { Container } from '@cloudflare/containers';
 import { DOCX_TYPE, handlePdfRequest, PDF_PATH } from './pdf-route';
-import { SlidingWindowRateLimiter, type RateLimitResult } from './rate-limit';
+import { normalizeClientAddress, SlidingWindowRateLimiter, type RateLimitResult } from './rate-limit';
 import { handleStateRequest, STATE_PATH } from './state-route';
 
 // The containers library looks for this export when it controls a container's outgoing connections.
@@ -22,7 +22,10 @@ const RATE_LIMIT_MAX = 20;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 
 function clientAddressFor(request: Request): string {
-  return request.headers.get('CF-Connecting-IP') ?? request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ?? 'unknown';
+  const cf = request.headers.get('CF-Connecting-IP')?.trim();
+  if (cf) return cf;
+  const forwarded = request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim();
+  return forwarded || 'unknown';
 }
 
 export class PdfConverter extends Container {
@@ -41,7 +44,8 @@ export class PdfConverter extends Container {
 
   /** Check whether this visitor may convert another PDF. Calling this never starts or wakes the container. */
   async checkRateLimit(clientAddress: string): Promise<RateLimitResult> {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${this.salt}:${clientAddress}`));
+    const normalized = normalizeClientAddress(clientAddress);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${this.salt}:${normalized}`));
     const key = Array.from(new Uint8Array(digest).subarray(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
     return this.rateLimiter.check(key);
   }

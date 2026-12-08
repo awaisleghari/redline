@@ -20,7 +20,6 @@ export const DEFAULT_TIMEOUT_MS = 130_000;
 
 export interface ConvertMeta {
   signal: AbortSignal;
-  contentLength?: number;
 }
 
 /** Sends a Word file stream to the converter and returns its reply. */
@@ -53,22 +52,38 @@ function firstBytes(chunks: Uint8Array[], count: number): Uint8Array {
 async function peekChunks(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   minBytes: number,
-  maxBytes?: number,
+  options: { maxBytes?: number; signal?: AbortSignal } = {},
 ): Promise<{ chunks: Uint8Array[]; total: number; oversized: boolean }> {
+  const { maxBytes, signal } = options;
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (total < minBytes) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value || value.byteLength === 0) continue;
-    total += value.byteLength;
-    if (maxBytes !== undefined && total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return { chunks: [], total, oversized: true };
+  const onAbort = (): void => {
+    void reader.cancel(signal?.reason ?? new Error('aborted')).catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      throw signal.reason ?? new Error('aborted');
     }
-    chunks.push(value);
+    signal.addEventListener('abort', onAbort, { once: true });
   }
-  return { chunks, total, oversized: false };
+  try {
+    while (total < minBytes) {
+      const { done, value } = await reader.read();
+      if (signal?.aborted) throw signal.reason ?? new Error('aborted');
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (maxBytes !== undefined && total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { chunks: [], total, oversized: true };
+      }
+      chunks.push(value);
+    }
+    return { chunks, total, oversized: false };
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
 }
 
 /** The reply to a request for PDF_PATH. Never throws. */
@@ -85,7 +100,7 @@ export async function handlePdfRequest(request: Request, convert: Converter, opt
   if ((request.headers.get('Content-Type') ?? '').split(';')[0]!.trim() !== DOCX_TYPE) return plain(415, 'Only Word documents (.docx) can be converted.');
   const rawLength = request.headers.get('Content-Length');
   const declared = rawLength !== null && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : NaN;
-  if (Number.isFinite(declared) && declared > MAX_DOCX_BYTES) return plain(413, 'The file is too large to convert.');
+  if (!Number.isNaN(declared) && declared > MAX_DOCX_BYTES) return plain(413, 'The file is too large to convert.');
 
   if (options.checkRateLimit) {
     let limit: { allowed: boolean; retryAfterSeconds?: number };
@@ -105,7 +120,7 @@ export async function handlePdfRequest(request: Request, convert: Converter, opt
   const uploadReader = request.body.getReader();
   let uploadPeek: { chunks: Uint8Array[]; total: number; oversized: boolean };
   try {
-    uploadPeek = await peekChunks(uploadReader, 2, MAX_DOCX_BYTES);
+    uploadPeek = await peekChunks(uploadReader, 2, { maxBytes: MAX_DOCX_BYTES });
   } catch {
     await uploadReader.cancel().catch(() => {});
     return plain(400, 'The file could not be read.');
@@ -136,9 +151,12 @@ export async function handlePdfRequest(request: Request, convert: Converter, opt
   if (request.signal.aborted) onRequestAbort();
   else request.signal.addEventListener('abort', onRequestAbort, { once: true });
 
+  let extraCleanup: (() => void) | undefined;
   const cleanup = (): void => {
     clearTimeout(timer);
     request.signal.removeEventListener('abort', onRequestAbort);
+    extraCleanup?.();
+    extraCleanup = undefined;
   };
 
   let bytesSent = uploadPeek.total;
@@ -173,11 +191,9 @@ export async function handlePdfRequest(request: Request, convert: Converter, opt
     },
   });
 
-  const contentLength = Number.isInteger(declared) && declared > 0 && declared <= MAX_DOCX_BYTES ? declared : undefined;
-
   let converted: Response;
   try {
-    converted = await convert(uploadStream, { signal: abortController.signal, contentLength });
+    converted = await convert(uploadStream, { signal: abortController.signal });
   } catch {
     cleanup();
     await uploadReader.cancel().catch(() => {});
@@ -193,24 +209,25 @@ export async function handlePdfRequest(request: Request, convert: Converter, opt
   }
 
   if (!converted.ok) {
-    cleanup();
     await uploadReader.cancel().catch(() => {});
     // Pass on the converter's own plain refusals; anything else becomes a general message.
     const known = [400, 413, 415, 422, 503].includes(converted.status);
     const bodyText = known ? await converted.text().catch(() => '') : '';
     if (!known) await converted.body?.cancel().catch(() => {});
+    cleanup();
     return plain(known ? converted.status : 502, known && bodyText ? bodyText : 'The document could not be converted to PDF.');
   }
 
   if (!converted.body) {
     cleanup();
+    await uploadReader.cancel().catch(() => {});
     return plain(502, 'The document could not be converted to PDF.');
   }
 
   const pdfReader = converted.body.getReader();
   let pdfPeek: { chunks: Uint8Array[]; total: number; oversized: boolean };
   try {
-    pdfPeek = await peekChunks(pdfReader, PDF_MAGIC.length);
+    pdfPeek = await peekChunks(pdfReader, PDF_MAGIC.length, { signal: abortController.signal });
   } catch {
     cleanup();
     await pdfReader.cancel().catch(() => {});
@@ -233,7 +250,32 @@ export async function handlePdfRequest(request: Request, convert: Converter, opt
 
   let pdfInitialIndex = 0;
   const pdfStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const onPdfAbort = (): void => {
+        const reason = abortController.signal.reason ?? new Error('aborted');
+        void pdfReader.cancel(reason).catch(() => {});
+        try {
+          controller.error(reason);
+        } catch {
+          // Stream may already be closed or errored.
+        }
+        cleanup();
+      };
+      if (abortController.signal.aborted) {
+        onPdfAbort();
+      } else {
+        abortController.signal.addEventListener('abort', onPdfAbort, { once: true });
+        extraCleanup = () => abortController.signal.removeEventListener('abort', onPdfAbort);
+      }
+    },
     async pull(controller) {
+      if (abortController.signal.aborted) {
+        const reason = abortController.signal.reason ?? new Error('aborted');
+        cleanup();
+        await pdfReader.cancel(reason).catch(() => {});
+        controller.error(reason);
+        return;
+      }
       if (pdfInitialIndex < pdfPeek.chunks.length) {
         controller.enqueue(pdfPeek.chunks[pdfInitialIndex++]!);
         return;
@@ -241,12 +283,20 @@ export async function handlePdfRequest(request: Request, convert: Converter, opt
       try {
         for (;;) {
           if (abortController.signal.aborted) {
+            const reason = abortController.signal.reason ?? new Error('aborted');
             cleanup();
-            await pdfReader.cancel().catch(() => {});
-            controller.error(abortController.signal.reason ?? new Error('aborted'));
+            await pdfReader.cancel(reason).catch(() => {});
+            controller.error(reason);
             return;
           }
           const { done, value } = await pdfReader.read();
+          if (abortController.signal.aborted) {
+            const reason = abortController.signal.reason ?? new Error('aborted');
+            cleanup();
+            await pdfReader.cancel(reason).catch(() => {});
+            controller.error(reason);
+            return;
+          }
           if (done) {
             cleanup();
             controller.close();

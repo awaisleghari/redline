@@ -29,9 +29,12 @@ MAX_BYTES = 30 * 1024 * 1024      # a little above the page's 25 MB upload limit
 TIMEOUT_SECONDS = float(os.environ.get("CONVERT_TIMEOUT_SECONDS", "120"))
 SLOT_WAIT_SECONDS = 60.0
 SOCKET_TIMEOUT_SECONDS = 30.0
+UPLOAD_TIMEOUT_SECONDS = 60.0
 MAX_CONNECTIONS = 16
 CHUNK_SIZE = 64 * 1024
 MAX_CHUNK_LINE = 4096
+MAX_TRAILER_LINES = 64
+HEX_BYTES = frozenset(b"0123456789abcdefABCDEF")
 
 # Which program converts: OnlyOffice's converter (the default) or LibreOffice. Both are installed; this one
 # setting chooses. Owner's decision, 2 December 2026, after both were run on 86 real contracts: OnlyOffice, with
@@ -111,6 +114,7 @@ def writable_roots() -> list:
 SCRATCH = writable_roots()
 ATTEMPTS = 0
 ATTEMPTS_LOCK = threading.Lock()
+ACTIVE_FOLDERS = set()
 
 
 def scratch_paths() -> dict:
@@ -242,17 +246,18 @@ def sanitize_rels(raw: bytes, part: str, parts: set) -> bytes:
                 raise RuntimeError("relationships are not plain")
         elif depth == 1 and local == "Relationship":
             rel_id = attrs.get("Id", "")
-            rel_type = attrs.get("Type", "")
+            rel_type = attrs.get("Type", "").strip()
             target = attrs.get("Target", "")
-            target_mode = attrs.get("TargetMode", "")
+            mode = attrs.get("TargetMode", "").strip().lower()
             kind = rel_type.rsplit("/", 1)[-1].lower()
             if kind in FORBIDDEN_REL_KINDS:
                 pass
-            elif target_mode.lower() == "external":
+            elif mode == "external":
                 if kind == "hyperlink" and is_safe_external_hyperlink(target):
-                    kept.append((rel_id, rel_type, target, target_mode))
-            elif within_package(part, target, parts):
-                kept.append((rel_id, rel_type, target, target_mode))
+                    kept.append((rel_id, rel_type, target.strip(), "External"))
+            elif mode in ("", "internal"):
+                if within_package(part, target, parts):
+                    kept.append((rel_id, rel_type, target, ""))
         depth += 1
 
     def on_end(_name: str) -> None:
@@ -371,8 +376,11 @@ def convert_file(folder: str, raw_path: str) -> bytes:
     global ATTEMPTS, BEFORE_FIRST
     with ATTEMPTS_LOCK:
         if ATTEMPTS == 0:
-            prefix = folder.rstrip("/") + "/"
-            BEFORE_FIRST = {path for path in held() if path != folder and not path.startswith(prefix)}
+            active_prefixes = tuple((path, path.rstrip("/") + "/") for path in (ACTIVE_FOLDERS | {folder}))
+            BEFORE_FIRST = {
+                path for path in held()
+                if not any(path == root or path.startswith(prefix) for root, prefix in active_prefixes)
+            }
         ATTEMPTS += 1
     process = None
     try:
@@ -441,6 +449,8 @@ def convert_file(folder: str, raw_path: str) -> bytes:
 def convert(docx: bytes) -> bytes:
     """Convert in a private temporary folder and delete it afterwards, always."""
     folder = tempfile.mkdtemp(prefix="c-")
+    with ATTEMPTS_LOCK:
+        ACTIVE_FOLDERS.add(folder)
     try:
         raw_path = os.path.join(folder, "raw.docx")
         with open(raw_path, "wb") as handle:
@@ -448,6 +458,8 @@ def convert(docx: bytes) -> bytes:
         return convert_file(folder, raw_path)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+        with ATTEMPTS_LOCK:
+            ACTIVE_FOLDERS.discard(folder)
         remove_dead_sockets()
 
 
@@ -479,14 +491,23 @@ def remove_dead_sockets() -> None:
             probe.close()
 
 
-def stream_body_to_file(rfile, dst_path: str, is_chunked: bool, content_length: int) -> tuple:
+def stream_body_to_file(rfile, dst_path: str, is_chunked: bool, content_length: int, conn=None) -> tuple:
     """
     Stream the HTTP upload body directly to dst_path in chunks, validating the
-    PK header and enforcing MAX_BYTES without holding the upload in RAM.
+    PK header, enforcing MAX_BYTES, and enforcing a total upload deadline
+    without holding the upload in RAM.
     Returns ("ok", 0, "") or ("error", status, message).
     """
     head = bytearray()
     total = 0
+    deadline = time.monotonic() + UPLOAD_TIMEOUT_SECONDS
+
+    def apply_deadline() -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("upload deadline exceeded")
+        if conn is not None:
+            conn.settimeout(min(SOCKET_TIMEOUT_SECONDS, remaining))
 
     def record(handle, data: bytes) -> tuple:
         nonlocal total
@@ -502,28 +523,52 @@ def stream_body_to_file(rfile, dst_path: str, is_chunked: bool, content_length: 
         handle.write(data)
         return ("ok", 0, "")
 
-    with open(dst_path, "wb") as handle:
-        if is_chunked:
-            while True:
-                line = rfile.readline(MAX_CHUNK_LINE)
-                if not line or not line.endswith(b"\n"):
-                    return ("error", 400, "The file is not a Word document.")
-                size_token = line.split(b";", 1)[0].strip()
-                try:
+    try:
+        with open(dst_path, "wb") as handle:
+            if is_chunked:
+                while True:
+                    apply_deadline()
+                    line = rfile.readline(MAX_CHUNK_LINE)
+                    if not line or not line.endswith(b"\r\n"):
+                        return ("error", 400, "The file is not a Word document.")
+                    size_token = line[:-2].split(b";", 1)[0].strip()
+                    if not size_token or not all(b in HEX_BYTES for b in size_token):
+                        return ("error", 400, "The file is not a Word document.")
                     chunk_len = int(size_token, 16)
-                except ValueError:
-                    return ("error", 400, "The file is not a Word document.")
-                if chunk_len < 0:
-                    return ("error", 400, "The file is not a Word document.")
-                if chunk_len == 0:
-                    # Consume optional trailer headers up to the terminating blank line.
-                    while True:
-                        trailer = rfile.readline(MAX_CHUNK_LINE)
-                        if not trailer or trailer in (b"\r\n", b"\n"):
-                            break
-                    break
-                remaining = chunk_len
+                    if chunk_len > MAX_BYTES - total:
+                        return ("error", 413, "The file is too large to convert.")
+                    if chunk_len == 0:
+                        # Consume bounded trailer headers up to the terminating blank CRLF line.
+                        terminated = False
+                        for _ in range(MAX_TRAILER_LINES + 1):
+                            apply_deadline()
+                            trailer = rfile.readline(MAX_CHUNK_LINE)
+                            if not trailer or not trailer.endswith(b"\r\n"):
+                                return ("error", 400, "The file is not a Word document.")
+                            if trailer == b"\r\n":
+                                terminated = True
+                                break
+                        if not terminated:
+                            return ("error", 400, "The file is not a Word document.")
+                        break
+                    remaining = chunk_len
+                    while remaining > 0:
+                        apply_deadline()
+                        piece = rfile.read(min(remaining, CHUNK_SIZE))
+                        if not piece:
+                            return ("error", 400, "The file is not a Word document.")
+                        status, code, msg = record(handle, piece)
+                        if status != "ok":
+                            return (status, code, msg)
+                        remaining -= len(piece)
+                    apply_deadline()
+                    crlf = rfile.read(2)
+                    if crlf != b"\r\n":
+                        return ("error", 400, "The file is not a Word document.")
+            else:
+                remaining = content_length
                 while remaining > 0:
+                    apply_deadline()
                     piece = rfile.read(min(remaining, CHUNK_SIZE))
                     if not piece:
                         return ("error", 400, "The file is not a Word document.")
@@ -531,19 +576,12 @@ def stream_body_to_file(rfile, dst_path: str, is_chunked: bool, content_length: 
                     if status != "ok":
                         return (status, code, msg)
                     remaining -= len(piece)
-                crlf = rfile.read(2)
-                if crlf != b"\r\n":
-                    return ("error", 400, "The file is not a Word document.")
-        else:
-            remaining = content_length
-            while remaining > 0:
-                piece = rfile.read(min(remaining, CHUNK_SIZE))
-                if not piece:
-                    return ("error", 400, "The file is not a Word document.")
-                status, code, msg = record(handle, piece)
-                if status != "ok":
-                    return (status, code, msg)
-                remaining -= len(piece)
+    finally:
+        if conn is not None:
+            try:
+                conn.settimeout(SOCKET_TIMEOUT_SECONDS)
+            except OSError:
+                pass
 
     if total == 0:
         return ("error", 400, "No file was sent.")
@@ -593,18 +631,26 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Type", "").split(";")[0].strip() != DOCX:
             return self.refuse(415, "Only Word documents (.docx) can be converted.")
 
-        te_tokens = [part.strip().lower() for part in self.headers.get("Transfer-Encoding", "").split(",") if part.strip()]
-        if te_tokens and te_tokens != ["chunked"]:
-            return self.refuse(400, "Unsupported transfer encoding.")
-        is_chunked = te_tokens == ["chunked"]
-        if is_chunked and self.headers.get("Content-Length") is not None:
-            return self.refuse(400, "Conflicting length headers.")
-        length = 0
-        if not is_chunked:
-            try:
-                length = int(self.headers.get("Content-Length", ""))
-            except ValueError:
+        te_headers = self.headers.get_all("Transfer-Encoding") or []
+        cl_headers = self.headers.get_all("Content-Length") or []
+        te_tokens = [part.strip().lower() for header in te_headers for part in header.split(",") if part.strip()]
+        if te_headers:
+            if te_tokens != ["chunked"]:
+                return self.refuse(400, "Unsupported transfer encoding.")
+            if cl_headers:
+                return self.refuse(400, "Conflicting length headers.")
+            is_chunked = True
+            length = 0
+        else:
+            is_chunked = False
+            if not cl_headers:
                 return self.refuse(411, "The size of the file must be stated.")
+            if len(cl_headers) > 1:
+                return self.refuse(400, "Conflicting length headers.")
+            raw_len = cl_headers[0].strip()
+            if not (raw_len and raw_len.isascii() and raw_len.isdigit()):
+                return self.refuse(400, "Invalid content length.")
+            length = int(raw_len)
             if length <= 0:
                 return self.refuse(400, "No file was sent.")
             if length > MAX_BYTES:
@@ -631,10 +677,12 @@ class Handler(BaseHTTPRequestHandler):
         disconnected = False
         try:
             folder = tempfile.mkdtemp(prefix="c-")
+            with ATTEMPTS_LOCK:
+                ACTIVE_FOLDERS.add(folder)
             try:
                 raw_path = os.path.join(folder, "raw.docx")
                 try:
-                    status, code, msg = stream_body_to_file(self.rfile, raw_path, is_chunked, length)
+                    status, code, msg = stream_body_to_file(self.rfile, raw_path, is_chunked, length, conn=self.connection)
                 except OSError:
                     disconnected = True
                     status, code, msg = ("error", 0, "")
@@ -649,6 +697,8 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 # Delete the temporary folder completely BEFORE sending the reply, so /state always reads 0 files afterwards.
                 shutil.rmtree(folder, ignore_errors=True)
+                with ATTEMPTS_LOCK:
+                    ACTIVE_FOLDERS.discard(folder)
                 remove_dead_sockets()
         finally:
             SLOTS.release()

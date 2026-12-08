@@ -1,6 +1,23 @@
 /** Sliding-window rate limiter used by the Cloudflare Worker to prevent abuse of the PDF converter. */
 import { describe, expect, it } from 'vitest';
-import { SlidingWindowRateLimiter } from '../../worker/rate-limit';
+import { normalizeClientAddress, SlidingWindowRateLimiter } from '../../worker/rate-limit';
+
+describe('normalizeClientAddress', () => {
+  it('groups IPv6 addresses within the same /64 prefix regardless of compression or case', () => {
+    expect(normalizeClientAddress('2001:db8:85a3:0001:1111:2222:3333:4444')).toBe('2001:0db8:85a3:0001::/64');
+    expect(normalizeClientAddress('2001:DB8:85a3:1::9999')).toBe('2001:0db8:85a3:0001::/64');
+    expect(normalizeClientAddress('2001:db8::1')).toBe('2001:0db8:0000:0000::/64');
+    expect(normalizeClientAddress('2001:db8:0:0:aaaa:bbbb:cccc:dddd')).toBe('2001:0db8:0000:0000::/64');
+    expect(normalizeClientAddress('::1')).toBe('0000:0000:0000:0000::/64');
+  });
+
+  it('unwraps IPv4-mapped IPv6 addresses, preserves IPv4, and falls back to unknown on empty input', () => {
+    expect(normalizeClientAddress('::ffff:192.0.2.10')).toBe('192.0.2.10');
+    expect(normalizeClientAddress('203.0.113.5')).toBe('203.0.113.5');
+    expect(normalizeClientAddress('')).toBe('unknown');
+    expect(normalizeClientAddress('   ')).toBe('unknown');
+  });
+});
 
 describe('SlidingWindowRateLimiter', () => {
   it('allows up to maxRequests within windowMs and rejects the next with Retry-After', () => {

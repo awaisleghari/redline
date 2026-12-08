@@ -569,7 +569,7 @@ describe("OnlyOffice's converter cannot be made to print a file from the server"
     return zip(files);
   }
 
-  it('an imported chunk that names a file on the server, three ways: printed by the converter left to itself, never through the server', async () => {
+  it('an imported chunk that names a file on the server, six ways: printed by the converter left to itself, never through the server', async () => {
     startExtraContainer(name, 8794, { CONVERTER: 'onlyoffice' });
     try {
       for (let attempt = 0; attempt < 60; attempt++) {
@@ -589,7 +589,7 @@ describe("OnlyOffice's converter cannot be made to print a file from the server"
         'numeric entity disguised aFChunk': { relationship: `<Relationship Id="rIdOutside" Type="${R}/&#x61;FChunk" Target="&#47;tmp&#47;victim.txt" TargetMode="&#69;xternal"/>` },
         'UTF-16LE encoded .rels': { relationship: `<Relationship Id="rIdOutside" Type="${R}/aFChunk" Target="/tmp/victim.txt" TargetMode="External"/>`, utf16: true },
       };
-      let printedWhenLeftAlone = 0;
+      const leakedAlone: string[] = [];
       for (const [how, spec] of Object.entries(attacks)) {
         let docx = await crafted(spec.relationship);
         if (spec.utf16) {
@@ -598,9 +598,9 @@ describe("OnlyOffice's converter cannot be made to print a file from the server"
           files.set('word/_rels/document.xml.rels', new Uint8Array(Buffer.from(`\ufeff${relsText}`, 'utf16le')));
           docx = await zip(files);
         }
-        // The converter run by hand, without the server in front of it: at least the first form must really work, or this test proves nothing.
+        // The converter run by hand, without the server in front of it: raw x2t must really leak on the main forms, or this test proves nothing.
         const alone = execFileSync('docker', ['exec', '-i', name, 'sh', '-c', `mkdir /tmp/alone && cd /tmp/alone && cat > in.docx && ${X2T} /tmp/alone/in.docx /tmp/alone/out.pdf >/dev/null 2>&1; cat out.pdf; cd / && rm -rf /tmp/alone`], { input: docx, maxBuffer: 64 * 1024 * 1024 });
-        if ((await printedText(new Uint8Array(alone))).includes('SERVERFILE7Q')) printedWhenLeftAlone++;
+        if ((await printedText(new Uint8Array(alone))).includes('SERVERFILE7Q')) leakedAlone.push(how);
         // Through the server: converted, and nothing of the file is printed.
         const reply = await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx.slice().buffer]) });
         expect(reply.status, how).toBe(200);
@@ -608,7 +608,7 @@ describe("OnlyOffice's converter cannot be made to print a file from the server"
         expect(text, how).not.toContain('SERVERFILE7Q');
         expect(text, how).toContain('ThisServicesAgreementismadebetween');
       }
-      expect(printedWhenLeftAlone).toBeGreaterThanOrEqual(1);
+      expect(leakedAlone).toEqual(expect.arrayContaining(['external, by path', 'numeric entity disguised aFChunk', 'UTF-16LE encoded .rels']));
       // A linked web address is no way in either, and an ordinary hyperlink is still converted.
       const link = await crafted(`<Relationship Id="rIdOutside" Type="${R}/hyperlink" Target="https://example.com/" TargetMode="External"/>`);
       expect((await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([link.slice().buffer]) })).status).toBe(200);

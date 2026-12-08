@@ -45,11 +45,8 @@ for enc in ("utf-16", "utf-16-le", "utf-16-be"):
         dst = os.path.join(d, "out.docx")
         with open(src, "wb") as f:
             f.write(buf.getvalue())
-        if hasattr(server, "keep_inside_file"):
-            server.keep_inside_file(src, dst)
-            out_bytes = open(dst, "rb").read()
-        else:
-            out_bytes = server.keep_inside(buf.getvalue())
+        server.keep_inside_file(src, dst)
+        out_bytes = open(dst, "rb").read()
     with zipfile.ZipFile(io.BytesIO(out_bytes)) as z:
         cleaned = z.read("word/_rels/document.xml.rels")
     root = ET.fromstring(cleaned)
@@ -80,10 +77,7 @@ for enc in ("utf-16", "utf-16-le", "utf-16-be"):
         with open(src, "wb") as f:
             f.write(buf.getvalue())
         try:
-            if hasattr(server, "keep_inside_file"):
-                server.keep_inside_file(src, dst)
-            else:
-                server.keep_inside(buf.getvalue())
+            server.keep_inside_file(src, dst)
         except RuntimeError:
             rejected = True
     assert rejected, f"{enc}: DOCTYPE was not rejected"
@@ -117,11 +111,8 @@ with tempfile.TemporaryDirectory() as d:
     dst = os.path.join(d, "out.docx")
     with open(src, "wb") as f:
         f.write(buf.getvalue())
-    if hasattr(server, "keep_inside_file"):
-        server.keep_inside_file(src, dst)
-        out_bytes = open(dst, "rb").read()
-    else:
-        out_bytes = server.keep_inside(buf.getvalue())
+    server.keep_inside_file(src, dst)
+    out_bytes = open(dst, "rb").read()
 with zipfile.ZipFile(io.BytesIO(out_bytes)) as z:
     cleaned = z.read("word/_rels/document.xml.rels")
 root = ET.fromstring(cleaned)
@@ -197,10 +188,7 @@ with tempfile.TemporaryDirectory() as d:
     with open(src, "wb") as f:
         f.write(buf.getvalue())
     try:
-        if hasattr(server, "keep_inside_file"):
-            server.keep_inside_file(src, dst)
-        else:
-            server.keep_inside(buf.getvalue())
+        server.keep_inside_file(src, dst)
     except RuntimeError:
         rejected = True
 assert rejected, "duplicate ZIP entry was not rejected"
@@ -277,6 +265,142 @@ try:
     resp2 = s2.recv(4096)
     s2.close()
     assert resp2.startswith(b"HTTP/1.1 413 "), f"expected 413 for oversized chunked, got {resp2!r}"
+finally:
+    srv.shutdown()
+    srv.server_close()
+print("OK")
+`);
+    expect(out.trim()).toBe('OK');
+  });
+
+  it('strips relationships with whitespace-padded Type or TargetMode and drops unknown TargetMode values', () => {
+    const out = runPy(`
+import io, os, tempfile, zipfile, xml.etree.ElementTree as ET
+import server
+
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+rels_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdOk" Type="{R}/styles" Target="styles.xml"/>
+  <Relationship Id="rIdSpacedType" Type="{R}/aFChunk " Target="styles.xml"/>
+  <Relationship Id="rIdSpacedMode" Type="{R}/header" Target="/tmp/victim.xml" TargetMode=" External "/>
+  <Relationship Id="rIdWeirdMode" Type="{R}/header" Target="styles.xml" TargetMode="Bogus"/>
+  <Relationship Id="rIdSpacedLink" Type="{R}/hyperlink" Target="https://example.com/" TargetMode=" External "/>
+</Relationships>'''
+
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as z:
+    z.writestr("word/styles.xml", b"<w:styles/>")
+    z.writestr("tmp/victim.xml", b"<x/>")
+    z.writestr("word/_rels/document.xml.rels", rels_xml.encode("utf-8"))
+with tempfile.TemporaryDirectory() as d:
+    src = os.path.join(d, "in.docx")
+    dst = os.path.join(d, "out.docx")
+    with open(src, "wb") as f:
+        f.write(buf.getvalue())
+    server.keep_inside_file(src, dst)
+    out_bytes = open(dst, "rb").read()
+with zipfile.ZipFile(io.BytesIO(out_bytes)) as z:
+    cleaned = z.read("word/_rels/document.xml.rels")
+root = ET.fromstring(cleaned)
+items = [(el.attrib.get("Id"), el.attrib.get("TargetMode")) for el in root]
+assert items == [("rIdOk", None), ("rIdSpacedLink", "External")], f"unexpected items {items}, raw={cleaned!r}"
+print("OK")
+`);
+    expect(out.trim()).toBe('OK');
+  });
+
+  it('rejects chunked framing abuse (non-RFC hex, huge declared chunk, truncated trailers, unbounded trailers) and duplicate/non-digit Content-Length', () => {
+    const out = runPy(`
+import socket, threading
+import server
+
+server.MAX_BYTES = 1024
+srv = server.QuietServer(("127.0.0.1", 0), server.Handler)
+port = srv.server_address[1]
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+
+def send(raw: bytes) -> bytes:
+    s = socket.create_connection(("127.0.0.1", port), timeout=3)
+    s.sendall(raw)
+    s.shutdown(socket.SHUT_WR)
+    chunks = []
+    while True:
+        data = s.recv(4096)
+        if not data:
+            break
+        chunks.append(data)
+    s.close()
+    return b"".join(chunks)
+
+try:
+    hdr_chunked = f"POST /convert HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Type: {server.DOCX}\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n".encode()
+
+    # 1. Non-RFC hex chunk size (0x4) -> 400
+    r = send(hdr_chunked + b"0x4\\r\\nPK\\x03\\x04\\r\\n0\\r\\n\\r\\n")
+    assert r.startswith(b"HTTP/1.1 400 "), f"non-RFC hex: {r!r}"
+
+    # 2. Declared chunk larger than MAX_BYTES -> 413 immediately without needing the body bytes
+    r = send(hdr_chunked + b"ffffff\\r\\n")
+    assert r.startswith(b"HTTP/1.1 413 "), f"huge declared chunk: {r!r}"
+
+    # 3. Truncated EOF after 0\\r\\n (missing terminating blank line) -> 400
+    r = send(hdr_chunked + b"4\\r\\nPK\\x03\\x04\\r\\n0\\r\\n")
+    assert r.startswith(b"HTTP/1.1 400 "), f"truncated trailers: {r!r}"
+
+    # 4. Unbounded trailer flood (100 trailer lines) -> 400
+    trailers = b"X-Pad: y\\r\\n" * 100
+    r = send(hdr_chunked + b"4\\r\\nPK\\x03\\x04\\r\\n0\\r\\n" + trailers + b"\\r\\n")
+    assert r.startswith(b"HTTP/1.1 400 "), f"trailer flood: {r!r}"
+
+    # 5. Duplicate Content-Length headers -> 400
+    r = send(f"POST /convert HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Type: {server.DOCX}\\r\\nContent-Length: 4\\r\\nContent-Length: 4\\r\\n\\r\\nPK\\x03\\x04".encode())
+    assert r.startswith(b"HTTP/1.1 400 "), f"duplicate CL: {r!r}"
+
+    # 6. Non-ASCII-digit Content-Length (+4 or 1_0) -> 400
+    r = send(f"POST /convert HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Type: {server.DOCX}\\r\\nContent-Length: +4\\r\\n\\r\\nPK\\x03\\x04".encode())
+    assert r.startswith(b"HTTP/1.1 400 "), f"signed CL: {r!r}"
+finally:
+    srv.shutdown()
+    srv.server_close()
+print("OK")
+`);
+    expect(out.trim()).toBe('OK');
+  });
+
+  it('enforces a total upload deadline so a slow-drip client cannot pin a conversion slot indefinitely', () => {
+    const out = runPy(`
+import socket, threading, time
+import server
+
+server.UPLOAD_TIMEOUT_SECONDS = 0.4
+server.SOCKET_TIMEOUT_SECONDS = 5.0
+srv = server.QuietServer(("127.0.0.1", 0), server.Handler)
+port = srv.server_address[1]
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+try:
+    started = time.monotonic()
+    s = socket.create_connection(("127.0.0.1", port), timeout=3)
+    s.sendall(f"POST /convert HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Type: {server.DOCX}\\r\\nContent-Length: 1000\\r\\n\\r\\nPK".encode())
+    # Trickle 1 byte every 0.1s (well below SOCKET_TIMEOUT_SECONDS=5s, but exceeding UPLOAD_TIMEOUT_SECONDS=0.4s).
+    for _ in range(15):
+        time.sleep(0.1)
+        try:
+            s.sendall(b"x")
+        except OSError:
+            break
+    # Wait for server to close connection cleanly after upload deadline.
+    s.settimeout(2)
+    try:
+        while s.recv(4096):
+            pass
+    except OSError:
+        pass
+    elapsed = time.monotonic() - started
+    s.close()
+    assert elapsed < 2.0, f"slow-drip upload was not cut off by total deadline (elapsed={elapsed:.2f}s)"
 finally:
     srv.shutdown()
     srv.server_close()

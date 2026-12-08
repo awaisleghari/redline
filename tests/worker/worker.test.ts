@@ -29,10 +29,12 @@ beforeAll(async () => {
 });
 
 describe('before any PDF has been asked for', () => {
-  it('no converter is running, and asking for the state report or sending an unauthorized request does not start one', async () => {
+  it('no converter is running, and asking for the state report or sending refused requests does not start one', async () => {
     for (let ask = 0; ask < 5; ask++) expect(await converterState()).toEqual(['asleep']);
     await fetch(`${WORKER_URL}/`);
     expect((await fetch(`${WORKER_URL}/api/pdf`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Uint8Array([0x50, 0x4b]) })).status).toBe(403);
+    // A valid-Origin non-Word request exercises PdfConverter.checkRateLimit() on the Durable Object and must still not wake the container.
+    expect((await askForPdf(new TextEncoder().encode('not a document'))).status).toBe(400);
     expect(converterContainers()).toEqual([]);
   });
 });

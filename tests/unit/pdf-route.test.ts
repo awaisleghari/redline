@@ -231,4 +231,57 @@ describe('PDF route', () => {
     await abortedPromise;
     expect(upstreamAborted).toBe(true);
   });
+
+  it('aborts a stalled PDF response stream on timeout instead of hanging, and errors instead of silently truncating', async () => {
+    // 1. Stalled before %PDF- prefix on a stream that ignores meta.signal -> must still return 504 promptly.
+    const neverEndingBeforePrefix = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {});
+      },
+    });
+    const timedOut = await handlePdfRequest(
+      request(),
+      async (body) => {
+        await readStream(body);
+        return new Response(neverEndingBeforePrefix, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+      },
+      { timeoutMs: 40 },
+    );
+    expect(timedOut.status).toBe(504);
+
+    // 2. Aborted mid-PDF stream -> downstream consumer must get an error, NEVER a silently truncated 200 OK stream.
+    let sentPrefix = false;
+    const stalledAfterPrefix = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!sentPrefix) {
+          sentPrefix = true;
+          controller.enqueue(new TextEncoder().encode('%PDF-1.7\n'));
+          return;
+        }
+        return new Promise(() => {});
+      },
+    });
+    const res = await handlePdfRequest(
+      request(),
+      async (body) => {
+        await readStream(body);
+        return new Response(stalledAfterPrefix, { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+      },
+      { timeoutMs: 50 },
+    );
+    expect(res.status).toBe(200);
+    await expect(res.text()).rejects.toThrow();
+
+    // 3. 310-digit Content-Length (parses to Infinity) must be rejected immediately with 413 without calling converter.
+    let called = 0;
+    const hugeHeader = await handlePdfRequest(
+      request({ headers: { 'Content-Length': '9'.repeat(310) } }),
+      async () => {
+        called++;
+        return pdfReply();
+      },
+    );
+    expect(hugeHeader.status).toBe(413);
+    expect(called).toBe(0);
+  });
 });
