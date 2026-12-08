@@ -21,7 +21,16 @@ function localPdfRoute(): Plugin {
     for (const [name, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(name, value);
     const body = Buffer.concat(chunks);
     const request = new Request(`http://${req.headers.host ?? 'localhost'}${PDF_PATH}`, { method: req.method, headers, body: req.method === 'POST' ? new Uint8Array(body) : undefined });
-    const response = await handlePdfRequest(request, (docx) => fetch(`${converter}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([docx]) }));
+    const response = await handlePdfRequest(request, (docx, meta) =>
+      fetch(`${converter}/convert`, {
+        method: 'POST',
+        headers: { 'Content-Type': DOCX_TYPE },
+        body: docx,
+        signal: meta.signal,
+        // @ts-expect-error Node undici requires duplex for ReadableStream request bodies.
+        duplex: 'half',
+      }),
+    );
     res.statusCode = response.status;
     response.headers.forEach((value, name) => res.setHeader(name, value));
     res.end(Buffer.from(await response.arrayBuffer()));

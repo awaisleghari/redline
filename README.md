@@ -126,7 +126,7 @@ What gets set up on Cloudflare:
   (`worker/`) answers two addresses only: `/api/pdf` (the PDF step) and
   `/api/converter-state` (below).
 - **The PDF converter**: the image in `pdf-container/`, one copy at most. It
-  starts when a PDF is asked for and is shut down after five idle minutes,
+  starts when a PDF is asked for and is shut down after one idle minute,
   which also discards its disk. It has no access to the internet.
 - **No storage of any kind** (no database, no file store) and **no logs**:
   Cloudflare's request logs are switched off for the Worker and the converter.
