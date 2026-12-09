@@ -6,8 +6,8 @@
 - **Stage 2C Implementation Plan:** [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) (`docs/phase1-pdf-compare-design` @ `56907a7`)
 - **Stage 2A Spike Reference:** Branch `spike/phase1-pdf-compare` (`2d197fa`) — [`spike/BENCHMARK_REPORT.md`](file:///home/antigravity/awaisleghari/redline/spike/BENCHMARK_REPORT.md) & [`spike/pdf-inspector-cid-space-fix.patch`](file:///home/antigravity/awaisleghari/redline/spike/pdf-inspector-cid-space-fix.patch)
 - **Active Branch:** `phase1-rust-wasm-core`
-- **Last Verified Commit:** `56907a7` (initializing PR A execution)
-- **Next Exact Step:** Execute **Task 1** of PR A (`crates/vendor/pdf-inspector/`, `crates/redline-pdf-core/`, `scripts/build-pdf-wasm.mjs`)
+- **Last Verified Commit:** `b8a37fa` (Task 1 complete & review clean; base `d998df9`)
+- **Next Exact Step:** Execute **Task 2** of PR A (`layout_reconstruct.rs`, `diff.rs`, `tests/unit/pdf-core-wasm.test.ts`)
 
 ---
 
@@ -15,7 +15,7 @@
 
 | PR | Branch | Tasks | Status | PR URL | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **PR A** | `phase1-rust-wasm-core` | Tasks 1–3 | **In Progress (Initializing)** | _TBD_ | DOM-free Rust WASM core + DOCX→IR + PDF worker |
+| **PR A** | `phase1-rust-wasm-core` | Tasks 1–3 | **In Progress (Task 1/3 complete)** | _TBD_ | `pdf_compare_wasm_bg.wasm` = `6,165,499` B (`5.88 MiB`) |
 | **PR B** | `phase1-client-ocr` | Tasks 4–5 | Pending PR A merge | _TBD_ | Offline ORT WASM + `PP-OCRv6 Small` lazy Cache API worker |
 | **PR C** | `phase1-checker-and-exporters` | Tasks 6–8 | Pending PR B merge | _TBD_ | Local exporters + Independent Checker + `flow.ts` gating |
 | **PR D** | `phase1-workspace-ui` | Tasks 9–12 | Pending PR C merge | _TBD_ | Visual Pixel Diff + Dual Viewer + Docs + Playwright E2E |
@@ -24,7 +24,7 @@
 
 ## Task Checklist (PR A)
 
-- [ ] **Task 1:** DOM-Free Rust WASM Core Crate & Patched `pdf-inspector`
+- [x] **Task 1:** DOM-Free Rust WASM Core Crate & Patched `pdf-inspector` (`17a880f`, `b8a37fa`; `cargo test` 2 lib + 9 probe, `build:pdf-wasm` `5.88 MiB`, `typecheck`, `independence.test.ts` 25/25)
 - [ ] **Task 2:** Structural Reflow Reconstruction, Move Detection & `page_map`
 - [ ] **Task 3:** Producer DOCX → IR Extractor, PDF Compare Worker & PR A Gate
 
