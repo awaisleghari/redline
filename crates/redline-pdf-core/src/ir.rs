@@ -294,6 +294,10 @@ pub fn is_standalone_page_number(norm_sig: &str) -> bool {
 /// Deterministic word + legal punctuation tokenizer preserving numbers like 30,000 and 12.5.
 pub fn split_legal_tokens(text: &str) -> Vec<(usize, usize, String)> {
     let cleaned = normalize_token_text(text);
+    split_legal_tokens_normalized(&cleaned)
+}
+
+pub fn split_legal_tokens_normalized(cleaned: &str) -> Vec<(usize, usize, String)> {
     let chars: Vec<(usize, char)> = cleaned.char_indices().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -396,7 +400,7 @@ pub fn make_tokens_for_text(
 ) -> Vec<IrToken> {
     let cleaned = normalize_token_text(text);
     let total_chars = cleaned.len().max(1) as f32;
-    split_legal_tokens(&cleaned)
+    split_legal_tokens_normalized(&cleaned)
         .into_iter()
         .map(|(s, e, raw)| {
             let norm = raw.to_lowercase();

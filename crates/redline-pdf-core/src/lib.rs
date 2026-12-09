@@ -1,9 +1,9 @@
+pub mod diff;
 pub mod ir;
+pub mod layout_reconstruct;
 pub mod pdf_extract;
 
-use crate::ir::{
-    CanonicalDoc, DiffCounts, OcrPageInput, PdfAnalysis, PdfCompareOutput,
-};
+use crate::ir::{CanonicalDoc, OcrPageInput, PdfAnalysis, PdfCompareOutput};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -22,34 +22,27 @@ pub fn compare_docs_json(
     orig_ocr_json: Option<&str>,
     mod_ocr_json: Option<&str>,
 ) -> Result<PdfCompareOutput, String> {
-    let orig: CanonicalDoc =
+    let mut orig: CanonicalDoc =
         serde_json::from_str(orig_json).map_err(|e| format!("invalid orig_json: {e}"))?;
-    let modified: CanonicalDoc =
+    let mut modified: CanonicalDoc =
         serde_json::from_str(mod_json).map_err(|e| format!("invalid mod_json: {e}"))?;
 
     if let Some(s) = orig_ocr_json {
         if !s.trim().is_empty() {
-            let _pages: Vec<OcrPageInput> =
+            let pages: Vec<OcrPageInput> =
                 serde_json::from_str(s).map_err(|e| format!("invalid orig_ocr_json: {e}"))?;
+            layout_reconstruct::merge_ocr_pages(&mut orig, &pages);
         }
     }
     if let Some(s) = mod_ocr_json {
         if !s.trim().is_empty() {
-            let _pages: Vec<OcrPageInput> =
+            let pages: Vec<OcrPageInput> =
                 serde_json::from_str(s).map_err(|e| format!("invalid mod_ocr_json: {e}"))?;
+            layout_reconstruct::merge_ocr_pages(&mut modified, &pages);
         }
     }
 
-    Ok(PdfCompareOutput {
-        orig_tokens: orig.raw_tokens,
-        mod_tokens: modified.raw_tokens,
-        body_hunks: Vec::new(),
-        footnote_hunks: Vec::new(),
-        counts: DiffCounts::default(),
-        page_map: Vec::new(),
-        body_blocks: Vec::new(),
-        footnote_blocks: Vec::new(),
-    })
+    Ok(diff::compare_canonical_docs(&orig, &modified))
 }
 
 #[wasm_bindgen]
