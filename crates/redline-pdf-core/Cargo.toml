@@ -1,0 +1,33 @@
+[package]
+name = "redline-pdf-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pdf-inspector = "1.27.2"
+similar = "2.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+wasm-bindgen = "=0.2.130"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lopdf = "0.45.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+lopdf = { version = "0.45.0", default-features = false, features = ["wasm_js"] }
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[patch.crates-io]
+pdf-inspector = { path = "../vendor/pdf-inspector" }
