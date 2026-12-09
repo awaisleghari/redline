@@ -441,11 +441,76 @@ fn hash_image_xobject(
     hasher.update(&st.content);
 }
 
+fn collect_page_resource_dicts<'a>(
+    doc: &'a Document,
+    page_id: ObjectId,
+) -> Vec<&'a lopdf::Dictionary> {
+    let mut chain: Vec<&'a lopdf::Dictionary> = Vec::new();
+    let mut seen_nodes: HashSet<ObjectId> = HashSet::new();
+    let mut cur_id = Some(page_id);
+    for _ in 0..32 {
+        let Some(node_id) = cur_id else {
+            break;
+        };
+        if !seen_nodes.insert(node_id) {
+            break;
+        }
+        let Ok(node_dict) = doc.get_dictionary(node_id) else {
+            break;
+        };
+        if let Ok(res_obj) = node_dict.get(b"Resources") {
+            if let Some(Object::Dictionary(res_dict)) = resolve_obj(doc, res_obj) {
+                chain.push(res_dict);
+            }
+        }
+        cur_id = node_dict
+            .get(b"Parent")
+            .ok()
+            .and_then(|o| match o {
+                Object::Reference(pid) => Some(*pid),
+                _ => None,
+            });
+    }
+    if let Ok((opt_dict, res_ids)) = doc.get_page_resources(page_id) {
+        if let Some(d) = opt_dict {
+            if !chain.iter().any(|existing| std::ptr::eq(*existing, d)) {
+                chain.push(d);
+            }
+        }
+        for rid in res_ids {
+            if let Ok(d) = doc.get_dictionary(rid) {
+                if !chain.iter().any(|existing| std::ptr::eq(*existing, d)) {
+                    chain.push(d);
+                }
+            }
+        }
+    }
+    chain
+}
+
+fn lookup_resource_entry<'a>(
+    doc: &'a Document,
+    resources_chain: &[&'a lopdf::Dictionary],
+    category: &[u8],
+    name: &[u8],
+) -> Option<&'a Object> {
+    for &res_dict in resources_chain {
+        if let Ok(cat_obj) = res_dict.get(category) {
+            if let Some(Object::Dictionary(cat_dict)) = resolve_obj(doc, cat_obj) {
+                if let Ok(target) = cat_dict.get(name) {
+                    return Some(target);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_content_stream(
     doc: &Document,
     stream_bytes: &[u8],
-    resources_id: Option<&Object>,
+    resources_chain: &[&lopdf::Dictionary],
     page: u32,
     geom: &mut PageGeom,
     tr3_bytes: &mut usize,
@@ -724,18 +789,12 @@ fn scan_content_stream(
                 for v in state.ctm {
                     vis_hasher.update_f32(v);
                 }
-                if let (Some(res_obj), Some(Ok(name_bytes))) =
-                    (resources_id, op.operands.first().map(|o| o.as_name()))
-                {
+                if let Some(Ok(name_bytes)) = op.operands.first().map(|o| o.as_name()) {
                     vis_hasher.update_tag(name_bytes);
-                    if let Some(Object::Dictionary(res_dict)) = resolve_obj(doc, res_obj) {
-                        if let Ok(sh_obj) = res_dict.get(b"Shading") {
-                            if let Some(Object::Dictionary(sh_dict)) = resolve_obj(doc, sh_obj) {
-                                if let Ok(target) = sh_dict.get(name_bytes) {
-                                    hash_object_brief(vis_hasher, doc, target, 0);
-                                }
-                            }
-                        }
+                    if let Some(target) =
+                        lookup_resource_entry(doc, resources_chain, b"Shading", name_bytes)
+                    {
+                        hash_object_brief(vis_hasher, doc, target, 0);
                     }
                 }
             }
@@ -750,69 +809,89 @@ fn scan_content_stream(
                 }
             }
             "Do" if !op.operands.is_empty() => {
-                if let (Some(res_obj), Ok(name_bytes)) = (resources_id, op.operands[0].as_name()) {
-                    if let Some(Object::Dictionary(res_dict)) = resolve_obj(doc, res_obj) {
-                        if let Ok(xobjs_obj) = res_dict.get(b"XObject") {
-                            if let Some(Object::Dictionary(xobjs)) = resolve_obj(doc, xobjs_obj) {
-                                if let Ok(target) = xobjs.get(name_bytes) {
-                                    if let Some(Object::Stream(st)) = resolve_obj(doc, target) {
-                                        let subtype = st
-                                            .dict
-                                            .get(b"Subtype")
-                                            .and_then(|o| o.as_name())
-                                            .ok();
-                                        if subtype == Some(b"Form") {
-                                            let form_matrix = st
-                                                .dict
-                                                .get(b"Matrix")
-                                                .ok()
-                                                .and_then(|o| resolve_obj(doc, o))
-                                                .and_then(|o| o.as_array().ok())
-                                                .and_then(|arr| {
-                                                    if arr.len() >= 6 {
-                                                        Some([
-                                                            obj_to_f32(doc, &arr[0])?,
-                                                            obj_to_f32(doc, &arr[1])?,
-                                                            obj_to_f32(doc, &arr[2])?,
-                                                            obj_to_f32(doc, &arr[3])?,
-                                                            obj_to_f32(doc, &arr[4])?,
-                                                            obj_to_f32(doc, &arr[5])?,
-                                                        ])
-                                                    } else {
-                                                        None
-                                                    }
-                                                })
-                                                .unwrap_or(MAT_ID);
-                                            let mut form_state = state.clone();
-                                            form_state.ctm = mul_mat(form_matrix, state.ctm);
-                                            if let Ok(bytes) = st.decompressed_content() {
-                                                let sub_res = st.dict.get(b"Resources").ok();
-                                                scan_content_stream(
-                                                    doc,
-                                                    &bytes,
-                                                    sub_res.or(resources_id),
-                                                    page,
-                                                    geom,
-                                                    tr3_bytes,
-                                                    vis_hasher,
-                                                    has_raster_or_vector,
-                                                    form_state,
-                                                    depth + 1,
-                                                );
-                                            } else {
-                                                *has_raster_or_vector = true;
-                                                vis_hasher.update_tag(b"FORM_RAW");
-                                                for v in form_state.ctm {
-                                                    vis_hasher.update_f32(v);
-                                                }
-                                                vis_hasher.update_tag(&st.content);
-                                            }
-                                        } else if subtype == Some(b"Image") {
-                                            *has_raster_or_vector = true;
-                                            hash_image_xobject(vis_hasher, doc, st, state.ctm);
+                if let Ok(name_bytes) = op.operands[0].as_name() {
+                    if let Some(target) =
+                        lookup_resource_entry(doc, resources_chain, b"XObject", name_bytes)
+                    {
+                        if let Some(Object::Stream(st)) = resolve_obj(doc, target) {
+                            let subtype = st
+                                .dict
+                                .get(b"Subtype")
+                                .and_then(|o| o.as_name())
+                                .ok();
+                            if subtype == Some(b"Form") {
+                                let form_matrix = st
+                                    .dict
+                                    .get(b"Matrix")
+                                    .ok()
+                                    .and_then(|o| resolve_obj(doc, o))
+                                    .and_then(|o| o.as_array().ok())
+                                    .and_then(|arr| {
+                                        if arr.len() >= 6 {
+                                            Some([
+                                                obj_to_f32(doc, &arr[0])?,
+                                                obj_to_f32(doc, &arr[1])?,
+                                                obj_to_f32(doc, &arr[2])?,
+                                                obj_to_f32(doc, &arr[3])?,
+                                                obj_to_f32(doc, &arr[4])?,
+                                                obj_to_f32(doc, &arr[5])?,
+                                            ])
+                                        } else {
+                                            None
                                         }
+                                    })
+                                    .unwrap_or(MAT_ID);
+                                let mut form_state = state.clone();
+                                form_state.ctm = mul_mat(form_matrix, state.ctm);
+                                if let Ok(bytes) = st.decompressed_content() {
+                                    let form_dict = st
+                                        .dict
+                                        .get(b"Resources")
+                                        .ok()
+                                        .and_then(|o| resolve_obj(doc, o))
+                                        .and_then(|o| o.as_dict().ok());
+                                    if let Some(sub_dict) = form_dict {
+                                        let mut form_chain =
+                                            Vec::with_capacity(1 + resources_chain.len());
+                                        form_chain.push(sub_dict);
+                                        form_chain.extend_from_slice(resources_chain);
+                                        scan_content_stream(
+                                            doc,
+                                            &bytes,
+                                            &form_chain,
+                                            page,
+                                            geom,
+                                            tr3_bytes,
+                                            vis_hasher,
+                                            has_raster_or_vector,
+                                            form_state,
+                                            depth + 1,
+                                        );
+                                    } else {
+                                        scan_content_stream(
+                                            doc,
+                                            &bytes,
+                                            resources_chain,
+                                            page,
+                                            geom,
+                                            tr3_bytes,
+                                            vis_hasher,
+                                            has_raster_or_vector,
+                                            form_state,
+                                            depth + 1,
+                                        );
                                     }
+                                } else {
+                                    *has_raster_or_vector = true;
+                                    vis_hasher.update_tag(b"FORM_RAW");
+                                    for v in form_state.ctm {
+                                        vis_hasher.update_f32(v);
+                                    }
+                                    vis_hasher.update_tag(&st.content);
                                 }
+                            } else if subtype == Some(b"Image") {
+                                *has_raster_or_vector = true;
+                                hash_image_xobject(vis_hasher, doc, st, state.ctm);
                             }
                         }
                     }
@@ -884,16 +963,13 @@ fn inspect_lopdf_features(bytes: &[u8], expected_pages: u32) -> LopdfScan {
         vis_hasher.update(b"redline-visual-fp-v1:");
         let mut has_raster_or_vector = false;
 
-        let res_obj = doc
-            .get_dictionary(page_id)
-            .ok()
-            .and_then(|d| d.get(b"Resources").ok());
+        let resources_chain = collect_page_resource_dicts(&doc, page_id);
         let content_bytes = doc.get_page_content(page_id);
         if !content_bytes.is_empty() {
             scan_content_stream(
                 &doc,
                 &content_bytes,
-                res_obj,
+                &resources_chain,
                 page_num,
                 &mut geom,
                 &mut tr3_bytes,
@@ -1084,7 +1160,7 @@ fn detect_column_gutter(page_items: &[TextItem], indices: &[usize], page_w: f32)
     let min_x = page_w * 0.34;
     let max_x = page_w * 0.66;
     let step = 4.0f32;
-    let mut best: Option<(f32, usize)> = None;
+    let mut best: Option<(f32, isize)> = None;
 
     let mut x = min_x;
     while x <= max_x {
@@ -1109,7 +1185,7 @@ fn detect_column_gutter(page_items: &[TextItem], indices: &[usize], page_w: f32)
         }
         let overlap_bands = left_ys.intersection(&right_ys).count();
         if overlap_bands >= 3 && left_ys.len() >= 4 && right_ys.len() >= 4 && crossing <= 2 {
-            let score = overlap_bands * 10 - crossing * 20;
+            let score = (overlap_bands as isize) * 10 - (crossing as isize) * 20;
             if best.map(|(_, bs)| score > bs).unwrap_or(true) {
                 best = Some((x, score));
             }
@@ -1857,7 +1933,40 @@ fn union_item_boxes(page_items: &[TextItem], idxs: &[usize], page_h: f32) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::Sha256;
+    use super::{detect_column_gutter, Sha256};
+    use pdf_inspector::types::ItemType;
+    use pdf_inspector::TextItem;
+
+    fn make_item(text: &str, x: f32, y: f32, width: f32) -> TextItem {
+        TextItem {
+            text: text.to_string(),
+            x,
+            y,
+            width,
+            height: 10.0,
+            rotation: 0.0,
+            advance_known: true,
+            font: "Helvetica".to_string(),
+            font_tag: "F1".to_string(),
+            legacy_symbol_rewrite: false,
+            font_size: 10.0,
+            page: 1,
+            is_bold: false,
+            is_italic: false,
+            font_weight: None,
+            bold_source: None,
+            fixed_pitch: None,
+            fill_color: None,
+            stroke_color: None,
+            render_mode: Some(0),
+            is_underline: false,
+            is_strikeout: false,
+            layout_strikeout: false,
+            item_type: ItemType::Text,
+            mcid: None,
+            baseline_shift: 0.0,
+        }
+    }
 
     #[test]
     fn sha256_matches_nist_vectors() {
@@ -1871,6 +1980,52 @@ mod tests {
         assert_eq!(
             h_abc.finalize_hex(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn detect_column_gutter_handles_overlap_3_crossing_2_without_underflow() {
+        // 4 left bands (700, 680, 660, 640), 4 right bands (700, 680, 660, 600) => overlap_bands = 3.
+        // Plus 2 centered items spanning [200..410] so every x in [208..404] has crossing = 2.
+        let items = vec![
+            make_item("L1", 72.0, 700.0, 120.0),
+            make_item("L2", 72.0, 680.0, 120.0),
+            make_item("L3", 72.0, 660.0, 120.0),
+            make_item("L4", 72.0, 640.0, 120.0),
+            make_item("R1", 415.0, 700.0, 120.0),
+            make_item("R2", 415.0, 680.0, 120.0),
+            make_item("R3", 415.0, 660.0, 120.0),
+            make_item("R4", 415.0, 600.0, 120.0),
+            make_item("C1", 200.0, 740.0, 210.0),
+            make_item("C2", 200.0, 720.0, 210.0),
+            make_item("L5", 72.0, 580.0, 100.0),
+            make_item("R5", 415.0, 560.0, 100.0),
+        ];
+        let idx: Vec<usize> = (0..items.len()).collect();
+        let gutter = detect_column_gutter(&items, &idx, 612.0);
+        assert!(gutter.is_some(), "expected gutter even with negative signed score 3*10 - 2*20 = -10");
+
+        // Second check: clean crossing=0 candidate around x=280 (score 30) must outscore
+        // crossing=2 candidate around x=328 (score -10, not wrapped usize::MAX-9).
+        let items_compare = vec![
+            make_item("L1", 72.0, 700.0, 120.0),
+            make_item("L2", 72.0, 680.0, 120.0),
+            make_item("L3", 72.0, 660.0, 120.0),
+            make_item("L4", 72.0, 640.0, 120.0),
+            make_item("R1", 350.0, 700.0, 120.0),
+            make_item("R2", 350.0, 680.0, 120.0),
+            make_item("R3", 350.0, 660.0, 120.0),
+            make_item("R4", 350.0, 600.0, 120.0),
+            make_item("C1", 322.0, 740.0, 16.0),
+            make_item("C2", 322.0, 720.0, 16.0),
+            make_item("L5", 72.0, 580.0, 100.0),
+            make_item("R5", 350.0, 560.0, 100.0),
+        ];
+        let idx2: Vec<usize> = (0..items_compare.len()).collect();
+        let best_gutter = detect_column_gutter(&items_compare, &idx2, 612.0).expect("gutter");
+        assert!(
+            best_gutter < 315.0,
+            "clean crossing=0 gutter (<315) must beat crossing=2 (~328), got {best_gutter}"
         );
     }
 }

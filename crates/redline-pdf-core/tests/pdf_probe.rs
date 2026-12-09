@@ -501,3 +501,172 @@ fn invalid_pdf_bytes_return_err_without_panicking() {
     let err = analyze_pdf_bytes(b"not a pdf at all").expect_err("expected invalid PDF error");
     assert!(!err.is_empty());
 }
+
+fn build_inherited_resources_pdf(parent_img_bytes: &[u8], child_override_img: Option<&[u8]>, inline_parent_res: bool) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+
+    let parent_img_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 2,
+            "Height" => 2,
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+        },
+        parent_img_bytes.to_vec(),
+    ));
+
+    // Form XObject on parent /Pages carrying >30 bytes of 3 Tr invisible text
+    let form_ops = Content {
+        operations: vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
+            Operation::new("Tr", vec![3.into()]),
+            Operation::new("Td", vec![72.into(), 650.into()]),
+            Operation::new(
+                "Tj",
+                vec![Object::string_literal(
+                    "Inherited Parent Form XObject $250,000 stale OCR layer",
+                )],
+            ),
+            Operation::new("ET", vec![]),
+        ],
+    };
+    let form_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        },
+        form_ops.encode().unwrap(),
+    ));
+
+    let parent_res_dict = dictionary! {
+        "Font" => dictionary! { "F1" => font_id },
+        "XObject" => dictionary! {
+            "ImParent" => parent_img_id,
+            "Fm3Parent" => form_id,
+        },
+    };
+    let parent_res_obj: Object = if inline_parent_res {
+        Object::Dictionary(parent_res_dict)
+    } else {
+        Object::Reference(doc.add_object(parent_res_dict))
+    };
+
+    // Page 1: NO /Resources on leaf /Page (inherits /ImParent from /Pages).
+    let p1_ops = Content {
+        operations: vec![
+            Operation::new("q", vec![]),
+            Operation::new("cm", vec![80.into(), 0.into(), 0.into(), 40.into(), 72.into(), 500.into()]),
+            Operation::new("Do", vec![Object::Name(b"ImParent".to_vec())]),
+            Operation::new("Q", vec![]),
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
+            Operation::new("Td", vec![72.into(), 700.0f32.into()]),
+            Operation::new("Tj", vec![Object::string_literal("Page one with inherited XObject.")]),
+            Operation::new("ET", vec![]),
+        ],
+    };
+    let p1_content_id = doc.add_object(Stream::new(dictionary! {}, p1_ops.encode().unwrap()));
+    let mut p1_dict = dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Contents" => p1_content_id,
+    };
+    if let Some(override_bytes) = child_override_img {
+        let child_img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2,
+                "Height" => 2,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            override_bytes.to_vec(),
+        ));
+        p1_dict.set(
+            "Resources",
+            dictionary! {
+                "XObject" => dictionary! { "ImParent" => child_img_id }
+            },
+        );
+    }
+    let page1_id = doc.add_object(p1_dict);
+
+    // Page 2: leaf /Page has its own /Resources with /Font only, inheriting /Fm3Parent from /Pages.
+    let p2_ops = Content {
+        operations: vec![Operation::new("Do", vec![Object::Name(b"Fm3Parent".to_vec())])],
+    };
+    let p2_content_id = doc.add_object(Stream::new(dictionary! {}, p2_ops.encode().unwrap()));
+    let page2_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        "Contents" => p2_content_id,
+    });
+
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page1_id.into(), page2_id.into()],
+            "Count" => 2,
+            "Resources" => parent_res_obj,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_doc(doc)
+}
+
+#[test]
+fn inherits_resources_from_parent_pages_node() {
+    for inline_parent_res in [false, true] {
+        let pdf_a = build_inherited_resources_pdf(&[1, 2, 3, 4], None, inline_parent_res);
+        let pdf_b = build_inherited_resources_pdf(&[1, 2, 3, 99], None, inline_parent_res);
+        let pdf_child_override =
+            build_inherited_resources_pdf(&[1, 2, 3, 4], Some(&[55, 66, 77, 88]), inline_parent_res);
+
+        let a = analyze_pdf_bytes(&pdf_a).expect("analyze inherited A");
+        let b = analyze_pdf_bytes(&pdf_b).expect("analyze inherited B");
+        let c = analyze_pdf_bytes(&pdf_child_override).expect("analyze child override");
+
+        assert!(
+            a.visual_fingerprints[0].has_raster_or_vector,
+            "page 1 must resolve inherited /ImParent (inline={inline_parent_res})"
+        );
+        assert_ne!(
+            a.visual_fingerprints[0].digest, b.visual_fingerprints[0].digest,
+            "changing inherited parent /ImParent bytes must change digest"
+        );
+        assert_ne!(
+            a.visual_fingerprints[0].digest, c.visual_fingerprints[0].digest,
+            "leaf page /Resources must shadow parent /Pages /Resources"
+        );
+
+        assert!(
+            a.has_tr3_pages,
+            "page 2 must resolve inherited /Fm3Parent Form XObject (inline={inline_parent_res})"
+        );
+        let p2 = a
+            .pages_needing_ocr
+            .iter()
+            .find(|n| n.page == 2)
+            .expect("page 2 flagged for inherited 3 Tr Form XObject");
+        assert!(p2.reasons.contains(&OcrReason::InvisibleTextLayer));
+    }
+}
