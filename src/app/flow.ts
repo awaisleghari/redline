@@ -5,7 +5,25 @@
  * This is the one place where an output can reach the user, and it has no path
  * that does so without a passing report for that output.
  */
+import type {
+  AnnotatedPdfCheckInput,
+  OcrAudit,
+  OcrAuditEntry,
+  PdfCompareCheckInput,
+  Phase1InputKind,
+  VisualPairAudit,
+} from '../checker/pdf-compare-check';
 import { CHECK_TITLES, CHECKS_FOR, type CheckReport, type OutputKind } from '../checker/report';
+import type { PdfExportMeta } from '../producer/local-exporters';
+import type { OcrRasterFrame } from '../producer/pdf-ocr-client';
+import type {
+  CanonicalDoc,
+  CompareIrInput,
+  OcrPageInput,
+  PdfAnalysis,
+  PdfCompareOutput,
+  VisualDiffBox,
+} from '../producer/pdf-protocol';
 
 export interface ChangeCounts {
   insertions: number;
@@ -204,4 +222,329 @@ export async function runComparison(original: Uint8Array, modified: Uint8Array, 
   const [tracked, { staticRedline, counts }] = await Promise.all([trackedPromise, staticPromise]);
 
   return { tracked, staticRedline, counts, engineMs: produced.engineMs };
+}
+
+export interface PdfFlowInput {
+  original: Uint8Array;
+  modified: Uint8Array;
+  originalKind: Phase1InputKind;
+  modifiedKind: Phase1InputKind;
+  details: ComparisonDetails;
+}
+
+export interface PdfFlowDependencies {
+  analyzePdf: (pdf: Uint8Array) => Promise<PdfAnalysis>;
+  extractDocxIr: (docx: Uint8Array) => Promise<CanonicalDoc>;
+  compareIr: (input: CompareIrInput) => Promise<PdfCompareOutput>;
+  rasterizePages: (pdf: Uint8Array, pageNumbers: number[], signal?: AbortSignal) => AsyncIterable<OcrRasterFrame>;
+  ocrPages: (frames: AsyncIterable<OcrRasterFrame>, signal?: AbortSignal) => Promise<{ pages: OcrPageInput[] }>;
+  runVisualDiff?: (input: {
+    originalPdf: Uint8Array;
+    modifiedPdf: Uint8Array;
+    origAnalysis: PdfAnalysis;
+    modAnalysis: PdfAnalysis;
+    diff: PdfCompareOutput;
+    origOcrPages?: OcrPageInput[];
+    modOcrPages?: OcrPageInput[];
+    signal?: AbortSignal;
+  }) => Promise<{ boxes: VisualDiffBox[]; auditedPairs: VisualPairAudit[] }>;
+  buildStaticDocx: (diff: PdfCompareOutput, meta: PdfExportMeta) => Promise<Uint8Array>;
+  buildFlowingPdf: (diff: PdfCompareOutput, meta: PdfExportMeta) => Promise<Uint8Array>;
+  checkPdfCompare: (input: PdfCompareCheckInput) => Promise<CheckReport>;
+  onOcrNeeded?: (info: { origPages: number[]; modPages: number[]; totalPages: number }) => void;
+  signal?: AbortSignal;
+}
+
+export interface PdfFlowResult {
+  report: CheckReport;
+  /** Released only when every check in `pdf-compare` passes (`review()`). */
+  released?: {
+    diff: PdfCompareOutput;
+    staticDocx: Uint8Array;
+    flowingPdf: Uint8Array;
+    visualBoxes: VisualDiffBox[];
+    origAnalysis?: PdfAnalysis;
+    modAnalysis?: PdfAnalysis;
+    ocrAudit: OcrAudit;
+    visualAudit: VisualPairAudit[];
+    targetSide: 'original' | 'modified';
+  };
+}
+
+export interface AnnotatedFlowOptions {
+  targetSide?: 'original' | 'modified';
+  visualChangeCount?: number;
+}
+
+export interface AnnotatedFlowDependencies {
+  buildAnnotated: (
+    targetPdf: Uint8Array,
+    diff: PdfCompareOutput,
+    visualBoxes: VisualDiffBox[],
+    meta: PdfExportMeta,
+  ) => Promise<Uint8Array>;
+  checkAnnotated: (input: AnnotatedPdfCheckInput) => Promise<CheckReport>;
+}
+
+const isAbortError = (error: unknown): boolean =>
+  error !== null && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError';
+
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Comparison cancelled', 'AbortError');
+  }
+}
+
+function summarizeOcrAuditSide(requestedPages: number[], ocrPages: OcrPageInput[]): OcrAuditEntry[] {
+  const countsByPage = new Map<number, number>();
+  for (const page of ocrPages) {
+    const tokens = page.lines.reduce(
+      (sum, line) => sum + line.text.trim().split(/\s+/).filter(Boolean).length,
+      0,
+    );
+    countsByPage.set(page.page, tokens);
+  }
+  return requestedPages
+    .filter((page) => countsByPage.has(page))
+    .map((page) => ({
+      page,
+      tokenCount: countsByPage.get(page)!,
+    }));
+}
+
+/**
+ * Orchestrates Phase 1 PDF-to-PDF and Word-to-PDF comparison in browser workers,
+ * records neutral app-observed OCR/visual audits, builds eager exports, and
+ * releases results ONLY if every independent Checker check passes (`review`).
+ */
+export async function runPdfComparison(input: PdfFlowInput, deps: PdfFlowDependencies): Promise<PdfFlowResult> {
+  throwIfCancelled(deps.signal);
+
+  let origAnalysis: PdfAnalysis | undefined;
+  let modAnalysis: PdfAnalysis | undefined;
+  let origDoc: CanonicalDoc;
+  let modDoc: CanonicalDoc;
+
+  try {
+    if (input.originalKind === 'pdf') {
+      origAnalysis = await deps.analyzePdf(input.original);
+      origDoc = origAnalysis.doc;
+    } else {
+      origDoc = await deps.extractDocxIr(input.original);
+    }
+
+    throwIfCancelled(deps.signal);
+
+    if (input.modifiedKind === 'pdf') {
+      modAnalysis = await deps.analyzePdf(input.modified);
+      modDoc = modAnalysis.doc;
+    } else {
+      modDoc = await deps.extractDocxIr(input.modified);
+    }
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new ProducerError(reason(error));
+  }
+
+  throwIfCancelled(deps.signal);
+
+  const origNeeded = (origAnalysis?.pages_needing_ocr ?? []).map((n) => n.page);
+  const modNeeded = (modAnalysis?.pages_needing_ocr ?? []).map((n) => n.page);
+  const ocrAudit: OcrAudit = { original: [], modified: [] };
+  let origOcrPages: OcrPageInput[] | undefined;
+  let modOcrPages: OcrPageInput[] | undefined;
+
+  if (origNeeded.length + modNeeded.length > 0) {
+    deps.onOcrNeeded?.({
+      origPages: origNeeded,
+      modPages: modNeeded,
+      totalPages: origNeeded.length + modNeeded.length,
+    });
+
+    try {
+      if (origNeeded.length > 0) {
+        const res = await deps.ocrPages(deps.rasterizePages(input.original, origNeeded, deps.signal), deps.signal);
+        origOcrPages = res.pages;
+        ocrAudit.original = summarizeOcrAuditSide(origNeeded, res.pages);
+      }
+      throwIfCancelled(deps.signal);
+      if (modNeeded.length > 0) {
+        const res = await deps.ocrPages(deps.rasterizePages(input.modified, modNeeded, deps.signal), deps.signal);
+        modOcrPages = res.pages;
+        ocrAudit.modified = summarizeOcrAuditSide(modNeeded, res.pages);
+      }
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      throw new ProducerError(reason(error));
+    }
+  }
+
+  throwIfCancelled(deps.signal);
+
+  let diff: PdfCompareOutput;
+  try {
+    diff = await deps.compareIr({
+      orig: origDoc,
+      modified: modDoc,
+      origOcr: origOcrPages,
+      modOcr: modOcrPages,
+    });
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    throw new ProducerError(reason(error));
+  }
+
+  throwIfCancelled(deps.signal);
+
+  let visualBoxes: VisualDiffBox[] = [];
+  let visualAudit: VisualPairAudit[] = [];
+  if (input.originalKind === 'pdf' && input.modifiedKind === 'pdf' && deps.runVisualDiff) {
+    try {
+      const vis = await deps.runVisualDiff({
+        originalPdf: input.original,
+        modifiedPdf: input.modified,
+        origAnalysis: origAnalysis!,
+        modAnalysis: modAnalysis!,
+        diff,
+        origOcrPages,
+        modOcrPages,
+        signal: deps.signal,
+      });
+      visualBoxes = vis.boxes;
+      visualAudit = vis.auditedPairs;
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      return {
+        report: checkerUnavailable('pdf-compare', `Visual difference inspection failed. (${reason(error)})`),
+      };
+    }
+  }
+
+  throwIfCancelled(deps.signal);
+
+  const exportMeta: PdfExportMeta = {
+    originalName: input.details.originalName,
+    modifiedName: input.details.modifiedName,
+    comparedAt: input.details.comparedAt,
+    trackedChangesIn: input.details.trackedChangesIn,
+    visualChangeCount:
+      input.originalKind === 'pdf' && input.modifiedKind === 'pdf' ? visualBoxes.length : undefined,
+    targetSide: input.modifiedKind === 'pdf' ? 'modified' : 'original',
+  };
+
+  let staticDocx: Uint8Array;
+  let flowingPdf: Uint8Array;
+  try {
+    [staticDocx, flowingPdf] = await Promise.all([
+      deps.buildStaticDocx(diff, exportMeta),
+      deps.buildFlowingPdf(diff, exportMeta),
+    ]);
+  } catch (error) {
+    return {
+      report: checkerUnavailable('pdf-compare', `The local redline exports could not be made. (${reason(error)})`),
+    };
+  }
+
+  if (!isPdf(flowingPdf)) {
+    return {
+      report: checkerUnavailable('pdf-compare', 'The Flowing Redline PDF could not be made. (Output is not a PDF.)'),
+    };
+  }
+
+  const pagePairs: VisualPairAudit[] = diff.page_map.map((pm) => ({
+    origPage: pm.orig_page ?? undefined,
+    modPage: pm.mod_page ?? undefined,
+    kind: pm.kind,
+  }));
+
+  let report: CheckReport;
+  try {
+    report = await deps.checkPdfCompare({
+      original: input.original,
+      modified: input.modified,
+      originalKind: input.originalKind,
+      modifiedKind: input.modifiedKind,
+      originalName: input.details.originalName,
+      modifiedName: input.details.modifiedName,
+      comparedAt: input.details.comparedAt,
+      flowingPdf,
+      staticDocx,
+      ocrAudit,
+      visualAudit,
+      pagePairs,
+    });
+  } catch (error) {
+    report = checkerUnavailable('pdf-compare', `The check could not be run, so the output was withheld. (${reason(error)})`);
+  }
+
+  const reviewed = review('pdf-compare', flowingPdf, report);
+  if (!reviewed.file) {
+    return { report: reviewed.report };
+  }
+
+  return {
+    report: reviewed.report,
+    released: {
+      diff,
+      staticDocx,
+      flowingPdf: reviewed.file,
+      visualBoxes,
+      origAnalysis,
+      modAnalysis,
+      ocrAudit,
+      visualAudit,
+      targetSide: input.modifiedKind === 'pdf' ? 'modified' : 'original',
+    },
+  };
+}
+
+/**
+ * Lazily builds and Checker-gates Annotated Original PDF (`pdf-cmp-boxes`) on request.
+ */
+export async function runAnnotatedOriginalPdf(
+  targetPdf: Uint8Array,
+  diff: PdfCompareOutput,
+  visualBoxes: VisualDiffBox[],
+  details: ComparisonDetails,
+  deps: AnnotatedFlowDependencies,
+  options: AnnotatedFlowOptions = {},
+): Promise<Reviewed> {
+  const kind: OutputKind = 'annotated-original-pdf';
+  const visualCount = 'visualChangeCount' in options ? options.visualChangeCount : visualBoxes.length;
+  const meta: PdfExportMeta = {
+    originalName: details.originalName,
+    modifiedName: details.modifiedName,
+    comparedAt: details.comparedAt,
+    trackedChangesIn: details.trackedChangesIn,
+    visualChangeCount: visualCount,
+    targetSide: options.targetSide,
+  };
+
+  let annotatedPdf: Uint8Array;
+  try {
+    annotatedPdf = await deps.buildAnnotated(targetPdf, diff, visualBoxes, meta);
+  } catch (error) {
+    return {
+      report: checkerUnavailable(kind, `The annotated PDF could not be made. (${reason(error)})`),
+    };
+  }
+
+  if (!isPdf(annotatedPdf)) {
+    return {
+      report: checkerUnavailable(kind, 'The annotated PDF could not be made. (What was made is not a PDF.)'),
+    };
+  }
+
+  let report: CheckReport;
+  try {
+    report = await deps.checkAnnotated({
+      targetPdf,
+      annotatedPdf,
+      expectedVisualCount: visualCount ?? 0,
+    });
+  } catch (error) {
+    report = checkerUnavailable(kind, `The check could not be run, so the output was withheld. (${reason(error)})`);
+  }
+
+  return review(kind, annotatedPdf, report);
 }

@@ -73,6 +73,8 @@ export interface PdfReading {
   sizes: [number, number][];
   /** Where each page's bottom-left corner stands in the coordinates its characters and shapes are given in (0, 0 as a rule). */
   origins: [number, number][];
+  /** Count of non-blank characters drawn with text rendering mode 3 (invisible OCR layer) per 0-based page index. */
+  invisibleCharCounts?: number[];
 }
 
 /** A node of a PDF's own description of its structure, as PDF.js hands it over. */
@@ -209,6 +211,7 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
   const shapes: PdfShape[] = [];
   const sizes: [number, number][] = [];
   const origins: [number, number][] = [];
+  const invisibleCharCounts = new Array<number>(document.numPages).fill(0);
   let cells = 0;
   try {
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
@@ -299,15 +302,19 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
             if (typeof glyph !== 'object' || glyph === null) continue;
             const { unicode, width, isSpace } = glyph as { unicode?: unknown; width?: unknown; isSpace?: unknown };
             const advance = (typeof width === 'number' ? width : 0) * state.fontSize * state.widthUnit + state.charSpacing + (isSpace ? state.wordSpacing : 0);
-            if (typeof unicode === 'string' && !state.invisible) {
-              const [px, py] = [toPage[0] * x + toPage[2] * (y + state.rise) + toPage[4], toPage[1] * x + toPage[3] * (y + state.rise) + toPage[5]];
-              // Ligatures and compatibility forms are spelled out, so "ﬁ" compares equal to "fi".
+            if (typeof unicode === 'string') {
               const spelled = [...unicode.normalize('NFKC')].filter((c) => !isBlank(c));
-              const each = (((typeof width === 'number' ? width : 0) * state.fontSize * state.widthUnit) / Math.max(1, spelled.length)) * stretch;
-              spelled.forEach((c, n) => {
-                chars.push({ c, color: state.colour, page: pageNumber, x: px + n * each, y: py, width: each, size, artifact: artifact > 0 });
-                pieceOf.push(pieces[pieces.length - 1]);
-              });
+              if (state.invisible) {
+                invisibleCharCounts[pageNumber - 1]! += spelled.length;
+              } else {
+                const [px, py] = [toPage[0] * x + toPage[2] * (y + state.rise) + toPage[4], toPage[1] * x + toPage[3] * (y + state.rise) + toPage[5]];
+                // Ligatures and compatibility forms are spelled out, so "ﬁ" compares equal to "fi".
+                const each = (((typeof width === 'number' ? width : 0) * state.fontSize * state.widthUnit) / Math.max(1, spelled.length)) * stretch;
+                spelled.forEach((c, n) => {
+                  chars.push({ c, color: state.colour, page: pageNumber, x: px + n * each, y: py, width: each, size, artifact: artifact > 0 });
+                  pieceOf.push(pieces[pieces.length - 1]);
+                });
+              }
             }
             x += advance * state.scale;
           }
@@ -432,5 +439,5 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
   } finally {
     await task.destroy();
   }
-  return { pages: document.numPages, chars, rules, shapes, sizes, origins };
+  return { pages: document.numPages, chars, rules, shapes, sizes, origins, invisibleCharCounts };
 }

@@ -14,9 +14,31 @@ export type CheckId =
   | 'structure'
   | 'pdf-complete'
   | 'changed-pages-kept'
-  | 'changed-pages-true';
+  | 'changed-pages-true'
+  | 'pdf-cmp-orig-coverage'
+  | 'pdf-cmp-mod-coverage'
+  | 'pdf-cmp-ocr-coverage'
+  | 'pdf-cmp-consistency'
+  | 'pdf-cmp-visual'
+  | 'pdf-cmp-boxes';
 
-export type OutputKind = 'tracked-changes' | 'static-redline' | 'pdf' | 'changed-pages-pdf';
+export type OutputKind =
+  | 'tracked-changes'
+  | 'static-redline'
+  | 'pdf'
+  | 'changed-pages-pdf'
+  | 'pdf-compare'
+  | 'annotated-original-pdf';
+
+export const PDF_COMPARE_TIER = 'Verified Character & Visual Coverage (Layout Reconstructed)';
+
+export const PDF_COMPARE_CHECKS: readonly CheckId[] = [
+  'pdf-cmp-orig-coverage',
+  'pdf-cmp-mod-coverage',
+  'pdf-cmp-ocr-coverage',
+  'pdf-cmp-consistency',
+  'pdf-cmp-visual',
+];
 
 /** The checks run on each kind of output, in the order they are reported. */
 export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
@@ -24,6 +46,8 @@ export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
   'static-redline': ['static-new', 'static-old', 'no-tracked-changes', 'cover-page', 'formatting', 'format-marks', 'numbering', 'completeness', 'structure'],
   pdf: ['pdf-complete'],
   'changed-pages-pdf': ['changed-pages-kept', 'changed-pages-true'],
+  'pdf-compare': [...PDF_COMPARE_CHECKS],
+  'annotated-original-pdf': ['pdf-cmp-boxes'],
 };
 
 /**
@@ -37,6 +61,8 @@ export const OUTPUT_NAME: Record<OutputKind, string> = {
   'static-redline': 'Word file with the static redline',
   pdf: 'PDF of the static redline',
   'changed-pages-pdf': 'PDF of the changed pages only',
+  'pdf-compare': 'PDF comparison redline and exports',
+  'annotated-original-pdf': 'Annotated original PDF',
 };
 
 export interface CheckFailure {
@@ -83,6 +109,12 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   'pdf-complete': "The PDF holds all of the redline's text",
   'changed-pages-kept': 'Every page of the PDF on which a change is marked is in the changed-pages PDF (for a change in a header or footer: the first page it appears on)',
   'changed-pages-true': 'Every page of the changed-pages PDF is a page of the PDF, unaltered and in order, and its first page says truly which pages it holds',
+  'pdf-cmp-orig-coverage': 'All readable text from the original document was accounted for',
+  'pdf-cmp-mod-coverage': 'All readable text from the modified document was accounted for',
+  'pdf-cmp-ocr-coverage': 'Every scanned or hidden-layer page was scanned by offline OCR',
+  'pdf-cmp-consistency': 'Cover-page counts and exported files match the displayed redline',
+  'pdf-cmp-visual': 'Every page with differing non-text graphics was checked visually',
+  'pdf-cmp-boxes': 'Every page highlight box stays inside its page and matches its word',
 };
 
 /** Render a report as the short text file a user can keep with the redline. */
@@ -93,6 +125,9 @@ export function reportAsText(report: CheckReport, context: { originalName: strin
     `Modified: ${context.modifiedName}`,
     `Checked: ${context.when.toISOString()}`,
     `Output: ${OUTPUT_NAME[report.output]}`,
+    ...(report.output === 'pdf-compare' || report.output === 'annotated-original-pdf'
+      ? [`Verification: ${PDF_COMPARE_TIER}`]
+      : []),
     `Overall: ${report.passed ? 'all checks passed' : 'FAILED - this output was withheld'}`,
     '',
   ];

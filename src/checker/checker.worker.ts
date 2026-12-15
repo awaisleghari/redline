@@ -3,8 +3,8 @@
  * The Checker's own Web Worker, separate from the one that produces outputs.
  * It receives the two uploads and an output as raw bytes and returns a report.
  */
-import { checkChangedPages, checkPdfComplete, checkStaticRedline, checkTrackedChanges, createUploadCache, type UploadCache } from './index';
-import type { ChangedPagesCheckRequest, CheckRequest, CheckResponse, PdfCheckRequest } from './protocol';
+import { checkAnnotatedOriginalPdf, checkChangedPages, checkPdfCompare, checkPdfComplete, checkStaticRedline, checkTrackedChanges, createUploadCache, type UploadCache } from './index';
+import type { CheckRequest, CheckResponse, CheckerWorkerRequest } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -21,8 +21,55 @@ function uploadsFor(request: CheckRequest): UploadCache | undefined {
   return cached.uploads;
 }
 
-self.addEventListener('message', async (event: MessageEvent<CheckRequest | PdfCheckRequest | ChangedPagesCheckRequest>) => {
+self.addEventListener('message', async (event: MessageEvent<CheckerWorkerRequest>) => {
   const request = event.data;
+  if (request.type === 'check-pdf-compare') {
+    cached = undefined;
+    let reply: CheckResponse;
+    try {
+      reply = {
+        type: 'checked',
+        id: request.id,
+        report: await checkPdfCompare({
+          original: new Uint8Array(request.original),
+          modified: new Uint8Array(request.modified),
+          originalKind: request.originalKind,
+          modifiedKind: request.modifiedKind,
+          originalName: request.originalName,
+          modifiedName: request.modifiedName,
+          comparedAt: request.comparedAt,
+          flowingPdf: new Uint8Array(request.flowingPdf),
+          staticDocx: new Uint8Array(request.staticDocx),
+          ocrAudit: request.ocrAudit,
+          visualAudit: request.visualAudit,
+          pagePairs: request.pagePairs,
+        }),
+      };
+    } catch (error) {
+      reply = { type: 'check-crashed', id: request.id, message: error instanceof Error ? error.message : String(error) };
+    }
+    self.postMessage(reply);
+    return;
+  }
+  if (request.type === 'check-annotated-original-pdf') {
+    cached = undefined;
+    let reply: CheckResponse;
+    try {
+      reply = {
+        type: 'checked',
+        id: request.id,
+        report: await checkAnnotatedOriginalPdf({
+          targetPdf: new Uint8Array(request.targetPdf),
+          annotatedPdf: new Uint8Array(request.annotatedPdf),
+          expectedVisualCount: request.expectedVisualCount,
+        }),
+      };
+    } catch (error) {
+      reply = { type: 'check-crashed', id: request.id, message: error instanceof Error ? error.message : String(error) };
+    }
+    self.postMessage(reply);
+    return;
+  }
   if (request.type === 'check-changed-pages') {
     cached = undefined;
     let reply: CheckResponse;

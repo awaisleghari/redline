@@ -2,12 +2,12 @@
 
 > **Purpose:** Self-contained recovery & handoff file for any fresh agent session picking up Phase 1 (Stage 2C) after an allowance/quota pause or VM reset. Contains exact committed state, verified test numbers, all architectural rulings, deferred minor items to triage, and exact copy-paste resume steps.
 
-- **Current Status:** **PR B (`phase1-client-ocr`) — Tasks 4 & 5 complete, independently reviewed (APPROVED), and verified (`839da47`); PR [#53](https://github.com/awaisleghari/redline/pull/53) opened and awaiting owner merge approval.**
+- **Current Status:** **PR C (`phase1-checker-and-exporters`) — Tasks 6–8 complete, independently re-reviewed (APPROVED), and verified (`82c5d3f`); PR [#54](https://github.com/awaisleghari/redline/pull/54) opened and awaiting owner merge approval.**
 - **Approved Design Spec:** [`docs/superpowers/specs/2026-12-08-phase1-pdf-compare-design.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/specs/2026-12-08-phase1-pdf-compare-design.md) (`9eec571`)
 - **Stage 2C Implementation Plan:** [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) (`56907a7`)
 - **Stage 2A Spike Reference:** Branch `spike/phase1-pdf-compare` (`2d197fa`) — [`spike/BENCHMARK_REPORT.md`](file:///home/antigravity/awaisleghari/redline/spike/BENCHMARK_REPORT.md) & [`spike/pdf-inspector-cid-space-fix.patch`](file:///home/antigravity/awaisleghari/redline/spike/pdf-inspector-cid-space-fix.patch)
-- **Active Branch:** `phase1-client-ocr` (pushed to `origin/phase1-client-ocr`, branched from `origin/main` `4e6cdbb`)
-- **Exact Next Step:** Merge PR [#53](https://github.com/awaisleghari/redline/pull/53) once approved by the owner, then branch `phase1-checker-and-exporters` from updated `origin/main` and execute **PR C (Tasks 6–8) → PR D (Tasks 9–12)** per the plan.
+- **Active Branch:** `phase1-checker-and-exporters` (pushed to `origin/phase1-checker-and-exporters`, branched from `origin/main` `8345e89`)
+- **Exact Next Step:** Merge PR [#54](https://github.com/awaisleghari/redline/pull/54) once approved by the owner, then branch `phase1-workspace-ui` from updated `origin/main` and execute **PR D (Tasks 9–12)** per the plan.
 
 ---
 
@@ -16,8 +16,8 @@
 | PR | Branch | Tasks | Status | PR URL | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **PR A** | `phase1-rust-wasm-core` | Tasks 1–3 | **Merged** (`4e6cdbb`) | [#52](https://github.com/awaisleghari/redline/pull/52) | `public/pdf-wasm/pdf_compare_wasm_bg.wasm` = `6,366,053` B (`6.07 MiB`) |
-| **PR B** | `phase1-client-ocr` | Tasks 4–5 | **Opened — awaiting owner merge approval** | [#53](https://github.com/awaisleghari/redline/pull/53) | Offline ORT WASM (`14.16 MiB`) + `PP-OCRv6 Small` lazy Cache API worker |
-| **PR C** | `phase1-checker-and-exporters` | Tasks 6–8 | Pending PR B merge | _TBD_ | Local exporters + Independent Checker + `flow.ts` gating |
+| **PR B** | `phase1-client-ocr` | Tasks 4–5 | **Merged** (`8345e89`) | [#53](https://github.com/awaisleghari/redline/pull/53) | Offline ORT WASM (`14.16 MiB`) + `PP-OCRv6 Small` lazy Cache API worker |
+| **PR C** | `phase1-checker-and-exporters` | Tasks 6–8 | **Opened — awaiting owner merge approval** | [#54](https://github.com/awaisleghari/redline/pull/54) | Local exporters + Independent Checker + `flow.ts` fail-closed gating |
 | **PR D** | `phase1-workspace-ui` | Tasks 9–12 | Pending PR C merge | _TBD_ | Visual Pixel Diff + Dual Viewer + Docs + Playwright E2E |
 
 ---
@@ -77,14 +77,39 @@
 
 ---
 
+## Completed & Verified Work on `phase1-checker-and-exporters` (PR C — [#54](https://github.com/awaisleghari/redline/pull/54))
+
+- [x] **Task 6 (`73b9199`) — 100%-Local Browser Exporters (`src/producer/local-exporters.ts`):**
+  - `buildStaticRedlineDocx`: JSZip `.docx` writer using standard Litera colors (`CHANGE_STYLE` / `COVER_STYLE`), honest `PDF_COMPARE_VERIFICATION_LINE`, zero tracked changes (`<w:ins>`/`<w:del>`/`<w:moveFrom>`/`<w:moveTo>`), valid OOXML sections/styles/numbering compatible with `makeChangedPagesPdf` and `checkChangedPages`.
+  - `buildFlowingRedlinePdf`: `pdf-lib` PDF writer with WinAnsi sanitization (`sanitizeWinAnsi`), summary cover page, and real underline/strikethrough change strokes.
+  - `buildAnnotatedOriginalPdf`: `pdf-lib` PDF writer prepending summary cover page and stamping semi-transparent highlights clamped strictly inside `MediaBox ∩ CropBox` even on visual-only diffs (`textChanges === 0`).
+  - Added Phase 1 local static sample (`phase1-local-static.output-static.docx`) to `scripts/schema-check.ts` and tests in `tests/unit/local-exporters.test.ts`.
+- [x] **Task 7 (`a792401`, `82c5d3f`) — Independent Phase 1 Checker (`src/checker/pdf-compare-check.ts`):**
+  - Strict Producer/Checker separation (`tests/unit/independence.test.ts` passes `25/25`): imports only `saxes`, `pdfjs-dist` (`readPdf`, extended with `invisibleCharCounts`), and `src/checker/` helpers (`readStories`, `CHAR.isText`, `leftoverTrackedChanges`, `structureProblems`).
+  - Extended `src/checker/report.ts` (`PDF_COMPARE_TIER`, `PDF_COMPARE_CHECKS`, `OutputKind`, `CheckId`, `reportAsText`), `src/checker/protocol.ts`, `src/checker/index.ts`, `src/checker/checker.worker.ts`, and `src/checker/checker-client.ts`.
+  - Enforces all 6 checks (`pdf-cmp-orig-coverage`, `pdf-cmp-mod-coverage`, `pdf-cmp-ocr-coverage`, `pdf-cmp-consistency`, `pdf-cmp-visual`, `pdf-cmp-boxes`), rejects `Mathematically Verified`, aligns margin stripping (`>= 2` active pages, top/bottom 12% line boxes, standalone page numbers, X-gap spacing) with Rust `pdf_extract.rs`, and excludes synthetic `⟦...⟧` markers via `CHAR.isText`.
+- [x] **Task 8 (`4025fb2`, `82c5d3f`) — Fail-Closed Phase 1 Flow Orchestration (`src/app/flow.ts`):**
+  - Added `runPdfComparison` (app-observed `ocrAudit` without inventing `tokenCount: 0` for dropped pages, `visualAudit`, `targetSide`, `AbortSignal` handling, and `review('pdf-compare', ...)` release gating) and `runAnnotatedOriginalPdf` (`options?: AnnotatedFlowOptions` for `targetSide` / `visualChangeCount`, `review('annotated-original-pdf', ...)`).
+  - Preserved all Word↔Word flows (`runComparison`, `runPdf`, `runChangedPages`) untouched; `src/main.ts` and live UI untouched until PR D.
+
+### Verification Evidence Captured on Commit `82c5d3f`
+- `npm run typecheck`: **exit `0`**.
+- `npm run test:schema`: **exit `0`** (`141 files validated with the Open XML SDK: 71 outputs (including Phase 1 local static redline), 70 uploads`; deliberately invalid control rejected).
+- `npm run build` (+ `postbuild` `check-asset-sizes.mjs`): **exit `0` (`3.33s`)**, `108` built files verified strictly `< 25 MiB` (`26,214,400` B; largest is `21,159,378` B).
+- `npm test`: **`37/37` files, `909/909` tests passed** (`0` failed, `0` skipped, `278.68s` — includes `independence.test.ts` `25/25`, `local-exporters.test.ts` `4/4`, `pdf-compare-checker.test.ts` `10/10`, `flow-pdf-compare.test.ts` `10/10`, `flow.test.ts` `28/28`, and all Word↔Word regression suites).
+- **`PR C Fix Re-Reviewer`** (`research` subagent): **APPROVED (`0` Critical, `0` Important)**. Benign minor notes: `'#/#'.trim()` literal call at `src/checker/pdf-compare-check.ts:261`, `joinPdfLineChars(kept)` line-order whitespace note at `src/checker/pdf-compare-check.ts:384`.
+
+---
+
 ## Binding Pre-Flight Rulings & Deferred Minor Items
 
-### Rulings Made (Keep Consistent Across PR C–D)
+### Rulings Made (Keep Consistent Across PR D)
 1. **Flat snake_case JSON schema (`ir.rs` ↔ `pdf-protocol.ts`):** `CanonicalDoc`, `IrBlock`, `IrToken`, `PdfAnalysis`, `OcrPageNeed`, `PageFingerprint`, `OcrPageInput`, `PdfCompareOutput`, `DiffHunk`, `DiffCounts`, `PageMatch`, `RenderedRedlineBlock`, `PageBox`, plus forward `VisualDiffBox`.
 2. **Independence-safe WASM loader (`scripts/build-pdf-wasm.mjs`):** Stripped `new URL('pdf_compare_wasm_bg.wasm', import.meta.url)` inside `src/producer/pdf-wasm/pdf_compare_wasm.js` (throws if `module_or_path` omitted) so `tests/unit/independence.test.ts` does not mistake it for an external package import. Callers pass `/pdf-wasm/pdf_compare_wasm_bg.wasm` URL (browser) or buffer (Node tests).
 3. **Clean `pdf-inspector` vendoring:** Copied only `Cargo.toml`, `LICENSE`, `src/`, `external/` (never Cargo `target/`) and ignored `crates/**/target/` in `.gitignore`.
 4. **Word↔PDF Producer reuse:** `src/producer/docx-to-ir.ts` reuses `accept-changes.ts` and `original-reader.ts` directly without touching existing Word↔Word behavior.
 5. **Lazy ORT sub-path import & App raster boundary:** `src/producer/pdf-ocr.worker.ts` dynamically imports ONLY `'onnxruntime-web/wasm'` (never default `'onnxruntime-web'`) so `.jsep.wasm`/`.asyncify.wasm` never bundle; PDF.js rasterization lives strictly in `src/app/pdf-raster.ts`.
+6. **Honest Phase 1 Tier & `targetSide` (`PR C`):** Phase 1 Checker enforces `'Verified Character & Visual Coverage (Layout Reconstructed)'` and refuses `'Mathematically Verified'`; `PdfFlowResult['released']` exposes `targetSide` (`'original' | 'modified'`) and `runAnnotatedOriginalPdf` accepts `options?: AnnotatedFlowOptions`.
 
 ### Deferred Minor Items From PR A (`phase1-rust-wasm-core`) Reviews
 - **Task 1:**
@@ -108,8 +133,8 @@
    git log -n 6 --oneline
    ```
 2. **PR A ([#52](https://github.com/awaisleghari/redline/pull/52)) — Merged (`4e6cdbb`).**
-3. **PR B ([#53](https://github.com/awaisleghari/redline/pull/53)) — Opened & Awaiting Owner Merge Approval.**
-4. **Continue to PR C (`phase1-checker-and-exporters`: Tasks 6–8) after owner approves/merges PR B:**
-   - Branch cleanly from updated `main`: `git fetch origin main && git checkout -b phase1-checker-and-exporters origin/main`
-   - Follow [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) using TDD across Tasks 6–8 (local `.docx` + `Flowing Redline PDF` + `Annotated Original PDF` exporters, independent `pdfjs-dist`/`saxes` Checker with sabotage tests, and `src/app/flow.ts` `runPdfComparison` / `runAnnotatedOriginalPdf` gating) and **wait for owner approval before merging PR C**.
-5. **Finish with PR D (`phase1-workspace-ui`: Tasks 9–12)**, updating this file on completion and waiting for owner approval before merging.
+3. **PR B ([#53](https://github.com/awaisleghari/redline/pull/53)) — Merged (`8345e89`).**
+4. **PR C ([#54](https://github.com/awaisleghari/redline/pull/54)) — Opened & Awaiting Owner Merge Approval.**
+5. **Continue to PR D (`phase1-workspace-ui`: Tasks 9–12) after owner approves/merges PR C:**
+   - Branch cleanly from updated `main`: `git fetch origin main && git checkout -b phase1-workspace-ui origin/main`
+   - Follow [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) Tasks 9–12 (Visual Pixel Diff engine, Dual Synchronized PDF Viewer + OCR progress notice/cancellation + lazy local exports in `src/main.ts` / `index.html`, `/docs` updates, full Playwright E2E across digital/mixed/scanned/Word↔PDF & Word↔Word regressions), update this file on completion, and **wait for owner approval before merging PR D to `main`**.
