@@ -18,10 +18,53 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareDocuments, initialize } from 'docxodus/core';
 import { unzip, zip } from '../src/common/zip';
+import { buildStaticRedlineDocx } from '../src/producer/local-exporters';
 import { makeStaticRedline } from '../src/producer/make-static-redline';
+import type { PdfCompareOutput } from '../src/producer/pdf-protocol';
 import { REVISION_AUTHOR } from '../src/producer/protocol';
 import { buildLargeContract } from '../tests/fixtures/large';
 import { ALL_PAIR_SPECS, CHECK_ONLY_PAIRS, buildPair, pairById } from '../tests/fixtures/pairs';
+
+function samplePhase1Diff(): PdfCompareOutput {
+  return {
+    orig_tokens: 6,
+    mod_tokens: 7,
+    body_hunks: [],
+    footnote_hunks: [],
+    counts: { insertions: 2, deletions: 1, moves: 1 },
+    page_map: [{ orig_page: 1, mod_page: 1, kind: 'matched' }],
+    body_blocks: [
+      {
+        id: 1,
+        kind: 'Heading',
+        level: 1,
+        stream: 'body',
+        hunks: [{ op: 'equal', stream: 'body', move_id: null, text: '1. SCOPE', normalized: '1 scope', token_count: 2, orig_boxes: [], mod_boxes: [] }],
+      },
+      {
+        id: 2,
+        kind: 'Paragraph',
+        level: null,
+        stream: 'body',
+        hunks: [
+          { op: 'delete', stream: 'body', move_id: null, text: 'thirty', normalized: 'thirty', token_count: 1, orig_boxes: [], mod_boxes: [] },
+          { op: 'insert', stream: 'body', move_id: null, text: 'forty five', normalized: 'forty five', token_count: 2, orig_boxes: [], mod_boxes: [] },
+          { op: 'move_from', stream: 'body', move_id: 1, text: 'Confidentiality clause moved away.', normalized: 'confidentiality clause moved away', token_count: 3, orig_boxes: [], mod_boxes: [] },
+          { op: 'move_to', stream: 'body', move_id: 1, text: 'Confidentiality clause moved away.', normalized: 'confidentiality clause moved away', token_count: 3, orig_boxes: [], mod_boxes: [] },
+        ],
+      },
+    ],
+    footnote_blocks: [
+      {
+        id: 3,
+        kind: 'Paragraph',
+        level: null,
+        stream: 'footnote',
+        hunks: [{ op: 'equal', stream: 'footnote', move_id: null, text: 'Subject to Schedule 1.', normalized: 'subject to schedule 1', token_count: 4, orig_boxes: [], mod_boxes: [] }],
+      },
+    ],
+  };
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const folder = mkdtempSync(join(tmpdir(), 'redline-schema-'));
@@ -41,6 +84,12 @@ try {
     const staticRedline = await makeStaticRedline(tracked, pair.original, { originalName: 'original.docx', modifiedName: 'modified.docx', comparedAt: '23 November 2026 at 14:05 (UTC+00:00)' });
     writeFileSync(join(folder, `${pair.id}.output-static.docx`), staticRedline.docx);
   }
+  const phase1Static = await buildStaticRedlineDocx(samplePhase1Diff(), {
+    originalName: 'original.pdf',
+    modifiedName: 'modified.pdf',
+    comparedAt: '14 December 2026 at 19:30 (UTC+00:00)',
+  });
+  writeFileSync(join(folder, 'phase1-local-static.output-static.docx'), phase1Static);
 
   // The validator must have teeth: one deliberately schema-invalid file (an
   // element Word does not define, inside a run) has to be reported as invalid.
@@ -61,9 +110,9 @@ try {
   const lines = run.stdout.split('\n');
   const verdicts = lines.filter((line) => /^(VALID  |INVALID) /.test(line));
   const control = verdicts.filter((line) => line.includes('zz-control.'));
-  if (verdicts.length !== pairs.length * 4 + 1 || control.length !== 1) {
+  if (verdicts.length !== pairs.length * 4 + 2 || control.length !== 1) {
     console.error(run.stdout, run.stderr);
-    console.error(`schema-check: expected ${pairs.length * 4 + 1} verdicts, got ${verdicts.length}`);
+    console.error(`schema-check: expected ${pairs.length * 4 + 2} verdicts, got ${verdicts.length}`);
     process.exit(2);
   }
   if (!control[0]!.startsWith('INVALID')) {
@@ -74,7 +123,7 @@ try {
   const invalidOutputs = verdicts.filter((line) => line.startsWith('INVALID') && line.includes('.output-'));
   const invalidUploads = verdicts.filter((line) => line.startsWith('INVALID') && line.includes('.upload-'));
   if (invalidOutputs.length > 0 || invalidUploads.length > 0) console.log(run.stdout);
-  console.log(`schema-check: ${verdicts.length} files validated with the Open XML SDK: ${pairs.length * 2} outputs (tracked changes and static redline for each pair), ${pairs.length * 2} uploads.`);
+  console.log(`schema-check: ${verdicts.length} files validated with the Open XML SDK: ${pairs.length * 2 + 1} outputs (including Phase 1 local static redline), ${pairs.length * 2} uploads.`);
   if (invalidUploads.length > 0) console.log(`schema-check: note: ${invalidUploads.length} generated upload(s) are themselves invalid (a test-fixture matter, not an output failure).`);
   if (invalidOutputs.length > 0) {
     console.error(`schema-check: FAILED: ${invalidOutputs.length} output(s) do not validate.`);
