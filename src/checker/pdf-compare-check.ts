@@ -114,15 +114,169 @@ function multisetRecall(source: Map<string, number>, totalSource: number, target
 }
 
 /**
+ * Normalizes typography artifacts identically to `crates/redline-pdf-core/src/ir.rs`
+ * without NFKC-expanding vulgar fractions (`½`, `¼`, `¾`).
+ */
+function normalizeTypography(raw: string): string {
+  let out = '';
+  for (const ch of raw) {
+    switch (ch) {
+      case '\u00AD':
+      case '\u200B':
+      case '\u200C':
+      case '\u200D':
+      case '\uFEFF':
+        break;
+      case '\u00A0':
+      case '\u2007':
+      case '\u202F':
+      case '\u2009':
+        out += ' ';
+        break;
+      case '\u2018':
+      case '\u2019':
+      case '\u201B':
+      case '\u2032':
+        out += "'";
+        break;
+      case '\u201C':
+      case '\u201D':
+      case '\u201F':
+      case '\u2033':
+        out += '"';
+        break;
+      case '\u2013':
+      case '\u2014':
+      case '\u2212':
+        out += '-';
+        break;
+      case '\uFB00':
+        out += 'ff';
+        break;
+      case '\uFB01':
+        out += 'fi';
+        break;
+      case '\uFB02':
+        out += 'fl';
+        break;
+      case '\uFB03':
+        out += 'ffi';
+        break;
+      case '\uFB04':
+        out += 'ffl';
+        break;
+      default:
+        out += ch;
+        break;
+    }
+  }
+  return out.trim();
+}
+
+const SHORT_ROMAN = new Set([
+  'i',
+  'ii',
+  'iii',
+  'iv',
+  'vi',
+  'vii',
+  'viii',
+  'ix',
+  'xi',
+  'xii',
+  'xiii',
+  'xiv',
+  'xv',
+  'xvi',
+  'xvii',
+  'xviii',
+  'xix',
+  'xx',
+]);
+
+/**
  * Mirrors normalized margin-line repetition stripping independently so repeating
- * headers/footers on >= 3-page PDFs do not trigger false missing-text errors.
+ * headers/footers and standalone page numbers on >= 2-page PDFs do not trigger false
+ * missing-text errors.
  */
 function normalizeMarginSig(line: string): string {
-  return line
-    .trim()
-    .toLowerCase()
-    .replace(/\d+/g, '#')
-    .replace(/\s+/g, ' ');
+  const norm = normalizeTypography(line).toLowerCase();
+  let result = '';
+  let inSpace = false;
+  let tokenBuf = '';
+
+  const flushWord = (): void => {
+    if (!tokenBuf) return;
+    if (SHORT_ROMAN.has(tokenBuf)) {
+      result += '#';
+    } else {
+      let prevDigit = false;
+      for (const ch of tokenBuf) {
+        if (ch >= '0' && ch <= '9') {
+          if (!prevDigit) {
+            result += '#';
+            prevDigit = true;
+          }
+        } else {
+          prevDigit = false;
+          result += ch;
+        }
+      }
+    }
+    tokenBuf = '';
+  };
+
+  for (const ch of norm) {
+    if (/[\p{L}\p{N}]/u.test(ch)) {
+      tokenBuf += ch;
+      inSpace = false;
+    } else {
+      flushWord();
+      if (/\s/.test(ch)) {
+        if (!inSpace && result.length > 0) {
+          result += ' ';
+          inSpace = true;
+        }
+      } else {
+        result += ch;
+        inSpace = false;
+      }
+    }
+  }
+  flushWord();
+  return result.trim();
+}
+
+function isStandalonePageNumber(normSig: string): boolean {
+  const trimmed = normSig.replace(/^[\s\-|[\]()]+|[\s\-|[\]()]+$/g, '');
+  return (
+    trimmed === '#' ||
+    trimmed === 'page #' ||
+    trimmed === 'page # of #' ||
+    trimmed === 'p. #' ||
+    trimmed === 'p #' ||
+    trimmed === '# / #' ||
+    trimmed === '#/ #' ||
+    trimmed === '# /#' ||
+    trimmed === '#/#'.trim()
+  );
+}
+
+function joinPdfLineChars(sorted: PdfChar[]): string {
+  let out = '';
+  let prev: PdfChar | undefined;
+  for (const ch of sorted) {
+    if (prev) {
+      const gap = ch.x - (prev.x + prev.width);
+      const refSize = Math.max(4, Math.min(prev.size, ch.size));
+      if (gap > Math.max(0.8, refSize * 0.2)) {
+        out += ' ';
+      }
+    }
+    out += ch.c;
+    prev = ch;
+  }
+  return out;
 }
 
 function extractPdfSideReadableText(reading: PdfReading, ocrPages: Set<number>): string {
@@ -137,83 +291,109 @@ function extractPdfSideReadableText(reading: PdfReading, ocrPages: Set<number>):
     arr.push(ch);
   }
 
-  const repeatedMarginLines = new Set<string>();
-  if (reading.pages >= 3) {
+  const strippedChars = new Set<PdfChar>();
+  const activePagesCount = perPageChars.size;
+  if (reading.pages >= 2 && activePagesCount >= 2) {
+    interface MarginCandidate {
+      key: string;
+      norm: string;
+      chars: PdfChar[];
+    }
+    const candidates: MarginCandidate[] = [];
     const sigPageSets = new Map<string, Set<number>>();
+
     for (const [pageNum, pChars] of perPageChars) {
       const [, h] = reading.sizes[pageNum - 1] ?? [612, 792];
       const [, originY] = reading.origins[pageNum - 1] ?? [0, 0];
-      // Cluster chars in top/bottom 11% margin bands by Y baseline (~4pt bucket)
-      const buckets = new Map<number, PdfChar[]>();
-      for (const ch of pChars) {
-        const yTop = h - (ch.y - originY);
-        if (yTop > h * 0.11 && yTop < h * 0.89) continue;
-        const b = Math.round(ch.y / 4);
-        let arr = buckets.get(b);
-        if (!arr) {
-          arr = [];
-          buckets.set(b, arr);
+
+      // Pre-select characters near top/bottom margin regions, then group into visual lines
+      // matching pdf_extract.rs top/bottom 12% line-box rules.
+      const nearMargin = pChars.filter((ch) => {
+        const estSize = Math.max(4, ch.size);
+        const yBaseTop = h - (ch.y - originY);
+        const glyphTop = yBaseTop - estSize * 0.8;
+        const glyphBottom = yBaseTop + estSize * 0.2;
+        return glyphTop <= h * 0.14 || glyphBottom >= h * 0.86;
+      });
+      nearMargin.sort((a, b) => b.y - a.y || a.x - b.x);
+
+      const lineBuckets: { meanY: number; chars: PdfChar[] }[] = [];
+      for (const ch of nearMargin) {
+        const tol = Math.max(2.5, Math.min(6.0, Math.max(4, ch.size) * 0.4));
+        let target: { meanY: number; chars: PdfChar[] } | undefined;
+        for (let idx = lineBuckets.length - 1; idx >= 0; idx--) {
+          const b = lineBuckets[idx]!;
+          if (Math.abs(b.meanY - ch.y) <= tol) {
+            target = b;
+            break;
+          }
         }
-        arr.push(ch);
+        if (target) {
+          const n = target.chars.length;
+          target.meanY = (target.meanY * n + ch.y) / (n + 1);
+          target.chars.push(ch);
+        } else {
+          lineBuckets.push({ meanY: ch.y, chars: [ch] });
+        }
       }
-      for (const arr of buckets.values()) {
-        arr.sort((a, b) => a.x - b.x);
-        const lineText = arr.map((c) => c.c).join(' ');
-        const sig = normalizeMarginSig(lineText);
-        if (!sig) continue;
-        let pagesSet = sigPageSets.get(sig);
+
+      for (const bucket of lineBuckets) {
+        bucket.chars.sort((a, b) => a.x - b.x);
+        let lineYTop = Infinity;
+        let lineYBottom = -Infinity;
+        for (const ch of bucket.chars) {
+          const estSize = Math.max(4, ch.size);
+          const yBaseTop = h - (ch.y - originY);
+          lineYTop = Math.min(lineYTop, yBaseTop - estSize * 0.8);
+          lineYBottom = Math.max(lineYBottom, yBaseTop + estSize * 0.2);
+        }
+        const edge: 'top' | 'bottom' | null =
+          lineYTop <= h * 0.12 ? 'top' : lineYBottom >= h * 0.88 ? 'bottom' : null;
+        if (!edge) continue;
+
+        const norm = normalizeMarginSig(joinPdfLineChars(bucket.chars));
+        if (!norm) continue;
+        const key = `${edge}\0${norm}`;
+        let pagesSet = sigPageSets.get(key);
         if (!pagesSet) {
           pagesSet = new Set<number>();
-          sigPageSets.set(sig, pagesSet);
+          sigPageSets.set(key, pagesSet);
         }
         pagesSet.add(pageNum);
+        candidates.push({ key, norm, chars: bucket.chars });
       }
     }
-    const threshold = Math.max(2, Math.ceil(reading.pages * 0.4));
-    for (const [sig, set] of sigPageSets) {
-      if (set.size >= threshold) repeatedMarginLines.add(sig);
+
+    for (const cand of candidates) {
+      const count = sigPageSets.get(cand.key)?.size ?? 0;
+      const repeats = count >= 2 && count * 10 >= activePagesCount * 4;
+      if (repeats || isStandalonePageNumber(cand.norm)) {
+        for (const ch of cand.chars) {
+          strippedChars.add(ch);
+        }
+      }
     }
   }
 
-  const chunks: string[] = [];
+  const out: string[] = [];
   for (let p = 1; p <= reading.pages; p++) {
     if (ocrPages.has(p)) continue;
     const pChars = perPageChars.get(p);
     if (!pChars || pChars.length === 0) continue;
-    const [, h] = reading.sizes[p - 1] ?? [612, 792];
-    const [, originY] = reading.origins[p - 1] ?? [0, 0];
-    if (repeatedMarginLines.size === 0) {
-      chunks.push(pChars.map((c) => c.c).join(''));
-      continue;
-    }
-    const marginBucketSkip = new Set<number>();
-    const buckets = new Map<number, PdfChar[]>();
-    for (const ch of pChars) {
-      const yTop = h - (ch.y - originY);
-      if (yTop <= h * 0.11 || yTop >= h * 0.89) {
-        const b = Math.round(ch.y / 4);
-        let arr = buckets.get(b);
-        if (!arr) {
-          arr = [];
-          buckets.set(b, arr);
-        }
-        arr.push(ch);
-      }
-    }
-    for (const [b, arr] of buckets) {
-      arr.sort((a, b) => a.x - b.x);
-      const sig = normalizeMarginSig(arr.map((c) => c.c).join(' '));
-      if (repeatedMarginLines.has(sig)) marginBucketSkip.add(b);
-    }
-    for (const ch of pChars) {
-      const yTop = h - (ch.y - originY);
-      if ((yTop <= h * 0.11 || yTop >= h * 0.89) && marginBucketSkip.has(Math.round(ch.y / 4))) {
-        continue;
-      }
-      chunks.push(ch.c);
+    const kept = strippedChars.size === 0 ? pChars : pChars.filter((ch) => !strippedChars.has(ch));
+    out.push(joinPdfLineChars(kept));
+  }
+  return out.join('\n');
+}
+
+function realTextOnly(text: string, meta: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    if ((meta.charCodeAt(i) & CHAR.isText) !== 0) {
+      out += text[i]!;
     }
   }
-  return chunks.join('');
+  return out;
 }
 
 function extractDocxUploadReadableText(pkg: DocxPackage): string {
@@ -224,7 +404,8 @@ function extractDocxUploadReadableText(pkg: DocxPackage): string {
     for (const para of story.details) {
       if (para.cover) continue;
       if (para.number) out.push(para.number);
-      out.push(para.text);
+      const text = realTextOnly(para.text, para.meta);
+      if (text) out.push(text);
     }
   }
   return out.join(' ');
@@ -236,7 +417,8 @@ function extractStaticDocxSideText(reading: StoryReading): string {
     if (story.kind === 'header' || story.kind === 'footer') continue;
     for (const para of story.details) {
       if (para.cover) continue;
-      out.push(para.text);
+      const text = realTextOnly(para.text, para.meta);
+      if (text) out.push(text);
     }
   }
   return out.join(' ');
@@ -297,7 +479,7 @@ function extractFlowingPdfBodySide(flowing: PdfReading, side: 'original' | 'modi
 
 /** Counts tokens independently matching the legal-token boundaries in `ir.rs`. */
 function countLegalTokens(text: string): number {
-  const cleaned = text.normalize('NFKC');
+  const cleaned = normalizeTypography(text);
   const chars = [...cleaned];
   const isWord = (c: string): boolean => /[\p{L}\p{N}_]/u.test(c);
   const isDigit = (c: string): boolean => /^[0-9]$/.test(c);
@@ -423,8 +605,8 @@ function pageNonTextGraphicSignature(shapes: PdfShape[], page: number): string {
       if (s.page !== page) return false;
       if (s.kind === 'picture' || s.kind === 'shading') return true;
       if (![s.x1, s.y1, s.x2, s.y2].every(Number.isFinite)) return true;
-      // Ignore thin horizontal typography underlines/table rules (`<= 3 pt`)
-      return s.x2 - s.x1 > 3 && s.y2 - s.y1 > 3;
+      // Ignore thin horizontal typography underlines/table rules (`<= 3 pt` tall)
+      return !(s.x2 - s.x1 > 3 && s.y2 - s.y1 <= 3);
     })
     .map(
       (s) =>
@@ -841,12 +1023,7 @@ export async function checkAnnotatedOriginalPdf(input: AnnotatedPdfCheckInput): 
       };
     }
 
-    // Compare stamped shapes on pages 2..N against target pages 1..N and check page bounds
-    const targetShapeCountPerPage = new Map<number, number>();
-    for (const s of target.shapes) {
-      targetShapeCountPerPage.set(s.page, (targetShapeCountPerPage.get(s.page) ?? 0) + 1);
-    }
-
+    // Check page bounds and highlight boxes on annotated pages 2..N against target pages 1..N
     let stampedBoxes = 0;
     let amberBoxes = 0;
     for (let p = 1; p <= target.pages; p++) {

@@ -267,7 +267,13 @@ export interface PdfFlowResult {
     modAnalysis?: PdfAnalysis;
     ocrAudit: OcrAudit;
     visualAudit: VisualPairAudit[];
+    targetSide: 'original' | 'modified';
   };
+}
+
+export interface AnnotatedFlowOptions {
+  targetSide?: 'original' | 'modified';
+  visualChangeCount?: number;
 }
 
 export interface AnnotatedFlowDependencies {
@@ -280,7 +286,8 @@ export interface AnnotatedFlowDependencies {
   checkAnnotated: (input: AnnotatedPdfCheckInput) => Promise<CheckReport>;
 }
 
-const isAbortError = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError';
+const isAbortError = (error: unknown): boolean =>
+  error !== null && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError';
 
 function throwIfCancelled(signal?: AbortSignal): void {
   if (signal?.aborted) {
@@ -297,10 +304,12 @@ function summarizeOcrAuditSide(requestedPages: number[], ocrPages: OcrPageInput[
     );
     countsByPage.set(page.page, tokens);
   }
-  return requestedPages.map((page) => ({
-    page,
-    tokenCount: countsByPage.get(page) ?? 0,
-  }));
+  return requestedPages
+    .filter((page) => countsByPage.has(page))
+    .map((page) => ({
+      page,
+      tokenCount: countsByPage.get(page)!,
+    }));
 }
 
 /**
@@ -484,6 +493,7 @@ export async function runPdfComparison(input: PdfFlowInput, deps: PdfFlowDepende
       modAnalysis,
       ocrAudit,
       visualAudit,
+      targetSide: input.modifiedKind === 'pdf' ? 'modified' : 'original',
     },
   };
 }
@@ -497,14 +507,17 @@ export async function runAnnotatedOriginalPdf(
   visualBoxes: VisualDiffBox[],
   details: ComparisonDetails,
   deps: AnnotatedFlowDependencies,
+  options: AnnotatedFlowOptions = {},
 ): Promise<Reviewed> {
   const kind: OutputKind = 'annotated-original-pdf';
+  const visualCount = 'visualChangeCount' in options ? options.visualChangeCount : visualBoxes.length;
   const meta: PdfExportMeta = {
     originalName: details.originalName,
     modifiedName: details.modifiedName,
     comparedAt: details.comparedAt,
     trackedChangesIn: details.trackedChangesIn,
-    visualChangeCount: visualBoxes.length,
+    visualChangeCount: visualCount,
+    targetSide: options.targetSide,
   };
 
   let annotatedPdf: Uint8Array;
@@ -527,7 +540,7 @@ export async function runAnnotatedOriginalPdf(
     report = await deps.checkAnnotated({
       targetPdf,
       annotatedPdf,
-      expectedVisualCount: visualBoxes.length,
+      expectedVisualCount: visualCount ?? 0,
     });
   } catch (error) {
     report = checkerUnavailable(kind, `The check could not be run, so the output was withheld. (${reason(error)})`);

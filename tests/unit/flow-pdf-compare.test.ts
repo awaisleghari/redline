@@ -246,4 +246,60 @@ describe('Phase 1 flow orchestration & release gating (PR C Task 8)', () => {
     expect(crashed.report.passed).toBe(false);
     expect(crashed.file).toBeUndefined();
   });
+
+  it('does_not_fabricate_tokenCount_0_when_ocrPages_silently_drops_a_page_and_forwards_targetSide', async () => {
+    let capturedAudit: unknown;
+    const droppedOcrDeps = baseDeps({
+      analyzePdf: vi.fn(async () => dummyAnalysis([2])),
+      ocrPages: vi.fn(async () => ({ pages: [] })),
+      checkPdfCompare: vi.fn(async (input) => {
+        capturedAudit = input.ocrAudit;
+        // Real Checker fails pdf-cmp-ocr-coverage when page 2 is absent from ocrAudit
+        return makeReport('pdf-compare', ['pdf-cmp-ocr-coverage']);
+      }),
+    });
+
+    const omittedRes = await runPdfComparison(baseInput(), droppedOcrDeps);
+    expect(omittedRes.report.passed).toBe(false);
+    expect(omittedRes.released).toBeUndefined();
+    expect(capturedAudit).toEqual({
+      original: [],
+      modified: [],
+    });
+
+    const reverseWordRes = await runPdfComparison(
+      { ...baseInput(), originalKind: 'pdf', modifiedKind: 'docx' },
+      baseDeps(),
+    );
+    expect(reverseWordRes.report.passed).toBe(true);
+    expect(reverseWordRes.released?.targetSide).toBe('original');
+
+    const forwarded: { targetSide?: string; visualChangeCount?: number; expectedVisualCount?: number } = {};
+    const annotatedDeps: AnnotatedFlowDependencies = {
+      buildAnnotated: vi.fn(async (_target, _diff, _boxes, meta) => {
+        forwarded.targetSide = meta.targetSide;
+        forwarded.visualChangeCount = meta.visualChangeCount;
+        return pdfBytes;
+      }),
+      checkAnnotated: vi.fn(async (input) => {
+        forwarded.expectedVisualCount = input.expectedVisualCount;
+        return makeReport('annotated-original-pdf');
+      }),
+    };
+
+    const annotatedRes = await runAnnotatedOriginalPdf(
+      pdfBytes,
+      dummyDiff(),
+      [],
+      baseInput().details,
+      annotatedDeps,
+      { targetSide: 'original', visualChangeCount: undefined },
+    );
+    expect(annotatedRes.report.passed).toBe(true);
+    expect(forwarded).toEqual({
+      targetSide: 'original',
+      visualChangeCount: undefined,
+      expectedVisualCount: 0,
+    });
+  });
 });

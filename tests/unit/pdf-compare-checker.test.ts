@@ -1,6 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Document, HeadingLevel, Packer, Paragraph } from 'docx';
+import {
+  Document,
+  ExternalHyperlink,
+  FootnoteReferenceRun,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  TextRun,
+} from 'docx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -460,5 +468,143 @@ describe('Independent Phase 1 Checker & Sabotage Suite (PR C Task 7)', () => {
     });
     expect(oobReport.passed).toBe(false);
     expect(oobReport.checks.find((c) => c.id === 'pdf-cmp-boxes')?.passed).toBe(false);
+
+    // 7c: Expecting visual diffs when annotated PDF stamps zero amber boxes must fail
+    const noAmberAnnotated = await buildAnnotatedOriginalPdf(f.modPdf, f.diff, [], META);
+    const missingAmberReport = await checkAnnotatedOriginalPdf({
+      targetPdf: f.modPdf,
+      annotatedPdf: noAmberAnnotated,
+      expectedVisualCount: 1,
+    });
+    expect(missingAmberReport.passed).toBe(false);
+    expect(missingAmberReport.checks.find((c) => c.id === 'pdf-cmp-boxes')?.passed).toBe(false);
+  });
+
+  it('passes on 2-page repeating header/footer and 10-page standalone Page N of 10 footer', async () => {
+    const makeMarginedPdf = async (
+      bodies: string[],
+      topHeader: string | undefined,
+      footerOf: (page: number, total: number) => string,
+    ): Promise<Uint8Array> => {
+      const doc = await PDFDocument.create();
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      for (let i = 0; i < bodies.length; i++) {
+        const page = doc.addPage([612, 792]);
+        if (topHeader) {
+          page.drawText(topHeader, { x: 72, y: 755, size: 9, font });
+        }
+        page.drawText(bodies[i]!, { x: 72, y: 650, size: 11, font });
+        page.drawText(footerOf(i + 1, bodies.length), { x: 72, y: 34, size: 9, font });
+      }
+      return doc.save();
+    };
+
+    const runPair = async (origPdf: Uint8Array, modPdf: Uint8Array) => {
+      const origAnalysis = JSON.parse(analyze_pdf(origPdf)) as PdfAnalysis;
+      const modAnalysis = JSON.parse(analyze_pdf(modPdf)) as PdfAnalysis;
+      const diff = JSON.parse(
+        compare_docs(JSON.stringify(origAnalysis.doc), JSON.stringify(modAnalysis.doc)),
+      ) as PdfCompareOutput;
+      const staticDocx = await buildStaticRedlineDocx(diff, META);
+      const flowingPdf = await buildFlowingRedlinePdf(diff, META);
+      const visualAudit: VisualPairAudit[] = diff.page_map.map((pm) => ({
+        origPage: pm.orig_page ?? undefined,
+        modPage: pm.mod_page ?? undefined,
+        kind: pm.kind,
+      }));
+      return checkPdfCompare({
+        original: origPdf,
+        modified: modPdf,
+        originalKind: 'pdf',
+        modifiedKind: 'pdf',
+        originalName: META.originalName,
+        modifiedName: META.modifiedName,
+        comparedAt: META.comparedAt,
+        flowingPdf,
+        staticDocx,
+        ocrAudit: { original: [], modified: [] },
+        visualAudit,
+      });
+    };
+
+    // 2-page document with repeating header and differing Page N of 2 footers
+    const orig2 = await makeMarginedPdf(
+      ['Clause one obligates both parties promptly.', 'Clause two survives termination forever.'],
+      'CONFIDENTIAL MASTER AGREEMENT',
+      (p, n) => `Page ${p} of ${n}`,
+    );
+    const mod2 = await makeMarginedPdf(
+      ['Clause one obligates both parties promptly.', 'Clause two survives termination indefinitely.'],
+      'CONFIDENTIAL MASTER AGREEMENT',
+      (p, n) => `Page ${p} of ${n}`,
+    );
+    const rep2 = await runPair(orig2, mod2);
+    expect(rep2.passed).toBe(true);
+
+    // 10-page document exercising multi-digit "Page 10 of 10" standalone footer stripping
+    const origBodies10 = Array.from({ length: 10 }, (_, i) => `Section ${i + 1} governs delivery without delay.`);
+    const modBodies10 = origBodies10.map((b, i) => (i === 9 ? 'Section 10 governs delivery without holdup.' : b));
+    const orig10 = await makeMarginedPdf(origBodies10, undefined, (p, n) => `Page ${p} of ${n}`);
+    const mod10 = await makeMarginedPdf(modBodies10, undefined, (p, n) => `Page ${p} of ${n}`);
+    const rep10 = await runPair(orig10, mod10);
+    expect(rep10.passed).toBe(true);
+  });
+
+  it('filters synthetic DOCX markers via CHAR.isText in Word-to-PDF check', async () => {
+    const origPdf = await makeDigitalContractPdf([
+      { heading: 'Clause', body: 'See vendor portal for revised payment schedule.' },
+    ]);
+    const wordDoc = new Document({
+      footnotes: {
+        1: { children: [new Paragraph('Fee applies.')] },
+      },
+      sections: [
+        {
+          children: [
+            new Paragraph({ text: 'Clause', heading: HeadingLevel.HEADING_1 }),
+            new Paragraph({
+              children: [
+                new TextRun('See '),
+                new ExternalHyperlink({
+                  link: 'https://portal.example.org/contracts/alpha/bravo/charlie/delta/echo/foxtrot/golf/hotel/india/juliet/kilo',
+                  children: [new TextRun({ text: 'vendor portal', style: 'Hyperlink' })],
+                }),
+                new TextRun(' for updated payment schedule.'),
+                new FootnoteReferenceRun(1),
+              ],
+            }),
+          ],
+        },
+      ],
+    });
+    const modDocx = new Uint8Array(await Packer.toBuffer(wordDoc));
+
+    const origAnalysis = JSON.parse(analyze_pdf(origPdf)) as PdfAnalysis;
+    const modDocIr = await docxToCanonicalIr(modDocx);
+    const diff = JSON.parse(
+      compare_docs(JSON.stringify(origAnalysis.doc), JSON.stringify(modDocIr)),
+    ) as PdfCompareOutput;
+    const wordMeta: PdfExportMeta = {
+      ...META,
+      modifiedName: 'amended.docx',
+    };
+    const staticDocx = await buildStaticRedlineDocx(diff, wordMeta);
+    const flowingPdf = await buildFlowingRedlinePdf(diff, wordMeta);
+    const report = await checkPdfCompare({
+      original: origPdf,
+      modified: modDocx,
+      originalKind: 'pdf',
+      modifiedKind: 'docx',
+      originalName: wordMeta.originalName,
+      modifiedName: wordMeta.modifiedName,
+      comparedAt: wordMeta.comparedAt,
+      flowingPdf,
+      staticDocx,
+      ocrAudit: { original: [], modified: [] },
+      visualAudit: [],
+    });
+
+    expect(report.passed).toBe(true);
+    expect(report.checks.find((c) => c.id === 'pdf-cmp-mod-coverage')?.passed).toBe(true);
   });
 });
