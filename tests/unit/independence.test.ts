@@ -91,9 +91,10 @@ describe('Checker independence', () => {
   });
 
   it('the Producer does not import the Checker either', () => {
-    // (pdf-lib cuts the changed-pages PDF. The Checker reads PDFs with PDF.js and may not use pdf-lib: its own list, above, leaves it out.)
-    expect(violations(load('producer'), { forbiddenFolders: ['checker', 'app'], allowedPackages: ['docxodus', 'jszip', '@xmldom/xmldom', 'pdf-lib'] })).toEqual([]);
+    // (pdf-lib cuts the changed-pages PDF. onnxruntime-web powers client-side OCR in Producer only. The Checker reads PDFs with PDF.js and may not use either: its own list leaves both out.)
+    expect(violations(load('producer'), { forbiddenFolders: ['checker', 'app'], allowedPackages: ['docxodus', 'jszip', '@xmldom/xmldom', 'pdf-lib', 'onnxruntime-web'] })).toEqual([]);
     expect(CHECKER_RULES.allowedPackages).not.toContain('pdf-lib');
+    expect(CHECKER_RULES.allowedPackages).not.toContain('onnxruntime-web');
     expect(violations([{ path: join(SRC, 'checker', 'fake.ts'), source: "import { PDFDocument } from 'pdf-lib';" }], CHECKER_RULES)).toHaveLength(1);
   });
 
