@@ -2,12 +2,12 @@
 
 > **Purpose:** Self-contained recovery & handoff file for any fresh agent session picking up Phase 1 (Stage 2C) after an allowance/quota pause or VM reset. Contains exact committed state, verified test numbers, all architectural rulings, deferred minor items to triage, and exact copy-paste resume steps.
 
-- **Current Status:** **PR A (`phase1-rust-wasm-core`) — Tasks 1, 2 & 3 complete, individually reviewed, and verified (`34b1a82`); PR [#52](https://github.com/awaisleghari/redline/pull/52) opened and awaiting owner merge approval.**
+- **Current Status:** **PR B (`phase1-client-ocr`) — Tasks 4 & 5 complete, independently reviewed (APPROVED), and verified (`839da47`); PR [#53](https://github.com/awaisleghari/redline/pull/53) opened and awaiting owner merge approval.**
 - **Approved Design Spec:** [`docs/superpowers/specs/2026-12-08-phase1-pdf-compare-design.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/specs/2026-12-08-phase1-pdf-compare-design.md) (`9eec571`)
 - **Stage 2C Implementation Plan:** [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) (`56907a7`)
 - **Stage 2A Spike Reference:** Branch `spike/phase1-pdf-compare` (`2d197fa`) — [`spike/BENCHMARK_REPORT.md`](file:///home/antigravity/awaisleghari/redline/spike/BENCHMARK_REPORT.md) & [`spike/pdf-inspector-cid-space-fix.patch`](file:///home/antigravity/awaisleghari/redline/spike/pdf-inspector-cid-space-fix.patch)
-- **Active Branch:** `phase1-rust-wasm-core` (pushed to `origin/phase1-rust-wasm-core`)
-- **Exact Next Step:** Merge PR [#52](https://github.com/awaisleghari/redline/pull/52) once approved by the owner, then branch `phase1-client-ocr` from updated `origin/main` and execute **PR B (Tasks 4–5) → PR C (Tasks 6–8) → PR D (Tasks 9–12)** per the plan.
+- **Active Branch:** `phase1-client-ocr` (pushed to `origin/phase1-client-ocr`, branched from `origin/main` `4e6cdbb`)
+- **Exact Next Step:** Merge PR [#53](https://github.com/awaisleghari/redline/pull/53) once approved by the owner, then branch `phase1-checker-and-exporters` from updated `origin/main` and execute **PR C (Tasks 6–8) → PR D (Tasks 9–12)** per the plan.
 
 ---
 
@@ -15,8 +15,8 @@
 
 | PR | Branch | Tasks | Status | PR URL | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **PR A** | `phase1-rust-wasm-core` | Tasks 1–3 | **Opened — awaiting owner merge approval** | [#52](https://github.com/awaisleghari/redline/pull/52) | `public/pdf-wasm/pdf_compare_wasm_bg.wasm` = `6,366,053` B (`6.07 MiB`) |
-| **PR B** | `phase1-client-ocr` | Tasks 4–5 | Pending PR A merge | _TBD_ | Offline ORT WASM (`14.16 MiB`) + `PP-OCRv6 Small` lazy Cache API worker |
+| **PR A** | `phase1-rust-wasm-core` | Tasks 1–3 | **Merged** (`4e6cdbb`) | [#52](https://github.com/awaisleghari/redline/pull/52) | `public/pdf-wasm/pdf_compare_wasm_bg.wasm` = `6,366,053` B (`6.07 MiB`) |
+| **PR B** | `phase1-client-ocr` | Tasks 4–5 | **Opened — awaiting owner merge approval** | [#53](https://github.com/awaisleghari/redline/pull/53) | Offline ORT WASM (`14.16 MiB`) + `PP-OCRv6 Small` lazy Cache API worker |
 | **PR C** | `phase1-checker-and-exporters` | Tasks 6–8 | Pending PR B merge | _TBD_ | Local exporters + Independent Checker + `flow.ts` gating |
 | **PR D** | `phase1-workspace-ui` | Tasks 9–12 | Pending PR C merge | _TBD_ | Visual Pixel Diff + Dual Viewer + Docs + Playwright E2E |
 
@@ -50,28 +50,53 @@
 
 ---
 
-## Binding Pre-Flight Rulings & Deferred Minor Items for PR A Final Review
+## Completed & Verified Work on `phase1-client-ocr` (PR B — [#53](https://github.com/awaisleghari/redline/pull/53))
 
-### Rulings Made (Keep Consistent Across PR B–D)
+- [x] **Task 4 (`243da9e`) — Offline ORT WASM, 3-Tier SHA-256 Model Staging & `< 25 MiB` Build Guard:**
+  - Installed MIT `onnxruntime-web@1.31.1`, git-ignored `public/ocr-models/`, `public/ocr-wasm/`, `.cache/`, added Cloudflare headers in `public/_headers` for `/pdf-wasm/*`, `/ocr-wasm/*`, `/ocr-models/*`.
+  - Updated `scripts/copy-wasm.mjs` to stage **only** `ort-wasm-simd-threaded.wasm` (`14,848,852` B) and `.mjs` (`24,738` B) into `public/ocr-wasm/`.
+  - Created `scripts/fetch-ocr-models.mjs` (3-tier lookup with mandatory SHA-256 verification before caching) and `scripts/check-asset-sizes.mjs` (`postbuild` guard forbidding any `dist/` file `>= 26,214,400` B or `.jsep.wasm` / `.asyncify.wasm`).
+  - Extended `tests/unit/{fetch-ocr-models,deploy-config,independence}.test.ts` (Producer allows `'onnxruntime-web'`; Checker allowlist strictly `['saxes', 'pdfjs-dist']`).
+- [x] **Task 5 (`839da47`) — App Rasterizer, Pure OCR Preprocess, Lazy Cache-API Worker & Cancel:**
+  - `src/app/pdf-raster.ts`: App-layer `pdfjs-dist` rasterizer (`~216 DPI`, `3600px` max side) for `pages_needing_ocr` only.
+  - `src/producer/pdf-ocr-preprocess.ts`: projection-profile `[-5°, +5°]` skew estimator, `0.75°`-gated `deskewRgba` + reverse `unrotateBoxToPage`, DBNet `960px` input prep, `MAX_REC_WIDTH = 4096` batching, and CTC decoder.
+  - `src/producer/pdf-ocr.worker.ts` & `src/producer/pdf-ocr-client.ts`: lazy `'onnxruntime-web/wasm'` Web Worker (`numThreads = 1`, `simd = true`, `proxy = false`), SHA-256 verification before Cache API persistence (`redline-ocr-models-v1`), streamed download + page ETA progress, and clean `AbortSignal` cancellation + recovery.
+  - Tests: `tests/unit/ocr-preprocess.test.ts` (`6/6`) and real production-CSP Playwright spec `tests/e2e/pdf-ocr-lazy.spec.ts` (`4/4`).
+
+### Verification Evidence Captured on Commit `839da47`
+- `npm run typecheck`: **exit `0`**.
+- `npm run build` (+ `postbuild` `check-asset-sizes.mjs`): **exit `0` (`3.10s`)**, `110` built files verified strictly `< 25 MiB` (`26,214,400` B).
+- `npm test`: **`34/34` files, `885/885` tests passed** (`298.25s`).
+- Playwright E2E (**`104/104` total passed** across all 4 specs on `839da47`):
+  - `tests/e2e/large-document.spec.ts` + `pages.spec.ts` + `pdf-ocr-lazy.spec.ts`: **`19/19` passed** (`1.3m`).
+  - `tests/e2e/compare.spec.ts` (`--workers=2`): **`85/85` passed** (`8.3m`; single earlier flake on `compare.spec.ts:479` during combined timeout run passed standalone `1/1` in `14.5s` and `85/85` cleanly).
+- **`PR B Independent Reviewer`** (`research` subagent): **APPROVED (`0` Critical, `0` Important)**. Non-blocking Minor notes (for optional cleanup only if touching those files):
+  - `src/producer/pdf-ocr-client.ts:127-130`: `onError` could also terminate/null `this.worker` on fatal worker `ErrorEvent`.
+  - `scripts/fetch-ocr-models.mjs:91,104`: restrict `rmSync` eviction on hash mismatch strictly to `cacheDir` (skip mutating `repoPrivateModels`).
+  - `public/_headers:28-30`: remember to version `/ocr-wasm/` subpath or switch to `must-revalidate` before future `onnxruntime-web` upgrades.
+
+---
+
+## Binding Pre-Flight Rulings & Deferred Minor Items
+
+### Rulings Made (Keep Consistent Across PR C–D)
 1. **Flat snake_case JSON schema (`ir.rs` ↔ `pdf-protocol.ts`):** `CanonicalDoc`, `IrBlock`, `IrToken`, `PdfAnalysis`, `OcrPageNeed`, `PageFingerprint`, `OcrPageInput`, `PdfCompareOutput`, `DiffHunk`, `DiffCounts`, `PageMatch`, `RenderedRedlineBlock`, `PageBox`, plus forward `VisualDiffBox`.
 2. **Independence-safe WASM loader (`scripts/build-pdf-wasm.mjs`):** Stripped `new URL('pdf_compare_wasm_bg.wasm', import.meta.url)` inside `src/producer/pdf-wasm/pdf_compare_wasm.js` (throws if `module_or_path` omitted) so `tests/unit/independence.test.ts` does not mistake it for an external package import. Callers pass `/pdf-wasm/pdf_compare_wasm_bg.wasm` URL (browser) or buffer (Node tests).
 3. **Clean `pdf-inspector` vendoring:** Copied only `Cargo.toml`, `LICENSE`, `src/`, `external/` (never Cargo `target/`) and ignored `crates/**/target/` in `.gitignore`.
 4. **Word↔PDF Producer reuse:** `src/producer/docx-to-ir.ts` reuses `accept-changes.ts` and `original-reader.ts` directly without touching existing Word↔Word behavior.
+5. **Lazy ORT sub-path import & App raster boundary:** `src/producer/pdf-ocr.worker.ts` dynamically imports ONLY `'onnxruntime-web/wasm'` (never default `'onnxruntime-web'`) so `.jsep.wasm`/`.asyncify.wasm` never bundle; PDF.js rasterization lives strictly in `src/app/pdf-raster.ts`.
 
-### Deferred Minor Items From Task 1–3 Reviews (Triage During PR A Whole-Branch Review)
+### Deferred Minor Items From PR A (`phase1-rust-wasm-core`) Reviews
 - **Task 1:**
   - `pdf_extract.rs`: ignore non-`0..=7` `Tr` operands & add `cur_pt -> subpath_start` segment on `s`/`b`/`b*`.
   - `scripts/build-pdf-wasm.mjs`: assert `'Pass wasm module_or_path explicitly'` exists after regex replace.
   - `ir.rs`: avoid double `normalize_token_text` call inside `make_tokens_for_text`.
   - `pdf_probe.rs`: optional extra coverage for `'`/`"`/`TJ` `3 Tr`, rotated pages, inline `BI` images.
 - **Task 2:**
-  - **Check priority:** `layout_reconstruct.rs` guard negative `page_h < 0.0` / non-positive `op.height_pt <= 0.0` before `.clamp(0.0, page_h)` and OCR edge ratio checks.
-  - `layout_reconstruct.rs`: refine borderless 2-col `pending_left` quote/bold check, `RightOnly` gap segmentation, and `prose_like_left_count` vs `max_left_words` alignment.
-  - `layout_reconstruct.rs`: deduplicate repeating OCR margins after horizontal line bucketing rather than raw `OcrLineInput` fragments.
+  - `layout_reconstruct.rs`: refine borderless 2-col `pending_left` quote/bold check, `RightOnly` gap segmentation, and `prose_like_left_count` vs `max_left_words` alignment; deduplicate repeating OCR margins after horizontal line bucketing. (`get_inheritable_box` already normalizes page height bounds.)
   - `diff.rs`: review `best_aligned_subspan` 24-match cap and `page_count == 1` guard in DOCX↔PDF `build_page_map`.
 - **Task 3:**
   - `docx-to-ir.ts`: filter unreferenced footnotes after `<w:del>` acceptance when `footnoteReference`s exist, and emit `footnote_blocks` in `refOrder` appearance order; align `outlineLvl` 1–9 vs 1–6 and respect paragraph `<w:outlineLvl w:val="9"/>` override; skip `<w:del>`/`<w:moveFrom>` in `collectEmbeddedTextBoxes` and unwrap inline `mc:AlternateContent` inside `<w:r>`.
-  - **Note (`⚠️`):** Real browser Web Worker instantiation (`pdf-compare.worker.ts`) is verified by TS/source checks and mocked unit tests in PR A; live browser Worker execution awaits PR D's Playwright suite (`src/main.ts` intentionally untouched in PR A).
 
 ---
 
@@ -79,14 +104,12 @@
 
 1. Verify branch & local state:
    ```bash
-   git checkout phase1-rust-wasm-core
    git status --short   # expect only untracked `spike/` (never stage `spike/`)
-   git log -n 8 --oneline
+   git log -n 6 --oneline
    ```
-2. **PR A ([#52](https://github.com/awaisleghari/redline/pull/52)) — Opened & Awaiting Owner Merge Approval:**
-   - Tasks 1–3 each passed independent spec & quality review (`0` Critical, `0` Important remaining), `get_inheritable_box` already normalizes inverted page bounds, and the full `cargo test` + `npm run typecheck` + `npm test` + `npm run build` suite passed on `34b1a82` (only this markdown checkpoint changed afterward). **Wait for owner approval before merging PR #52 to `main`.**
-3. **Continue to PR B (`phase1-client-ocr`: Tasks 4–5) after owner approves/merges PR A:**
-   - Branch cleanly from updated `main`: `git fetch origin main && git checkout -b phase1-client-ocr origin/main`
-   - Follow [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) using `superpowers:subagent-driven-development`.
-   - Use local cached Apache-2.0 `PP-OCRv6 Small` files in `tests/fixtures/private/phase1-spike/models/` via `REDLINE_OCR_MODELS_DIR=tests/fixtures/private/phase1-spike/models` (SHA-256 hashes verified: `pp-ocrv6_small_det.onnx` `d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e`, `pp-ocrv6_small_rec.onnx` `5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634`, `ppocrv6_dict.txt` `b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d`) and remember ONLY `ort-wasm-simd-threaded.wasm` (`14,848,852` B) may be copied into `public/ocr-wasm/` (forbid `jsep.wasm` & `asyncify.wasm` so every `dist/` file stays strictly `< 25 MiB`).
-4. **Proceed sequentially through PR C (Tasks 6–8) and PR D (Tasks 9–12)**, updating this file on every completed task and waiting for owner approval before merging each PR.
+2. **PR A ([#52](https://github.com/awaisleghari/redline/pull/52)) — Merged (`4e6cdbb`).**
+3. **PR B ([#53](https://github.com/awaisleghari/redline/pull/53)) — Opened & Awaiting Owner Merge Approval.**
+4. **Continue to PR C (`phase1-checker-and-exporters`: Tasks 6–8) after owner approves/merges PR B:**
+   - Branch cleanly from updated `main`: `git fetch origin main && git checkout -b phase1-checker-and-exporters origin/main`
+   - Follow [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) using TDD across Tasks 6–8 (local `.docx` + `Flowing Redline PDF` + `Annotated Original PDF` exporters, independent `pdfjs-dist`/`saxes` Checker with sabotage tests, and `src/app/flow.ts` `runPdfComparison` / `runAnnotatedOriginalPdf` gating) and **wait for owner approval before merging PR C**.
+5. **Finish with PR D (`phase1-workspace-ui`: Tasks 9–12)**, updating this file on completion and waiting for owner approval before merging.
