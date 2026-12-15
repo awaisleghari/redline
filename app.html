@@ -9,12 +9,12 @@
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
     />
     <title>redline — workspace</title>
-    <meta name="description" content="Compare two Word documents in your browser and get a legal-style redline. Free, open source, and no AI." />
+    <meta name="description" content="Compare two Word or PDF documents in your browser and get a legal-style redline. Free, open source, and no AI." />
     <!-- What a link to this page shows when shared (WhatsApp, LinkedIn, X, iMessage…). The picture: scripts/share-image/. -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="redline" />
     <meta property="og:title" content="redline — workspace" />
-    <meta property="og:description" content="Compare two Word documents in your browser and get a legal-style redline. Free, open source, and no AI." />
+    <meta property="og:description" content="Compare two Word or PDF documents in your browser and get a legal-style redline. Free, open source, and no AI." />
     <meta property="og:url" content="https://useredline.dev/app" />
     <meta property="og:image" content="https://useredline.dev/share-image.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
@@ -41,7 +41,7 @@
           <h2 class="rl-label rl-label-docs" id="rl-docs">documents</h2>
 
           <div class="rl-slotwrap" id="slot-original" data-role="original">
-            <input class="sr-only" id="original" type="file" tabindex="-1" aria-label="Original document" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+            <input class="sr-only" id="original" type="file" tabindex="-1" aria-label="Original document" accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" />
             <button class="rl-btn rl-slot" id="pick-original" type="button" aria-describedby="error-original">
               <span class="rl-sloticon rl-sloticon-red" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M7 2.5v9M2.5 7h9"></path></svg></span>
               <span class="rl-slottext">
@@ -55,7 +55,7 @@
               </div>
               <div class="rl-filetext">
                 <span class="rl-filename" id="name-original"></span>
-                <span class="rl-filemeta">original <span class="rl-dot">·</span> docx <span class="rl-dot">·</span> <span id="size-original"></span></span>
+                <span class="rl-filemeta" id="meta-original">original <span class="rl-dot">·</span> <span id="kind-original">docx</span><span id="pages-original"></span> <span class="rl-dot">·</span> <span id="size-original"></span></span>
               </div>
               <button class="rl-btn rl-ghost rl-remove" id="remove-original" type="button" aria-label="Remove the original document">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"></path></svg>
@@ -65,7 +65,7 @@
           </div>
 
           <div class="rl-slotwrap" id="slot-modified" data-role="modified">
-            <input class="sr-only" id="modified" type="file" tabindex="-1" aria-label="Modified document" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+            <input class="sr-only" id="modified" type="file" tabindex="-1" aria-label="Modified document" accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" />
             <button class="rl-btn rl-slot" id="pick-modified" type="button" aria-describedby="error-modified">
               <span class="rl-sloticon rl-sloticon-blue" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M7 2.5v9M2.5 7h9"></path></svg></span>
               <span class="rl-slottext">
@@ -79,7 +79,7 @@
               </div>
               <div class="rl-filetext">
                 <span class="rl-filename" id="name-modified"></span>
-                <span class="rl-filemeta">modified <span class="rl-dot">·</span> docx <span class="rl-dot">·</span> <span id="size-modified"></span></span>
+                <span class="rl-filemeta" id="meta-modified">modified <span class="rl-dot">·</span> <span id="kind-modified">docx</span><span id="pages-modified"></span> <span class="rl-dot">·</span> <span id="size-modified"></span></span>
               </div>
               <button class="rl-btn rl-ghost rl-remove" id="remove-modified" type="button" aria-label="Remove the modified document">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"></path></svg>
@@ -119,9 +119,13 @@
               <div class="rl-cardtop"><svg width="14" height="9" viewBox="0 0 14 9" aria-hidden="true"><path d="M1 1.5h12M1 7.5h12" stroke="#2CC285" stroke-width="2" stroke-linecap="round"></path></svg><span class="rl-count" data-count="moves">0</span></div>
               <span class="rl-cardlabel">moved</span>
             </div>
-            <div class="rl-card">
+            <div class="rl-card" id="card-formatting">
               <div class="rl-cardtop"><svg width="14" height="9" viewBox="0 0 14 9" aria-hidden="true"><path d="M1 1.5h12M1 7.5h12" stroke="#5D626B" stroke-width="2" stroke-linecap="round"></path></svg><span class="rl-count" data-count="formattingChanges">0</span></div>
               <span class="rl-cardlabel">formatting</span>
+            </div>
+            <div class="rl-card" id="card-visual" hidden>
+              <div class="rl-cardtop"><svg width="14" height="9" viewBox="0 0 14 9" aria-hidden="true"><path d="M1 1.5h12M1 7.5h12" stroke="#D97706" stroke-width="2" stroke-linecap="round"></path></svg><span class="rl-count" data-count="visual">0</span></div>
+              <span class="rl-cardlabel">visual</span>
             </div>
           </div>
         </section>
@@ -148,6 +152,11 @@
               <button class="rl-btn rl-item" type="button" role="menuitemradio" aria-checked="false" data-format="pdf-changed" tabindex="-1">
                 <span class="rl-tag" aria-hidden="true" style="color: #FF8E90">PDF</span>
                 <span class="rl-itemtext"><span class="rl-itemlabel">pdf · changed pages</span><span class="rl-itemsub" data-sub="Cover page and the pages with changes">Cover page and the pages with changes</span></span>
+                <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
+              </button>
+              <button class="rl-btn rl-item" type="button" role="menuitemradio" aria-checked="false" data-format="pdf-annotated" tabindex="-1" hidden>
+                <span class="rl-tag" aria-hidden="true" style="color: #F5B841">PDF</span>
+                <span class="rl-itemtext"><span class="rl-itemlabel">pdf · annotated original</span><span class="rl-itemsub" data-sub="Original PDF pages with highlights + cover page">Original PDF pages with highlights + cover page</span></span>
                 <svg class="rl-tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#F4F4F2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.25 5.75 10 11 4.25"></path></svg>
               </button>
               <button class="rl-btn rl-item" type="button" role="menuitemradio" aria-checked="false" data-format="static" tabindex="-1">
@@ -193,6 +202,14 @@
               <div class="rl-checkhead"><span class="rl-checktitle" id="heading-changed">pdf · changed pages</span><span class="rl-verdict" id="verdict-changed"></span></div>
               <ul class="rl-report" id="report-changed" aria-labelledby="heading-changed"></ul>
             </div>
+            <div class="rl-checkgroup" id="group-pdfcompare" hidden>
+              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-pdfcompare">Verified Character &amp; Visual Coverage (Layout Reconstructed)</span><span class="rl-verdict" id="verdict-pdfcompare"></span></div>
+              <ul class="rl-report" id="report-pdfcompare" aria-labelledby="heading-pdfcompare"></ul>
+            </div>
+            <div class="rl-checkgroup" id="group-annotated" hidden>
+              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-annotated">pdf · annotated original</span><span class="rl-verdict" id="verdict-annotated"></span></div>
+              <ul class="rl-report" id="report-annotated" aria-labelledby="heading-annotated"></ul>
+            </div>
             <a class="rl-reportlink" id="download-report" download="redline-check-report.txt" hidden>Download the check report</a>
           </div>
         </section>
@@ -202,7 +219,7 @@
         <div class="rl-spacer"></div>
         <footer class="rl-foot">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#8B9099" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><rect x="2.75" y="6.25" width="8.5" height="6" rx="1.5"></rect><path d="M4.75 6.25V4.5a2.25 2.25 0 0 1 4.5 0v1.75"></path></svg>
-          <p>Compared in your browser. Nothing is uploaded, except to make a PDF, which is deleted at once. No AI is used. <a href="https://github.com/awaisleghari/redline">Source code</a></p>
+          <p id="footer-privacy-copy">Compared in your browser. Nothing is uploaded, except to make a PDF, which is deleted at once. No AI is used. <a href="https://github.com/awaisleghari/redline">Source code</a></p>
         </footer>
       </aside>
 
@@ -220,13 +237,21 @@
               <span class="rl-ins">inserted</span><span class="rl-del">deleted</span><span class="rl-mvt">moved</span>
             </div>
             <div class="rl-vrule rl-legendrule" aria-hidden="true"></div>
+            <div class="rl-switch" id="view-mode-switch" role="group" aria-label="Redline view" hidden>
+              <button class="rl-btn rl-seg rl-seg-text" id="view-flowing" type="button" aria-pressed="true">flowing redline</button>
+              <button class="rl-btn rl-seg rl-seg-text" id="view-original" type="button" aria-pressed="false">original pages</button>
+            </div>
+            <div class="rl-switch" id="visual-diff-switch" role="group" aria-label="Visual diff overlay" hidden>
+              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-off" type="button" aria-pressed="false">visual diff off</button>
+              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-on" type="button" aria-pressed="true"><span id="visual-diff-label">visual diff on</span></button>
+            </div>
             <div class="rl-switch" role="group" aria-label="Pages shown">
               <button class="rl-btn rl-seg rl-seg-text" id="pages-all" type="button" aria-pressed="true" title="Every page of the redline">
                 <svg width="12" height="14" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="0.75" width="9" height="12.5" rx="1.5"></rect><path d="M4 4.5h4M4 7h4M4 9.5h2.5" stroke-linecap="round"></path></svg>all pages</button>
               <button class="rl-btn rl-seg rl-seg-text" id="pages-changed" type="button" aria-pressed="false" title="Only the pages that hold a change, after the cover page">
                 <svg width="12" height="14" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="0.75" width="9" height="12.5" rx="1.5"></rect><path d="M4 5h4M4 9h4" stroke-linecap="round" stroke-width="1.6"></path></svg><span id="pages-changed-label">changed pages</span></button>
             </div>
-            <div class="rl-switch" role="group" aria-label="Page colour">
+            <div class="rl-switch" id="paper-switch" role="group" aria-label="Page colour">
               <button class="rl-btn rl-seg rl-seg-icon" id="page-dark" type="button" aria-pressed="false" aria-label="Dark page" title="Dark page">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M11.75 8.6A5 5 0 0 1 5.4 2.25a5 5 0 1 0 6.35 6.35z"></path></svg></button>
               <button class="rl-btn rl-seg rl-seg-icon" id="page-light" type="button" aria-pressed="true" aria-label="Light page" title="Light page">
@@ -246,20 +271,39 @@
             <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="#5585FF" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
             <span id="tracked-notice-text"></span>
           </div>
+          <div class="rl-notice rl-banner-warn" id="ocr-visual-banner" role="status" hidden>
+            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="#F5B841" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
+            <span id="ocr-visual-banner-text"></span>
+            <button class="rl-noticebtn" id="banner-view-original" type="button">View Original Pages</button>
+            <button class="rl-btn rl-ghost rl-bannerclose" id="banner-dismiss" type="button" aria-label="Dismiss notice">✕</button>
+          </div>
           <div class="rl-doc" id="doc"></div>
+          <div class="rl-orig-host" id="pdf-original-host" hidden></div>
         </div>
 
         <div class="rl-center" id="idle">
           <img src="/brand/redline-mark-for-dark-ui.svg" alt="" width="44" height="44" />
           <h2 class="rl-centertitle rl-centertitle-idle">create a redline</h2>
-          <p class="rl-centertext">Add the original and the modified version of a Word document on the left, then press create redline.</p>
-          <p class="rl-centersmall">.docx only, up to 25 MB each</p>
+          <p class="rl-centertext">Add the original and the modified version of a Word or PDF document on the left, then press create redline.</p>
+          <p class="rl-centersmall">.docx or .pdf, up to 25 MB each</p>
         </div>
 
         <div class="rl-center rl-center-loading" id="loading" role="status" hidden>
-          <h2 class="rl-centertitle rl-centertitle-loading">creating redline</h2>
-          <p class="rl-loadingtext">Comparing two documents in your browser</p>
+          <h2 class="rl-centertitle rl-centertitle-loading" id="loading-title">creating redline</h2>
+          <p class="rl-loadingtext" id="loading-subtitle">Comparing two documents in your browser</p>
           <p class="rl-loadingtext" id="create-countdown" aria-hidden="true"></p>
+          <div class="rl-ocrbox" id="loading-ocr-notice" hidden>
+            <p class="rl-loadingtext" id="loading-ocr-text"></p>
+            <p class="rl-loadingtext rl-loadingadvisory" id="loading-ocr-advisory" hidden></p>
+          </div>
+          <div class="rl-progwrap" id="loading-progress-wrap" hidden>
+            <p class="rl-loadingtext rl-proglabel" id="loading-progress-label"></p>
+            <div class="rl-progbar" id="loading-progressbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div class="rl-progfill" id="loading-progressbar-fill"></div>
+            </div>
+          </div>
+          <p class="rl-loadingtext" id="loading-visual-progress" hidden></p>
+          <button class="rl-btn rl-outline rl-cancelbtn" id="create-cancel" type="button" hidden>Cancel</button>
         </div>
 
         <div class="rl-center" id="withheld" hidden>

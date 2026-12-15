@@ -196,7 +196,21 @@ function inReadingOrder<T extends { piece: number; block: number }>(order: T[], 
 }
 
 export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
-  if (!(bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) throw new PdfError('The file is not a PDF.');
+  const limit = Math.min(bytes.length, 1024);
+  let hasHeader = false;
+  for (let i = 0; i <= limit - 5; i++) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      hasHeader = true;
+      break;
+    }
+  }
+  if (!hasHeader) throw new PdfError('The file is not a PDF.');
   const task = pdfjs.getDocument({ data: bytes.slice(), disableFontFace: true, useSystemFonts: false, verbosity: 0 });
   let document: pdfjs.PDFDocumentProxy;
   try {

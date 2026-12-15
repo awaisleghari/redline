@@ -1,7 +1,14 @@
 /** The page's refusal of uploads it cannot compare, and its recognition of every kind of existing tracked change (compared as accepted, with a notice). */
 import JSZip from 'jszip';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { hasTrackedChanges, MAX_FILE_BYTES, containsTrackedChanges, refusalFor } from '../../src/app/validate';
+import {
+  estimateOcrRemainingSeconds,
+  fileKindOf,
+  pairKindFor,
+  refusalForMeta,
+} from '../../src/app/validate-meta';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 
@@ -12,6 +19,38 @@ async function docx(body: string, extra: Record<string, string> = {}): Promise<U
   for (const [name, xml] of Object.entries(extra)) zip.file(name, xml);
   return zip.generateAsync({ type: 'uint8array' });
 }
+
+async function samplePdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([612, 792]);
+  page.drawText('Master Services Agreement', { x: 72, y: 720, size: 12, font });
+  return doc.save();
+}
+
+function makeEncryptedPdfBytes(): Uint8Array {
+  // Minimal syntactically valid PDF with /Encrypt dictionary so PDF.js raises PasswordException
+  const header = '%PDF-1.4\n';
+  const obj1 = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+  const obj2 = '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n';
+  const obj3 = '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n';
+  const hex64 = '0123456789ABCDEF'.repeat(4);
+  const obj4 = `4 0 obj\n<< /Filter /Standard /V 1 /R 2 /Length 40 /P -4 /O <${hex64}> /U <${hex64}> >>\nendobj\n`;
+  const bodyParts = [obj1, obj2, obj3, obj4];
+  let offset = header.length;
+  const offsets: number[] = [];
+  for (const part of bodyParts) {
+    offsets.push(offset);
+    offset += part.length;
+  }
+  const xref = [
+    `xref\n0 5\n0000000000 65535 f \n`,
+    ...offsets.map((off) => `${String(off).padStart(10, '0')} 00000 n \n`),
+  ].join('');
+  const trailer = `trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<${hex64.slice(0, 32)}> <${hex64.slice(0, 32)}>] >>\nstartxref\n${offset}\n%%EOF\n`;
+  return new TextEncoder().encode(header + bodyParts.join('') + xref + trailer);
+}
+
 const file = (name: string, bytes: Uint8Array, size = bytes.length) => ({ name, size, bytes: async () => bytes });
 const refusal = async (body: string, extra?: Record<string, string>): Promise<string | undefined> => refusalFor(file('a.docx', await docx(body, extra)), 'original');
 
@@ -62,11 +101,101 @@ describe('uploads: what is refused, and what is recognised', () => {
   it('refuses old, foreign, oversized, empty and unreadable files in plain words, without reading an oversized file', async () => {
     const never = { bytes: async (): Promise<Uint8Array> => { throw new Error('must not be read'); } };
     expect(await refusalFor({ name: 'old.doc', size: 10, ...never }, 'original')).toMatch(/old-format Word file \(\.doc\)/);
-    expect(await refusalFor({ name: 'scan.pdf', size: 10, ...never }, 'modified')).toMatch(/^The modified document is not a Word document/);
-    expect(await refusalFor({ name: 'macro.docm', size: 10, ...never }, 'original')).toMatch(/not a Word document/);
+    expect(await refusalFor({ name: 'notes.txt', size: 10, ...never }, 'modified')).toMatch(/Only \.docx and \.pdf files can be compared\./);
+    expect(await refusalFor({ name: 'macro.docm', size: 10, ...never }, 'original')).toMatch(/Only \.docx and \.pdf files can be compared\./);
     expect(await refusalFor({ name: 'big.docx', size: MAX_FILE_BYTES + 1, ...never }, 'original')).toMatch(/larger than 25 MB/);
-    expect(await refusalFor({ name: 'empty.docx', size: 0, ...never }, 'original')).toMatch(/is empty/);
+    expect(await refusalFor({ name: 'big.pdf', size: MAX_FILE_BYTES + 1, ...never }, 'modified')).toMatch(/larger than 25 MB/);
+    expect(await refusalFor({ name: 'empty.pdf', size: 0, ...never }, 'original')).toMatch(/is empty/);
     expect(await refusalFor(file('fake.docx', new TextEncoder().encode('not a zip')), 'original')).toMatch(/could not be read as a Word document/);
+    expect(await refusalFor(file('fake.pdf', new TextEncoder().encode('not a pdf')), 'original')).toMatch(/could not be read as a PDF file/);
+  });
+
+  it('accepts valid PDFs (including leading junk offset before %PDF-), refuses password-protected PDFs, and routes pairKind', async () => {
+    const validPdf = await samplePdf();
+    expect(refusalForMeta({ name: 'contract.PDF', size: validPdf.length }, 'original')).toBeUndefined();
+    expect(await refusalFor(file('contract.pdf', validPdf), 'original')).toBeUndefined();
+
+    // PDF spec allows up to 1,024 leading bytes before %PDF-
+    const withPrefix = new Uint8Array(validPdf.length + 16);
+    withPrefix.set(new TextEncoder().encode('JUNK-HEADER-123\n'), 0);
+    withPrefix.set(validPdf, 16);
+    expect(await refusalFor(file('prefixed.pdf', withPrefix), 'modified')).toBeUndefined();
+
+    const encrypted = makeEncryptedPdfBytes();
+    expect(await refusalFor(file('locked.pdf', encrypted), 'original')).toBe(
+      'The original is password-protected. Please save an unlocked PDF copy and upload that.',
+    );
+    expect(await refusalFor(file('locked.pdf', encrypted), 'modified')).toBe(
+      'The modified document is password-protected. Please save an unlocked PDF copy and upload that.',
+    );
+
+    // Owner-password-only encrypted PDF (empty user password opens cleanly in PDF.js) must still be refused:
+    const { createHash } = await import('node:crypto');
+    const pad = Uint8Array.from([
+      0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
+      0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
+    ]);
+    const rc4 = (key: Uint8Array, input: Uint8Array): Uint8Array => {
+      const s = Array.from({ length: 256 }, (_, i) => i);
+      let j = 0;
+      for (let i = 0; i < 256; i++) {
+        j = (j + s[i]! + key[i % key.length]!) & 0xff;
+        [s[i], s[j]] = [s[j]!, s[i]!];
+      }
+      const out = new Uint8Array(input.length);
+      let i = 0;
+      j = 0;
+      for (let k = 0; k < input.length; k++) {
+        i = (i + 1) & 0xff;
+        j = (j + s[i]!) & 0xff;
+        [s[i], s[j]] = [s[j]!, s[i]!];
+        out[k] = input[k]! ^ s[(s[i]! + s[j]!) & 0xff]!;
+      }
+      return out;
+    };
+    const fileId = Uint8Array.from({ length: 16 }, (_, idx) => idx + 1);
+    const ownerHash = new Uint8Array(32).fill(0x41);
+    const pVal = new Uint8Array(4);
+    new DataView(pVal.buffer).setInt32(0, -4, true);
+    const encKey = createHash('md5').update(pad).update(ownerHash).update(pVal).update(fileId).digest().subarray(0, 5);
+    const userHash = rc4(encKey, pad);
+    const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const h = '%PDF-1.4\n';
+    const parts = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n',
+      `4 0 obj\n<< /Filter /Standard /V 1 /R 2 /Length 40 /P -4 /O <${toHex(ownerHash)}> /U <${toHex(userHash)}> >>\nendobj\n`,
+    ];
+    let pos = h.length;
+    const offs: number[] = [];
+    for (const part of parts) {
+      offs.push(pos);
+      pos += part.length;
+    }
+    const xref = ['xref\n0 5\n0000000000 65535 f \n', ...offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`)].join('');
+    const ownerLocked = new TextEncoder().encode(
+      `${h}${parts.join('')}${xref}trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<${toHex(fileId)}> <${toHex(fileId)}>] >>\nstartxref\n${pos}\n%%EOF\n`,
+    );
+    expect(await refusalFor(file('owner-locked.pdf', ownerLocked), 'original')).toBe(
+      'The original is password-protected. Please save an unlocked PDF copy and upload that.',
+    );
+
+    expect(fileKindOf('a.DOCX')).toBe('docx');
+    expect(fileKindOf('b.pdf')).toBe('pdf');
+    expect(fileKindOf('c.doc')).toBeUndefined();
+
+    expect(pairKindFor('docx', 'docx')).toBe('docx-docx');
+    expect(pairKindFor('pdf', 'pdf')).toBe('pdf-pdf');
+    expect(pairKindFor('docx', 'pdf')).toBe('word-pdf');
+    expect(pairKindFor('pdf', 'docx')).toBe('word-pdf');
+  });
+
+  it('calibrates OCR remaining ETA from 12s/page baseline to running average', () => {
+    expect(estimateOcrRemainingSeconds(0, 5, 0)).toBe(60);
+    expect(estimateOcrRemainingSeconds(1, 5, 10_000)).toBe(40);
+    expect(estimateOcrRemainingSeconds(2, 5, 16_000)).toBe(24);
+    expect(estimateOcrRemainingSeconds(5, 5, 40_000)).toBe(0);
   });
 
   it('validates structure, tracked changes, and mainTextSize selectively without decompressing media parts', async () => {

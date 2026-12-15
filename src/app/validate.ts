@@ -5,7 +5,8 @@
  */
 import { listZipEntries, unzip } from '../common/zip';
 import { partHasTrackedChanges } from '../producer/accept-changes';
-import { invalidDocxMessage, MAX_FILE_BYTES, refusalForMeta, TRACKED_NOTICE } from './validate-meta';
+import { inspectPdfUpload } from './upload-inspect';
+import { fileKindOf, invalidDocxMessage, MAX_FILE_BYTES, refusalForMeta, TRACKED_NOTICE } from './validate-meta';
 
 export { MAX_FILE_BYTES, TRACKED_NOTICE };
 
@@ -14,9 +15,15 @@ export async function refusalFor(file: { name: string; size: number; bytes: () =
   const quick = refusalForMeta(file, role);
   if (quick) return quick;
 
+  const bytes = await file.bytes();
+  if (fileKindOf(file.name) === 'pdf') {
+    const inspected = await inspectPdfUpload(bytes, role);
+    return inspected.valid ? undefined : inspected.refusal;
+  }
+
   let names: string[];
   try {
-    names = await listZipEntries(await file.bytes());
+    names = await listZipEntries(bytes);
   } catch {
     return invalidDocxMessage(role);
   }

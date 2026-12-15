@@ -8,17 +8,23 @@ hidden: yes
 icon: lock
 -->
 <h2 id="pv-compare">When you compare</h2>
-<p>Both documents are read and compared inside your browser. They are not uploaded, and nothing about them is sent anywhere.</p>
+<p>Both documents are read and compared inside your browser. Neither your Word documents nor your PDFs are uploaded for comparison, and nothing about them is sent anywhere.</p>
+
+<h2 id="pv-ocr">When a PDF contains scanned pages</h2>
+<p>Born-digital PDFs need zero extra downloads. If a PDF has scanned image pages, <code>redline</code> fetches its small deterministic offline OCR models once (~29.7 MB) from this same site, caches them in your browser for future visits, and scans only the scanned pages inside a local browser worker. No image or text leaves your computer.</p>
 
 <h2 id="pv-pdf">When you make a PDF</h2>
-<p>This is the one exception. The static redline is sent to the redline server to be converted into a PDF, and it is deleted there immediately afterwards. Nothing about it is kept. The Word downloads never leave your browser. The PDF of the changed pages only is cut from that PDF inside your browser: nothing more is sent to make it.</p>
+<ul>
+  <li><b>PDF-to-PDF and Word-to-PDF:</b> all four exports (Flowing Redline PDF, Changed-Pages PDF, Annotated Original PDF, and Static Word Redline) are built and verified 100% locally in your browser. Nothing is uploaded at any point.</li>
+  <li><b>Word-to-Word:</b> making the full PDF is the one server step — the already-checked static Word redline is sent once to the sandboxed converter container and deleted immediately afterwards. Word downloads and the changed-pages cut always stay in your browser.</li>
+</ul>
 
 <h2 id="pv-fonts">Fonts</h2>
 <p>The redline is shown in the document's own fonts. If your computer lacks one of them, the page fetches an open look-alike font from the redline site itself (never from anywhere else). That request names the font file, for example the stand-in for Calibri, and nothing else: no text, no file name, nothing from the document.</p>
 
 <h2 id="pv-else">Everything else</h2>
 <ul>
-  <li>No AI is used, so no document is ever sent to an AI service.</li>
+  <li>No AI is used, and no external API is ever called with document content.</li>
   <li>There is no account and nothing to sign in to.</li>
   <li><span class="doc-muted">[Confirm: does the site use analytics or cookies? Say so here either way.]</span></li>
 </ul>
