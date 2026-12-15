@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "copy-wasm": "node scripts/copy-wasm.mjs",
+    "build:pdf-wasm": "node scripts/build-pdf-wasm.mjs",
     "predev": "npm run copy-wasm",
     "prebuild": "npm run copy-wasm",
     "typecheck": "tsc --noEmit && tsc --noEmit -p worker",

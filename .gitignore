@@ -24,3 +24,7 @@ owner-checks/
 # Python bytecode caches
 __pycache__/
 *.pyc
+
+# Rust build artifacts inside crates/
+crates/**/target/
+
