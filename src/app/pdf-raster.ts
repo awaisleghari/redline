@@ -7,6 +7,7 @@ import * as pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 
 // Run PDF.js's parser without spawning a separate PDF.js worker URL outside our bundle.
 (globalThis as unknown as { pdfjsWorker: unknown }).pdfjsWorker = pdfWorker;
+export { pdfjs };
 
 export interface RenderedPdfPage {
   page: number;
