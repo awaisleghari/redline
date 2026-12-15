@@ -2,12 +2,12 @@
 
 > **Purpose:** Self-contained recovery & handoff file for any fresh agent session picking up Phase 1 (Stage 2C) after an allowance/quota pause or VM reset. Contains exact committed state, verified test numbers, all architectural rulings, deferred minor items to triage, and exact copy-paste resume steps.
 
-- **Paused At:** **PR A (`phase1-rust-wasm-core`) — Tasks 1, 2 & 3 complete, individually reviewed, and verified (`34b1a82`); paused right when `PR A Whole-Branch Reviewer` hit `Individual quota reached` before opening PR A.**
+- **Current Status:** **PR A (`phase1-rust-wasm-core`) — Tasks 1, 2 & 3 complete, individually reviewed, and verified (`34b1a82`); PR [#52](https://github.com/awaisleghari/redline/pull/52) opened and awaiting owner merge approval.**
 - **Approved Design Spec:** [`docs/superpowers/specs/2026-12-08-phase1-pdf-compare-design.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/specs/2026-12-08-phase1-pdf-compare-design.md) (`9eec571`)
 - **Stage 2C Implementation Plan:** [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) (`56907a7`)
 - **Stage 2A Spike Reference:** Branch `spike/phase1-pdf-compare` (`2d197fa`) — [`spike/BENCHMARK_REPORT.md`](file:///home/antigravity/awaisleghari/redline/spike/BENCHMARK_REPORT.md) & [`spike/pdf-inspector-cid-space-fix.patch`](file:///home/antigravity/awaisleghari/redline/spike/pdf-inspector-cid-space-fix.patch)
 - **Active Branch:** `phase1-rust-wasm-core` (pushed to `origin/phase1-rust-wasm-core`)
-- **Exact Next Step When Allowance Refreshes:** Run the final **PR A Whole-Branch Review** (and any fix wave if needed), open **PR A** against `main` via `gh pr create` (**wait for owner approval before merging**), then execute **PR B → PR C → PR D** per the plan.
+- **Exact Next Step:** Merge PR [#52](https://github.com/awaisleghari/redline/pull/52) once approved by the owner, then branch `phase1-client-ocr` from updated `origin/main` and execute **PR B (Tasks 4–5) → PR C (Tasks 6–8) → PR D (Tasks 9–12)** per the plan.
 
 ---
 
@@ -15,7 +15,7 @@
 
 | PR | Branch | Tasks | Status | PR URL | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **PR A** | `phase1-rust-wasm-core` | Tasks 1–3 | **Code & Tests Done; Paused at Whole-Branch Review (quota)** | _Not opened yet_ | `public/pdf-wasm/pdf_compare_wasm_bg.wasm` = `6,366,053` B (`6.07 MiB`) |
+| **PR A** | `phase1-rust-wasm-core` | Tasks 1–3 | **Opened — awaiting owner merge approval** | [#52](https://github.com/awaisleghari/redline/pull/52) | `public/pdf-wasm/pdf_compare_wasm_bg.wasm` = `6,366,053` B (`6.07 MiB`) |
 | **PR B** | `phase1-client-ocr` | Tasks 4–5 | Pending PR A merge | _TBD_ | Offline ORT WASM (`14.16 MiB`) + `PP-OCRv6 Small` lazy Cache API worker |
 | **PR C** | `phase1-checker-and-exporters` | Tasks 6–8 | Pending PR B merge | _TBD_ | Local exporters + Independent Checker + `flow.ts` gating |
 | **PR D** | `phase1-workspace-ui` | Tasks 9–12 | Pending PR C merge | _TBD_ | Visual Pixel Diff + Dual Viewer + Docs + Playwright E2E |
@@ -83,10 +83,8 @@
    git status --short   # expect only untracked `spike/` (never stage `spike/`)
    git log -n 8 --oneline
    ```
-2. **Finish PR A (~15 min):**
-   - Generate the PR A whole-branch diff package (`git diff $(git merge-base origin/main HEAD)..HEAD`, excluding `.wasm`, `crates/vendor/pdf-inspector/external/**`, and `Cargo.lock` from inline diff while keeping `--stat`) and run one **PR A Whole-Branch Reviewer** (`research` subagent) triaging the deferred Minors above + checking full spec alignment.
-   - If the reviewer asks for fixes (e.g., negative `page_h` clamp guard), fix via a subagent, run one scoped re-review, and re-run `cargo test --manifest-path crates/redline-pdf-core/Cargo.toml && npm run build:pdf-wasm && npm run typecheck && npm test && npm run build`.
-   - Update this file, commit & push `phase1-rust-wasm-core`, and run `gh pr create --base main --head phase1-rust-wasm-core` with a plain-English summary (including the `< 25 MiB` `.wasm` check, test counts, and before/after benchmark numbers). **Wait for owner approval before merging PR A.**
+2. **PR A ([#52](https://github.com/awaisleghari/redline/pull/52)) — Opened & Awaiting Owner Merge Approval:**
+   - Tasks 1–3 each passed independent spec & quality review (`0` Critical, `0` Important remaining), `get_inheritable_box` already normalizes inverted page bounds, and the full `cargo test` + `npm run typecheck` + `npm test` + `npm run build` suite passed on `34b1a82` (only this markdown checkpoint changed afterward). **Wait for owner approval before merging PR #52 to `main`.**
 3. **Continue to PR B (`phase1-client-ocr`: Tasks 4–5) after owner approves/merges PR A:**
    - Branch cleanly from updated `main`: `git fetch origin main && git checkout -b phase1-client-ocr origin/main`
    - Follow [`docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md`](file:///home/antigravity/awaisleghari/redline/docs/superpowers/plans/2026-12-08-phase1-pdf-compare.md) using `superpowers:subagent-driven-development`.
