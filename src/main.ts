@@ -5,10 +5,17 @@
  * hands back a file only when the independent Checker has passed it, and this
  * page offers for download, and shows in the viewer, only files it was handed.
  */
-import { ProducerError, runChangedPages, runComparison, runPdf, runPdfComparison, type FlowResult, type PdfFlowResult } from './app/flow';
+import { ProducerError, runAnnotatedOriginalPdf, runChangedPages, runComparison, runPdf, runPdfComparison, type FlowResult, type PdfFlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
 import { renderPdfPagesToRgba } from './app/pdf-raster';
+import { renderFlowingRedlineView, type StopPageHint } from './app/pdf-flowing-view';
+import {
+  OriginalPagesView,
+  defaultVisualDiffEnabled,
+  resolvePhase1Banner,
+  resolvePhase1ExportAvailability,
+} from './app/pdf-original-view';
 import { computeStreamingVisualDiff } from './app/pdf-visual-diff';
 import { buildRedline, clear, contentOf, fit, layOut, measureStopPositions, showPages, type PagesView, type RedlineModel } from './app/redline-view';
 import { inspectPdfUpload } from './app/upload-inspect';
@@ -27,7 +34,7 @@ import { CheckerClient } from './checker/checker-client';
 import { CompareClient } from './producer/compare-client';
 import { PdfCompareClient } from './producer/pdf-compare-client';
 import { PdfOcrClient } from './producer/pdf-ocr-client';
-import type { PdfAnalysis } from './producer/pdf-protocol';
+import type { PdfAnalysis, PdfCompareOutput, VisualDiffBox } from './producer/pdf-protocol';
 
 function element<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -38,7 +45,7 @@ function element<T extends HTMLElement>(id: string): T {
 const setHidden = (id: string, hidden: boolean): void => void document.getElementById(id)!.toggleAttribute('hidden', hidden);
 
 type Role = 'original' | 'modified';
-type Format = 'pdf' | 'pdf-changed' | 'static' | 'tracked';
+type Format = 'pdf' | 'pdf-changed' | 'pdf-annotated' | 'static' | 'tracked';
 type Stage = 'idle' | 'loading' | 'done';
 interface ChosenFile {
   file: File;
@@ -49,7 +56,7 @@ interface ChosenFile {
   pageCount?: number;
 }
 const ROLES = ['original', 'modified'] as const;
-const FORMATS = ['pdf', 'pdf-changed', 'static', 'tracked'] as const;
+const FORMATS = ['pdf', 'pdf-changed', 'pdf-annotated', 'static', 'tracked'] as const;
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_ENDPOINT = '/api/pdf';
 /** The creating screen stays up at least this long, so it does not just flash. */
@@ -99,12 +106,60 @@ interface Released {
   changedPagesOff?: 'withheld' | 'none' | 'unsure';
   /** The redline holds at least one change (as counted on a static redline the Checker passed). */
   hasChanges: boolean;
+  diff?: PdfCompareOutput;
+  visualBoxes?: VisualDiffBox[];
+  ocrPageCount?: number;
+  targetSide?: 'original' | 'modified';
+  targetPdfBytes?: Uint8Array;
+  details?: { originalName: string; modifiedName: string; comparedAt: string; trackedChangesIn?: 'original' | 'modified' };
+  bannerText?: string;
+  annotatedPdf?: Uint8Array;
+  annotatedPdfFailed?: boolean;
 }
 let released: Released | undefined;
 let model: RedlineModel | undefined;
 /** The redline laid out as pages in the viewer, and which of them are shown. */
 let pages: PagesView | undefined;
 let pagesShown: 'all' | 'changed' = 'all';
+let viewMode: 'flowing' | 'original' = 'flowing';
+let visualDiffOn = false;
+let bannerDismissed = false;
+let origStopNow = 0;
+let flowingStopHints: StopPageHint[] = [];
+let originalView: OriginalPagesView | undefined;
+
+const DEFAULT_PDF_NOTE =
+  document.getElementById('pdf-note')?.textContent ??
+  'Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.';
+const PDF_LOCAL_NOTE =
+  'All four files — the Flowing PDF, Changed-Pages PDF, Annotated Original PDF, and Static Word Redline — are created and verified privately in your browser. Nothing is sent to any server.';
+const DEFAULT_FOOTER_COPY =
+  'Compared in your browser. Nothing is uploaded, except to make a PDF, which is deleted at once. No AI is used. ';
+const PDF_LOCAL_FOOTER =
+  'Compared in your browser. Nothing is uploaded — all PDFs and OCR stay on your device. No AI is used. ';
+
+let cachedFooterNode: Node | undefined;
+function setFooterPrivacyText(text: string): void {
+  const foot = document.querySelector<HTMLElement>('.rl-foot');
+  if (!foot) return;
+  if (!cachedFooterNode || !cachedFooterNode.isConnected) {
+    const walker = document.createTreeWalker(foot, NodeFilter.SHOW_TEXT);
+    let cur = walker.nextNode();
+    cachedFooterNode = undefined;
+    while (cur) {
+      if ((cur.textContent ?? '').includes('Compared in your browser.')) {
+        cachedFooterNode = cur;
+        break;
+      }
+      cur = walker.nextNode();
+    }
+  }
+  if (cachedFooterNode) {
+    cachedFooterNode.textContent = text;
+  } else {
+    foot.textContent = text;
+  }
+}
 
 // ---------- small things remembered between visits ----------
 
@@ -209,6 +264,25 @@ function clearResults(): void {
   model = undefined;
   pages = undefined;
   pagesShown = 'all';
+  viewMode = 'flowing';
+  visualDiffOn = false;
+  bannerDismissed = false;
+  origStopNow = 0;
+  flowingStopHints = [];
+  originalView?.destroy();
+  originalView = undefined;
+  doc.hidden = false;
+  setHidden('card-formatting', false);
+  setHidden('card-visual', true);
+  setHidden('paper-switch', false);
+  setHidden('view-mode-switch', true);
+  setHidden('visual-diff-switch', true);
+  setHidden('ocr-visual-banner', true);
+  setHidden('pdf-original-host', true);
+  menuItem('tracked').hidden = false;
+  menuItem('pdf-annotated').hidden = true;
+  element('pdf-note').textContent = DEFAULT_PDF_NOTE;
+  setFooterPrivacyText(DEFAULT_FOOTER_COPY);
   reports = [];
   pdfNote = undefined;
   reportContext = undefined;
@@ -341,12 +415,54 @@ function save(data: Uint8Array | string, type: string, name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-const DOWNLOAD_LABEL: Record<Format, string> = { pdf: 'download pdf', 'pdf-changed': 'download pdf · changed pages', static: 'download word · static', tracked: 'download word · tracked' };
+interface FormatCopy {
+  title: string;
+  sub: string;
+  label: string;
+}
+
+const WORD_FORMAT_COPY: Record<Format, FormatCopy> = {
+  pdf: { title: 'pdf', sub: 'Static redline, ready to share', label: 'download pdf' },
+  'pdf-changed': { title: 'pdf · changed pages', sub: 'Cover page and the pages with changes', label: 'download pdf · changed pages' },
+  'pdf-annotated': { title: 'pdf · annotated original', sub: 'Actual PDF pages marked up in your browser', label: 'download pdf · annotated' },
+  static: { title: 'word · static redline', sub: 'Marked up, no tracked changes', label: 'download word · static' },
+  tracked: { title: 'word · tracked changes', sub: 'Accept or reject each change in Word', label: 'download word · tracked' },
+};
+
+const PHASE1_FORMAT_COPY: Record<Format, FormatCopy> = {
+  pdf: { title: 'pdf · flowing redline', sub: 'Made locally in your browser', label: 'download pdf · flowing' },
+  'pdf-changed': { title: 'pdf · flowing · changed pages', sub: 'Cover page and flowing pages with changes', label: 'download pdf · changed pages' },
+  'pdf-annotated': { title: 'pdf · annotated original', sub: 'Actual PDF pages marked up in your browser', label: 'download pdf · annotated' },
+  static: { title: 'word · static redline', sub: 'Marked up, no tracked changes', label: 'download word · static' },
+  tracked: { title: 'word · tracked changes', sub: 'Accept or reject each change in Word', label: 'download word · tracked' },
+};
+
+const WORD_FORMATS = ['pdf', 'pdf-changed', 'static', 'tracked'] as const;
+const PHASE1_FORMATS = ['pdf', 'pdf-changed', 'pdf-annotated', 'static'] as const;
+
 const menuItem = (which: Format): HTMLButtonElement => menu.querySelector<HTMLButtonElement>(`[data-format="${which}"]`)!;
+const menuItemTitle = (item: HTMLButtonElement): HTMLElement | null => item.querySelector<HTMLElement>('.rl-itemlabel');
+
+function visibleFormats(): readonly Format[] {
+  return released && released.pairKind !== 'docx-docx' ? PHASE1_FORMATS : WORD_FORMATS;
+}
 
 /** A format whose checks failed is not offered. The PDF is made from the static redline, so it needs that one's checks too. */
 function blocked(which: Format): boolean {
   if (!released) return true;
+  if (released.pairKind !== 'docx-docx') {
+    if (which === 'tracked') return true;
+    const avail = resolvePhase1ExportAvailability({
+      hasChanges: released.hasChanges,
+      visualCount: released.visualBoxes?.length ?? 0,
+      hasStaticDocx: !!released.staticRedline,
+      hasFlowingPdf: !!released.pdf && !released.pdfFailed,
+      changedPagesWithheld: released.changedPagesOff !== undefined,
+      annotatedWithheld: released.annotatedPdfFailed,
+    });
+    return !avail[which].enabled;
+  }
+  if (which === 'pdf-annotated') return true;
   if (which === 'tracked') return !released.tracked;
   if (which === 'static') return !released.staticRedline;
   if (which === 'pdf-changed') return !released.staticRedline || released.pdfFailed || !released.hasChanges || released.changedPagesOff !== undefined;
@@ -354,6 +470,22 @@ function blocked(which: Format): boolean {
 }
 /** Why a format is not offered, in a few words. */
 function whyBlocked(which: Format): string {
+  if (released && released.pairKind !== 'docx-docx' && which !== 'tracked') {
+    if (which === 'pdf-changed' && released.changedPagesOff) {
+      if (released.changedPagesOff === 'none') return 'Not offered: no page has a change marked on it';
+      if (released.changedPagesOff === 'unsure') return 'Not offered: text may be missing from the PDF';
+      return 'Not offered: a check failed';
+    }
+    const avail = resolvePhase1ExportAvailability({
+      hasChanges: released.hasChanges,
+      visualCount: released.visualBoxes?.length ?? 0,
+      hasStaticDocx: !!released.staticRedline,
+      hasFlowingPdf: !!released.pdf && !released.pdfFailed,
+      changedPagesWithheld: released.changedPagesOff !== undefined,
+      annotatedWithheld: released.annotatedPdfFailed,
+    });
+    return avail[which].reason ?? 'Not offered: a check failed';
+  }
   if (which === 'pdf-changed' && released?.staticRedline && !released.pdfFailed) {
     if (!released.hasChanges) return 'Not offered: the redline has no changes';
     if (released.changedPagesOff === 'none') return 'Not offered: no page has a change marked on it';
@@ -362,31 +494,51 @@ function whyBlocked(which: Format): string {
   return 'Not offered: a check failed';
 }
 /** The format the main button downloads: the remembered one, or the first that is offered. */
-const offered = (): Format | undefined => (!blocked(format) ? format : FORMATS.find((which) => !blocked(which)));
+const offered = (): Format | undefined => {
+  const allowed = visibleFormats();
+  return allowed.includes(format) && !blocked(format) ? format : allowed.find((which) => !blocked(which));
+};
 
 let makingPdf = false;
 let cuttingPages = false;
+let annotatingPdf = false;
 function renderExport(): void {
+  const isPhase1 = !!released && released.pairKind !== 'docx-docx';
+  const copyMap = isPhase1 ? PHASE1_FORMAT_COPY : WORD_FORMAT_COPY;
+  menuItem('tracked').hidden = isPhase1;
+  menuItem('pdf-annotated').hidden = !isPhase1;
+  element('pdf-note').textContent = isPhase1 ? PDF_LOCAL_NOTE : DEFAULT_PDF_NOTE;
+  setFooterPrivacyText(isPhase1 ? PDF_LOCAL_FOOTER : DEFAULT_FOOTER_COPY);
+
   const current = offered();
   for (const which of FORMATS) {
     const item = menuItem(which);
     const sub = item.querySelector<HTMLElement>('.rl-itemsub')!;
+    const titleEl = menuItemTitle(item);
+    if (titleEl) titleEl.textContent = copyMap[which].title;
+    sub.dataset.sub = copyMap[which].sub;
     item.disabled = blocked(which);
     item.setAttribute('aria-checked', String(which === current));
     sub.textContent = blocked(which) ? whyBlocked(which) : sub.dataset.sub!;
   }
   downloadButton.disabled = !current || running || validating > 0;
   moreButton.disabled = running || validating > 0;
-  setHidden('download-icon', makingPdf || cuttingPages);
-  setHidden('download-spinner', !(makingPdf || cuttingPages));
-  element('download-label').textContent = makingPdf ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}` : cuttingPages ? 'preparing changed pages' : DOWNLOAD_LABEL[current ?? format];
+  setHidden('download-icon', makingPdf || cuttingPages || annotatingPdf);
+  setHidden('download-spinner', !(makingPdf || cuttingPages || annotatingPdf));
+  element('download-label').textContent = makingPdf
+    ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}`
+    : cuttingPages
+      ? 'preparing changed pages'
+      : annotatingPdf
+        ? 'preparing annotated pdf'
+        : copyMap[current ?? format].label;
   downloadButton.dataset.format = current ?? '';
 }
 
 function openMenu(): void {
   menu.hidden = false;
   moreButton.setAttribute('aria-expanded', 'true');
-  const items = FORMATS.map(menuItem).filter((item) => !item.disabled);
+  const items = visibleFormats().map(menuItem).filter((item) => !item.disabled);
   (items.find((item) => item.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
 }
 function closeMenu(returnFocus: boolean): void {
@@ -400,7 +552,7 @@ document.addEventListener('click', (event) => {
   if (!menu.hidden && !menu.contains(event.target as Node) && !moreButton.contains(event.target as Node)) closeMenu(false);
 });
 menu.addEventListener('keydown', (event) => {
-  const items = FORMATS.map(menuItem).filter((item) => !item.disabled);
+  const items = visibleFormats().map(menuItem).filter((item) => !item.disabled);
   const at = items.indexOf(document.activeElement as HTMLButtonElement);
   if (event.key === 'Escape') closeMenu(true);
   else if (event.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
@@ -437,7 +589,7 @@ const PDF_NOTE = 'Some text of the redline may be missing from this PDF. It was 
 async function makePdf(): Promise<void> {
   const current = released;
   const staticRedline = current?.staticRedline;
-  if (!current || !staticRedline || running || validating > 0 || current.pdf || current.pdfFailed) return;
+  if (!current || current.pairKind !== 'docx-docx' || !staticRedline || running || validating > 0 || current.pdf || current.pdfFailed) return;
   running = true;
   makingPdf = true;
   render();
@@ -586,10 +738,95 @@ function startPdfClock(): () => void {
   };
 }
 
+async function makeAnnotatedPdf(): Promise<void> {
+  const current = released;
+  if (
+    !current ||
+    current.pairKind === 'docx-docx' ||
+    !current.targetPdfBytes ||
+    !current.diff ||
+    !current.details ||
+    running ||
+    validating > 0 ||
+    current.annotatedPdf ||
+    current.annotatedPdfFailed
+  ) {
+    return;
+  }
+  running = true;
+  annotatingPdf = true;
+  render();
+  renderExport();
+  pdfStatus.dataset.state = 'working';
+  pdfStatus.textContent = 'Preparing the annotated original PDF in your browser.';
+  try {
+    const { buildAnnotatedOriginalPdf } = await import('./producer/local-exporters');
+    const visualCount = current.pairKind === 'pdf-pdf' ? (current.visualBoxes?.length ?? 0) : undefined;
+    const made = await runAnnotatedOriginalPdf(
+      current.targetPdfBytes,
+      current.diff,
+      current.visualBoxes ?? [],
+      current.details,
+      {
+        buildAnnotated: (targetPdf, diff, visualBoxes, meta) =>
+          buildAnnotatedOriginalPdf(targetPdf, diff, visualBoxes, meta),
+        checkAnnotated: (input) => checker.checkAnnotatedOriginalPdf(input),
+      },
+      { targetSide: current.targetSide, visualChangeCount: visualCount },
+    );
+    if (released !== current) return;
+    reports = [...reports.filter((report) => report.output !== 'annotated-original-pdf'), made.report];
+    showReport('annotated', made.report);
+    setHidden('group-annotated', false);
+    refreshReportLink();
+    renderChecksSummary();
+    if (made.file) {
+      current.annotatedPdf = made.file;
+      pdfStatus.dataset.state = 'done';
+      pdfStatus.textContent = 'The annotated original PDF is ready.';
+    } else {
+      current.annotatedPdfFailed = true;
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent =
+        'The annotated original PDF was withheld, because a check on it failed (see the checks).';
+      setChecksOpen(true);
+    }
+  } catch (error) {
+    if (released === current) {
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = `Something went wrong while making the annotated PDF. (${error instanceof Error ? error.message : String(error)})`;
+    }
+  } finally {
+    running = false;
+    annotatingPdf = false;
+    render();
+    renderExport();
+  }
+}
+
 downloadButton.addEventListener('click', async () => {
   const which = offered();
   const current = released;
   if (!which || !current || running || validating > 0) return;
+  if (current.pairKind !== 'docx-docx') {
+    if (which === 'static' && current.staticRedline) save(current.staticRedline, DOCX, 'redline-static.docx');
+    else if (which === 'pdf' && current.pdf) save(current.pdf, 'application/pdf', 'redline-flowing.pdf');
+    else if (which === 'pdf-changed') {
+      if (current.pdf && current.changedPagesOff === 'unsure') {
+        pdfStatus.dataset.state = 'note';
+        pdfStatus.textContent = 'The PDF of the changed pages is not offered.';
+        renderExport();
+        return;
+      }
+      if (current.pdf && !current.changedPages) await makeChangedPages();
+      if (released === current && current.changedPages) save(current.changedPages, 'application/pdf', 'redline-changed-pages.pdf');
+    } else if (which === 'pdf-annotated') {
+      if (!current.annotatedPdf) await makeAnnotatedPdf();
+      if (released === current && current.annotatedPdf) save(current.annotatedPdf, 'application/pdf', 'redline-annotated-original.pdf');
+    }
+    return;
+  }
+
   if (which === 'tracked' && current.tracked) save(current.tracked, DOCX, 'redline-tracked-changes.docx');
   else if (which === 'static' && current.staticRedline) save(current.staticRedline, DOCX, 'redline-static.docx');
   else if (which === 'pdf') {
@@ -710,9 +947,28 @@ let steeringTo = 0;
 const pageScrolls = (): boolean => viewer.scrollHeight <= viewer.clientHeight + 1;
 const stopElements = (n: number): HTMLElement[] => Array.from(contentOf(doc).querySelectorAll<HTMLElement>(`[data-chg="${n}"]`)).filter((part) => !part.closest('[hidden]'));
 
+function activeStopsTotal(): number {
+  if (released && released.pairKind !== 'docx-docx') {
+    if (viewMode === 'original') return originalView?.getStopsCount() ?? 0;
+    if (model?.stops) return model.stops;
+    return originalView?.getStopsCount() ?? 0;
+  }
+  return model?.stops ?? 0;
+}
+
 function renderCounter(): void {
-  const total = model?.stops ?? 0;
-  counter.textContent = `${total ? stopNow : 0} / ${total}`;
+  const total = activeStopsTotal();
+  let current = 0;
+  if (total > 0) {
+    if (released && released.pairKind !== 'docx-docx' && viewMode === 'original') {
+      current = Math.min(origStopNow, total);
+    } else if (model?.stops) {
+      current = stopNow;
+    } else {
+      current = 0;
+    }
+  }
+  counter.textContent = `${current} / ${total}`;
   element<HTMLButtonElement>('prev-change').disabled = !total;
   element<HTMLButtonElement>('next-change').disabled = !total;
 }
@@ -723,6 +979,25 @@ function renderRing(): void {
 }
 
 function step(by: number): void {
+  if (released && released.pairKind !== 'docx-docx' && (viewMode === 'original' || !model?.stops)) {
+    const visualTotal = originalView?.getStopsCount() ?? 0;
+    if (!visualTotal || !originalView) return;
+    if (viewMode !== 'original') {
+      viewMode = 'original';
+      origStopNow = 0;
+      syncViewerModeUi();
+    }
+    origStopNow =
+      origStopNow <= 0
+        ? by > 0
+          ? 1
+          : visualTotal
+        : ((origStopNow - 1 + by + visualTotal) % visualTotal) + 1;
+    originalView.focusStop(origStopNow, true);
+    renderCounter();
+    return;
+  }
+
   const total = model?.stops ?? 0;
   if (!total) return;
   stopNow = ((stopNow - 1 + by + total) % total) + 1;
@@ -753,11 +1028,19 @@ element('next-change').addEventListener('click', () => step(1));
 /** The reader scrolled by hand: the counter follows to the change nearest the top third of the view. No ring until an arrow is pressed. */
 let scrollQueued = false;
 function onScroll(): void {
-  if (steering || scrollQueued || !model?.stops || viewer.hidden) return;
+  if (
+    steering ||
+    scrollQueued ||
+    !model?.stops ||
+    viewer.hidden ||
+    (released && released.pairKind !== 'docx-docx' && viewMode === 'original')
+  ) {
+    return;
+  }
   scrollQueued = true;
   requestAnimationFrame(() => {
     scrollQueued = false;
-    if (steering || !model?.stops) return;
+    if (steering || !model?.stops || (released && released.pairKind !== 'docx-docx' && viewMode === 'original')) return;
     const total = model.stops;
     const whole = pageScrolls();
     const origin = whole ? -window.scrollY : viewer.getBoundingClientRect().top - viewer.scrollTop;
@@ -794,6 +1077,18 @@ function applyPaper(): void {
 
 /** Which pages are shown, and on what paper. */
 function applyView(): void {
+  if (released && released.pairKind !== 'docx-docx' && viewMode === 'original' && originalView) {
+    const summary = originalView.getPagesSummary();
+    const some = summary.changed > 0;
+    if (!some) pagesShown = 'all';
+    element('pages-all').setAttribute('aria-pressed', String(pagesShown === 'all'));
+    element('pages-changed').setAttribute('aria-pressed', String(pagesShown === 'changed'));
+    element<HTMLButtonElement>('pages-changed').disabled = !some;
+    element('pages-changed-label').textContent = some ? `changed pages · ${summary.changed} of ${summary.total}` : 'changed pages';
+    originalView.setPagesShown(pagesShown);
+    return;
+  }
+
   const some = !!pages?.changed.length;
   if (!some) pagesShown = 'all';
   element('pages-all').setAttribute('aria-pressed', String(pagesShown === 'all'));
@@ -807,9 +1102,60 @@ function applyView(): void {
   positions = undefined;
   renderRing();
 }
+
+function syncViewerModeUi(): void {
+  const isPhase1 = !!released && released.pairKind !== 'docx-docx';
+  const isPdfPdf = released?.pairKind === 'pdf-pdf';
+  if (!isPhase1) {
+    setHidden('view-mode-switch', true);
+    setHidden('visual-diff-switch', true);
+    setHidden('ocr-visual-banner', true);
+    setHidden('pdf-original-host', true);
+    doc.hidden = false;
+    setHidden('paper-switch', false);
+    applyView();
+    fit(doc);
+    renderCounter();
+    return;
+  }
+
+  setHidden('view-mode-switch', false);
+  setHidden('visual-diff-switch', !(isPdfPdf && viewMode === 'original'));
+  const vCount = released?.visualBoxes?.length ?? 0;
+  element('visual-diff-label').textContent = vCount > 0 ? `visual diff on · ${vCount}` : 'visual diff on';
+  element('view-flowing').setAttribute('aria-pressed', String(viewMode === 'flowing'));
+  element('view-original').setAttribute('aria-pressed', String(viewMode === 'original'));
+  element('visual-diff-off').setAttribute('aria-pressed', String(!visualDiffOn));
+  element('visual-diff-on').setAttribute('aria-pressed', String(visualDiffOn));
+
+  const bannerText = released?.bannerText;
+  const showBanner = viewMode === 'flowing' && !!bannerText && !bannerDismissed;
+  if (bannerText) {
+    element('ocr-visual-banner-text').textContent = bannerText;
+  }
+  setHidden('ocr-visual-banner', !showBanner);
+
+  doc.hidden = viewMode !== 'flowing';
+  setHidden('pdf-original-host', viewMode !== 'original');
+  setHidden('paper-switch', viewMode !== 'flowing');
+  applyView();
+  if (viewMode === 'flowing') {
+    fit(doc);
+  } else {
+    originalView?.refresh();
+  }
+  renderCounter();
+}
+
 for (const [id, value] of [['pages-all', 'all'], ['pages-changed', 'changed']] as const) {
   element(id).addEventListener('click', () => {
     if (pagesShown === value) return;
+    if (released && released.pairKind !== 'docx-docx' && viewMode === 'original') {
+      pagesShown = value;
+      applyView();
+      originalView?.refresh();
+      return;
+    }
     // The change the reader is at stays where it is on the screen, as far as the pages allow.
     const anchor = stopElements(stopNow)[0];
     const before = anchor?.getBoundingClientRect().top;
@@ -829,6 +1175,51 @@ for (const [id, value] of [['page-dark', 'dark'], ['page-light', 'light']] as co
     applyPaper();
   });
 }
+
+function switchToOriginalView(): void {
+  if (!released || released.pairKind === 'docx-docx') return;
+  const hint = flowingStopHints.find((h) => h.stop === stopNow);
+  viewMode = 'original';
+  syncViewerModeUi();
+  if (hint) {
+    originalView?.focusPage(hint);
+  } else if (originalView && !model?.stops && originalView.getStopsCount() > 0) {
+    origStopNow = 1;
+    originalView.focusStop(1, true);
+    renderCounter();
+  } else {
+    viewer.scrollTop = 0;
+  }
+}
+
+element('view-flowing').addEventListener('click', () => {
+  if (!released || released.pairKind === 'docx-docx' || viewMode === 'flowing') return;
+  viewMode = 'flowing';
+  syncViewerModeUi();
+  viewer.scrollTop = 0;
+});
+element('view-original').addEventListener('click', () => {
+  if (viewMode === 'original') return;
+  switchToOriginalView();
+});
+element('banner-view-original').addEventListener('click', () => {
+  switchToOriginalView();
+});
+element('banner-dismiss').addEventListener('click', () => {
+  bannerDismissed = true;
+  setHidden('ocr-visual-banner', true);
+});
+for (const [id, on] of [['visual-diff-off', false], ['visual-diff-on', true]] as const) {
+  element(id).addEventListener('click', () => {
+    if (!released || released.pairKind !== 'pdf-pdf' || visualDiffOn === on) return;
+    visualDiffOn = on;
+    originalView?.setVisualDiffOn(on);
+    const origTotal = originalView?.getStopsCount() ?? 0;
+    if (origStopNow > origTotal) origStopNow = origTotal;
+    syncViewerModeUi();
+  });
+}
+
 // Pages are shown at their real size, and shrink to fit a viewer narrower than a page.
 new ResizeObserver(() => fit(doc)).observe(viewer);
 
@@ -915,13 +1306,15 @@ function setLoadingProgress(percent: number, label: string): void {
   element('loading-progressbar-fill').style.width = `${clamped}%`;
 }
 
-function showPhase1Result(
+async function showPhase1Result(
   result: PdfFlowResult,
   pairKind: Exclude<PairKind, 'docx-docx'>,
-  names: { originalName: string; modifiedName: string },
+  originalBytes: Uint8Array,
+  modifiedBytes: Uint8Array,
+  details: { originalName: string; modifiedName: string; comparedAt: string; trackedChangesIn?: 'original' | 'modified' },
   when: Date,
-): void {
-  reportContext = { ...names, when };
+): Promise<void> {
+  reportContext = { originalName: details.originalName, modifiedName: details.modifiedName, when };
   reports = [result.report];
   showReport('pdfcompare', result.report);
   setHidden('group-static', true);
@@ -934,6 +1327,8 @@ function showPhase1Result(
     released = undefined;
     model = undefined;
     clear(doc);
+    originalView?.destroy();
+    originalView = undefined;
     element('withheld-title').textContent = 'redline withheld';
     viewerMessage.textContent =
       result.report.checks.find((c) => !c.passed)?.failure?.message ??
@@ -944,30 +1339,112 @@ function showPhase1Result(
   const rel = result.released;
   const counts = rel.diff.counts;
   const totalChanges = counts.insertions + counts.deletions + counts.moves;
+  const ocrPageCount = rel.ocrAudit.original.length + rel.ocrAudit.modified.length;
+  const visualCount = rel.visualBoxes.length;
+  const targetPdfBytes = rel.targetSide === 'modified' ? modifiedBytes : originalBytes;
+
   released = {
     pairKind,
     staticRedline: rel.staticDocx,
     pdf: rel.flowingPdf,
     pdfFailed: false,
     hasChanges: totalChanges > 0,
+    diff: rel.diff,
+    visualBoxes: rel.visualBoxes,
+    ocrPageCount,
+    targetSide: rel.targetSide,
+    targetPdfBytes,
+    details,
+    bannerText: resolvePhase1Banner({ textChanges: totalChanges, visualCount, ocrPageCount }),
   };
+
   const insertCell = document.querySelector('#summary [data-count="insertions"]');
   const deleteCell = document.querySelector('#summary [data-count="deletions"]');
   const moveCell = document.querySelector('#summary [data-count="moves"]');
+  const visualCell = document.querySelector('#summary [data-count="visual"]');
   if (insertCell) insertCell.textContent = String(counts.insertions);
   if (deleteCell) deleteCell.textContent = String(counts.deletions);
   if (moveCell) moveCell.textContent = String(counts.moves);
+  if (visualCell) visualCell.textContent = String(visualCount);
   element('changes-total').textContent = String(totalChanges);
+  setHidden('card-formatting', true);
+  setHidden('card-visual', pairKind !== 'pdf-pdf');
 
-  // Full Dual Interactive Viewer is wired in Task 11; keep counts/checks/exports accurate here.
-  model = {
-    css: '',
-    body: document.createElement('div'),
-    stops: 0,
-    fonts: [],
-    characters: 0,
-  };
-  clear(doc);
+  viewMode = 'flowing';
+  visualDiffOn = defaultVisualDiffEnabled(pairKind, visualCount);
+  pagesShown = 'all';
+  bannerDismissed = false;
+  origStopNow = 0;
+
+  try {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    viewer.hidden = false;
+    viewer.classList.add('is-measuring');
+    try {
+      const flowing = await renderFlowingRedlineView(
+        doc,
+        rel.diff,
+        {
+          originalName: details.originalName,
+          modifiedName: details.modifiedName,
+          comparedAt: details.comparedAt,
+          trackedChangesIn: details.trackedChangesIn,
+          visualChangeCount: pairKind === 'pdf-pdf' ? visualCount : undefined,
+        },
+        {
+          visualCount: pairKind === 'pdf-pdf' ? visualCount : undefined,
+          onInspectOriginalPage: (hint) => {
+            if (!released || released.pairKind === 'docx-docx') return;
+            viewMode = 'original';
+            syncViewerModeUi();
+            originalView?.focusPage(hint);
+          },
+        },
+      );
+      pages = flowing.pages;
+      flowingStopHints = flowing.stopHints;
+      model = {
+        css: '',
+        body: doc,
+        stops: flowing.stops,
+        fonts: [],
+        characters: 0,
+      };
+    } finally {
+      viewer.classList.remove('is-measuring');
+      viewer.hidden = true;
+    }
+
+    originalView?.destroy();
+    originalView = new OriginalPagesView({
+      host: element('pdf-original-host'),
+      scrollContainer: viewer,
+      pairKind,
+      targetSide: rel.targetSide,
+      originalPdf: pairKind === 'pdf-pdf' || rel.targetSide === 'original' ? originalBytes : undefined,
+      modifiedPdf: pairKind === 'pdf-pdf' || rel.targetSide === 'modified' ? modifiedBytes : undefined,
+      diff: rel.diff,
+      visualBoxes: rel.visualBoxes,
+      visualDiffOn,
+      pagesShown: 'all',
+      onActiveStopChange: (stopNum) => {
+        origStopNow = stopNum;
+        renderCounter();
+      },
+    });
+  } catch {
+    model = undefined;
+    pages = undefined;
+    flowingStopHints = [];
+    clear(doc);
+    originalView?.destroy();
+    originalView = undefined;
+    element('withheld-title').textContent = 'redline not shown';
+    viewerMessage.textContent = 'The redline passed its checks but could not be displayed here. You can still download it.';
+  }
+
+  stopNow = model?.stops ? 1 : 0;
+  ringed = !!model?.stops;
   viewer.setAttribute('aria-label', `Redline of ${chosen.modified ? baseName(chosen.modified.file) : 'the document'}`);
 }
 
@@ -1142,7 +1619,7 @@ async function createPhase1(
       },
     );
 
-    showPhase1Result(result, pairKind, names, when);
+    await showPhase1Result(result, pairKind, original.bytes, modified.bytes, details, when);
     await new Promise((resolve) =>
       setTimeout(resolve, Math.max(0, MIN_CREATING_MS - (performance.now() - started))),
     );
@@ -1150,7 +1627,9 @@ async function createPhase1(
       element('tracked-notice-text').textContent = trackedChangesIn ? TRACKED_NOTICE[trackedChangesIn] : '';
       setHidden('tracked-notice', !trackedChangesIn);
       setHidden('section-changes', !result.released);
+      syncViewerModeUi();
       renderExport();
+      viewer.scrollTop = 0;
       if (result.released) {
         say('done', 'Done. Every check passed.');
       } else {
