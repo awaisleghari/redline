@@ -92,7 +92,7 @@ test('the workspace opens empty, with create disabled until both files are added
   await page.goto('/app');
   await expect(page.getByRole('heading', { name: 'create a redline' })).toBeVisible();
   await expect(page.locator('#viewer-title')).toHaveText('new redline');
-  await expect(page.getByText('.docx only, up to 25 MB each')).toBeVisible();
+  await expect(page.getByText('.docx or .pdf, up to 25 MB each')).toBeVisible();
   await expect(page.getByText('Changes, downloads and checks appear here once the redline is made.')).toBeVisible();
   // Two empty slots of the same size.
   await expect(page.getByRole('button', { name: /original\s*Drop the earlier version, or browse/ })).toBeVisible();
@@ -1170,8 +1170,8 @@ test.describe('refusals, in plain English, under the slot the file was added to'
   test('an old .doc file', async ({ page }) => {
     await refuse(page, { name: 'contract.doc', buffer: Buffer.from('old word file') }, /old-format Word file \(\.doc\).*save it as a Word Document \(\.docx\)/);
   });
-  test('a file that is not a Word document', async ({ page }) => {
-    await refuse(page, { name: 'contract.pdf', buffer: Buffer.from('%PDF-1.7') }, /is not a Word document\. Only \.docx files can be compared\./);
+  test('a file that is not a Word or PDF document', async ({ page }) => {
+    await refuse(page, { name: 'notes.txt', buffer: Buffer.from('plain text notes') }, /is not a Word or PDF document\. Only \.docx and \.pdf files can be compared\./);
   });
   test('a file over 25 MB', async ({ page }) => {
     await refuse(page, { name: 'huge.docx', buffer: Buffer.alloc(25 * 1024 * 1024 + 1) }, /larger than 25 MB/);
@@ -1196,7 +1196,7 @@ test.describe('refusals, in plain English, under the slot the file was added to'
       await page.locator('#slot-modified').dispatchEvent('drop', { dataTransfer: data });
     };
     await drop('notes.txt', Buffer.from('plain text'));
-    await expect(page.locator('#error-modified')).toHaveText(/is not a Word document/);
+    await expect(page.locator('#error-modified')).toHaveText(/is not a Word or PDF document/);
     await drop('Later draft.docx', pair.modified);
     await expect(page.locator('#name-modified')).toHaveText('Later draft');
     await expect(page.locator('#error-modified')).toBeHidden();

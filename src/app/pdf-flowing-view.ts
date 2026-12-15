@@ -462,6 +462,9 @@ export async function renderFlowingRedlineView(
   measureBox.style.left = '-9999px';
   measureBox.style.top = '0';
   measureBox.style.visibility = 'hidden';
+  measureBox.style.minHeight = '0';
+  measureBox.style.height = 'auto';
+  measureBox.style.padding = '1px 72px';
   docRoot.append(measureBox);
 
   const MAX_BODY_HEIGHT_PX = 912; // 1056px - 144px top/bottom padding
@@ -479,7 +482,7 @@ export async function renderFlowingRedlineView(
   } else {
     for (const item of flowItems) {
       measureBox.replaceChildren(item.el);
-      const itemH = Math.max(16, measureBox.scrollHeight - 144 + 8);
+      const itemH = Math.max(16, measureBox.scrollHeight - 2 + 4);
       if (currentPage.childElementCount > 0 && currentHeight + itemH > MAX_BODY_HEIGHT_PX) {
         allBoxes.push({ box: currentPage, hasChange: currentChanged });
         currentPage = document.createElement('div');

@@ -2,18 +2,21 @@
 section: reference
 label: supported documents
 title: Supported documents
-intro: redline works with Word documents saved as .docx.
+intro: redline compares Word documents (.docx) and PDFs (.pdf), including scanned pages and Word-vs-PDF pairs.
 order: 8
 icon: page
 -->
 <h2 id="sp-files">Files</h2>
 <ul>
-  <li><b>Format:</b> .docx only. If you have an older .doc file, open it in Word and save it as .docx first.</li>
+  <li><b>Formats:</b> <code>.docx</code> and unlocked <code>.pdf</code>. You can compare two Word files, two PDFs, or a Word draft against a PDF. If you have an older <code>.doc</code> file, open it in Word and save it as <code>.docx</code> first; if a PDF is password-protected, save an unlocked copy first.</li>
   <li><b>Size:</b> up to 25 MB each.</li>
 </ul>
 
+<h2 id="sp-scans" data-toc="Born-digital and scanned PDFs">Born-digital and scanned PDFs</h2>
+<p>Digital PDFs extract text, tables, footnotes, and reading order directly in your browser with zero OCR download. Scanned image pages (or mixed digital and scanned contracts) are detected automatically and read on your device with offline client-side OCR only on the pages that need it.</p>
+
 <h2 id="sp-tracked" data-toc="Tracked changes">Documents that already have tracked changes</h2>
-<p>redline compares them as if every tracked change had been accepted, and tells you so above the redline.</p>
+<p>For <code>.docx</code> files with existing tracked changes, redline compares them as if every tracked change had been accepted, and tells you so above the redline.</p>
 
 <h2 id="sp-parts">Parts of the document</h2>
-<p>Every part of a document that holds text is compared and checked.</p>
+<p>Body paragraphs, headings, lists, tables, headers, footers, footnotes, and (for PDF-to-PDF pairs) non-text visual page changes such as signatures or stamps are compared and checked.</p>

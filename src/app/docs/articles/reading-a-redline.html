@@ -24,7 +24,15 @@ icon: eye
 <ul>
   <li><b>all pages</b> shows the whole document.</li>
   <li><b>changed pages</b> shows the cover page and only the pages that have a change marked on them. A line between pages tells you what was passed over, for example "Pages 5 to 11 have no marked changes". A change in a header or footer is shown on the first page it appears on, not on every page. A paragraph split in two, or two joined, with no word changed is marked by a shaded note (¶ break added, or removed), so its page is shown too. The arrows still step through every change.</li>
-  <li>The sun shows the pages as they are, on white. The moon shows the same pages dark, with their colours inverted, which is easier on the eyes at night. The rest of redline stays dark either way.</li>
+  <li>The sun shows the pages as they are, on white. The moon shows the same pages dark, with their colours inverted, which is easier on the eyes at night (available in the flowing redline view). The rest of redline stays dark either way.</li>
 </ul>
-<p>The pages are laid out by your browser, and the PDF's pages by the converter. They agree closely, but a page can break a few lines earlier or later, so a page number in the viewer can differ from the PDF's, by a page or two, or by a few pages towards the end of a long document. When someone cites a page, go by the PDF or the Word file.</p>
+<p>For Word-to-Word comparisons, pages are laid out by your browser and the PDF's pages by the converter. They agree closely, but a page can break a few lines earlier or later, so a page number in the viewer can differ from the PDF's, by a page or two, or by a few pages towards the end of a long document. When someone cites a page, go by the PDF or the Word file.</p>
 <p>If your computer does not have a font the document uses, <code>redline</code> fetches an open look-alike with the same letter widths from its own site, so lines and pages still break where they should. Only the font file is fetched. Nothing about your document is sent.</p>
+
+<h2 id="rd-pdf">PDF and Word-to-PDF views</h2>
+<p>When comparing PDFs or a Word draft against a PDF, the workspace opens on the clean <b>flowing redline</b> first and adds a second view toggle right beside it:</p>
+<ul>
+  <li><b>flowing redline</b> lays out the compared body and footnote text in clean, readable legal pages. Click any block's page badge to jump straight to that exact page in the original PDF.</li>
+  <li><b>original pages</b> renders your actual uploaded PDF pages inside the browser: side-by-side spreads for PDF-to-PDF (with red deletions, blue insertions, and amber <b>visual diff</b> highlights for wet-ink signatures, stamps, redactions, or graphics), or annotated PDF pages paired with a Word-side change strip for Word-to-PDF.</li>
+  <li>When scanned pages ran through offline OCR or non-text visual changes were found, a banner at the top of the flowing view lets you jump straight into <b>original pages</b> with one click. Even if zero words changed (for example, a wet-ink signature added to a page), toggling <b>visual diff on</b> lets the change arrows step right onto that page.</li>
+</ul>
