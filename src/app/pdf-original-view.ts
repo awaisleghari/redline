@@ -8,281 +8,39 @@
  * Word-to-PDF comparisons.
  */
 import type {
-  DiffHunk,
   PageBox,
   PageMatch,
   PdfCompareOutput,
   VisualDiffBox,
 } from '../producer/pdf-protocol';
 import { pdfjs } from './pdf-raster';
-import type { PairKind } from './validate-meta';
+import {
+  CanvasLruCache,
+  MAX_CACHED_CANVASES,
+  buildOriginalViewPlan,
+  collectAnchoredHunks,
+  defaultVisualDiffEnabled,
+  resolvePhase1Banner,
+  resolvePhase1ExportAvailability,
+  type ExportAvailabilityEntry,
+  type OriginalStop,
+  type OriginalViewPlan,
+  type Phase1Format,
+} from './pdf-viewer-state';
 
-export const MAX_CACHED_CANVASES = 12;
-
-export class CanvasLruCache<K, V> {
-  private readonly map = new Map<K, V>();
-  private readonly maxEntries: number;
-  private readonly onEvict?: (key: K, value: V) => void;
-
-  constructor(maxEntries = MAX_CACHED_CANVASES, onEvict?: (key: K, value: V) => void) {
-    this.maxEntries = Math.max(1, maxEntries);
-    this.onEvict = onEvict;
-  }
-
-  get size(): number {
-    return this.map.size;
-  }
-
-  has(key: K): boolean {
-    return this.map.has(key);
-  }
-
-  get(key: K): V | undefined {
-    const val = this.map.get(key);
-    if (val === undefined) return undefined;
-    this.map.delete(key);
-    this.map.set(key, val);
-    return val;
-  }
-
-  set(key: K, value: V): void {
-    if (this.map.has(key)) {
-      this.map.delete(key);
-    }
-    this.map.set(key, value);
-    while (this.map.size > this.maxEntries) {
-      const oldestKey = this.map.keys().next().value as K;
-      const oldestVal = this.map.get(oldestKey)!;
-      this.map.delete(oldestKey);
-      this.onEvict?.(oldestKey, oldestVal);
-    }
-  }
-
-  clear(): void {
-    if (this.onEvict) {
-      for (const [k, v] of this.map) {
-        this.onEvict(k, v);
-      }
-    }
-    this.map.clear();
-  }
-}
-
-export interface OriginalStop {
-  id: number;
-  pairIndex: number;
-  kind: 'text' | 'visual' | 'word-strip';
-  origPage?: number;
-  modPage?: number;
-  yPt: number;
-  label: string;
-}
-
-export interface OriginalViewPlan {
-  pairs: PageMatch[];
-  changedPairIndices: number[];
-  stops: OriginalStop[];
-}
-
-export interface ExportAvailabilityEntry {
-  enabled: boolean;
-  reason?: string;
-}
-
-export type Phase1Format = 'pdf' | 'pdf-changed' | 'pdf-annotated' | 'static';
-
-export function defaultVisualDiffEnabled(pairKind: PairKind, visualCount: number): boolean {
-  return pairKind === 'pdf-pdf' && visualCount > 0;
-}
-
-export function resolvePhase1Banner(input: {
-  textChanges: number;
-  visualCount: number;
-  ocrPageCount: number;
-}): string | undefined {
-  const { textChanges, visualCount, ocrPageCount } = input;
-  if (ocrPageCount === 0 && visualCount === 0) return undefined;
-  const plural = (n: number, sing: string, plur = `${sing}s`): string => (n === 1 ? sing : plur);
-  if (textChanges === 0 && visualCount > 0) {
-    return `No text wording changed, but ${visualCount} non-text visual ${plural(visualCount, 'difference')} (such as signatures, stamps, or graphics) ${visualCount === 1 ? 'was' : 'were'} found on the pages.`;
-  }
-  if (ocrPageCount > 0 && visualCount > 0) {
-    return `This comparison included scanned pages and ${visualCount} non-text visual ${plural(visualCount, 'difference')} (such as signatures, stamps, or graphics). Check Original Pages to inspect them directly on the document.`;
-  }
-  if (ocrPageCount > 0) {
-    return `${ocrPageCount} scanned ${plural(ocrPageCount, 'page')} ${ocrPageCount === 1 ? 'was' : 'were'} read with offline OCR. Review Original Pages beside the redline to verify signatures or tightly packed figures directly on the scan.`;
-  }
-  return `${visualCount} non-text visual ${plural(visualCount, 'change')} (signatures, stamps, images, or redactions) ${visualCount === 1 ? 'was' : 'were'} found on the pages.`;
-}
-
-export function resolvePhase1ExportAvailability(opts: {
-  hasChanges: boolean;
-  visualCount: number;
-  hasStaticDocx: boolean;
-  hasFlowingPdf: boolean;
-  changedPagesWithheld?: boolean;
-  annotatedWithheld?: boolean;
-}): Record<Phase1Format, ExportAvailabilityEntry> {
-  return {
-    pdf: opts.hasFlowingPdf
-      ? { enabled: true }
-      : { enabled: false, reason: 'Not offered: a check failed' },
-    static: opts.hasStaticDocx
-      ? { enabled: true }
-      : { enabled: false, reason: 'Not offered: a check failed' },
-    'pdf-changed': !opts.hasFlowingPdf || !opts.hasStaticDocx || opts.changedPagesWithheld
-      ? { enabled: false, reason: 'Not offered: a check failed' }
-      : !opts.hasChanges
-        ? {
-            enabled: false,
-            reason:
-              opts.visualCount > 0
-                ? 'Not offered: no text wording changed (Use Annotated Original PDF for visual differences)'
-                : 'Not offered: the redline has no changes',
-          }
-        : { enabled: true },
-    'pdf-annotated':
-      !opts.hasFlowingPdf || opts.annotatedWithheld
-        ? { enabled: false, reason: 'Not offered: a check failed' }
-        : { enabled: true },
-  };
-}
-
-function allDiffHunks(diff: PdfCompareOutput): DiffHunk[] {
-  const flat = [...diff.body_hunks, ...diff.footnote_hunks];
-  if (flat.length > 0) return flat.filter((h) => h.op !== 'equal');
-  return [
-    ...diff.body_blocks.flatMap((b) => b.hunks),
-    ...diff.footnote_blocks.flatMap((b) => b.hunks),
-  ].filter((h) => h.op !== 'equal');
-}
-
-interface AnchoredHunk {
-  hunk: DiffHunk;
-  origPage?: number;
-  modPage?: number;
-  yPt: number;
-  hasPdfCoords: boolean;
-}
-
-function collectAnchoredHunks(diff: PdfCompareOutput, pairKind: PairKind): AnchoredHunk[] {
-  const blocks = [...diff.body_blocks, ...diff.footnote_blocks];
-  if (blocks.length === 0) {
-    return allDiffHunks(diff).map((h) => ({
-      hunk: h,
-      origPage: h.orig_boxes.find((b) => b.w > 0 || b.h > 0)?.page ?? h.orig_boxes[0]?.page,
-      modPage: h.mod_boxes.find((b) => b.w > 0 || b.h > 0)?.page ?? h.mod_boxes[0]?.page,
-      yPt: h.orig_boxes[0]?.y ?? h.mod_boxes[0]?.y ?? 0,
-      hasPdfCoords: h.orig_boxes.some((b) => b.w > 0 || b.h > 0) || h.mod_boxes.some((b) => b.w > 0 || b.h > 0),
-    }));
-  }
-
-  const out: AnchoredHunk[] = [];
-  let lastOrigPage = 1;
-  let lastModPage = 1;
-  for (const block of blocks) {
-    let fallbackOrig: PageBox | undefined;
-    let fallbackMod: PageBox | undefined;
-    for (const h of block.hunks) {
-      const ob = h.orig_boxes.find((b) => b.w > 0 || b.h > 0);
-      const mb = h.mod_boxes.find((b) => b.w > 0 || b.h > 0);
-      if (ob) lastOrigPage = ob.page;
-      if (mb) lastModPage = mb.page;
-      if (!fallbackOrig && ob) fallbackOrig = ob;
-      if (!fallbackMod && mb) fallbackMod = mb;
-    }
-
-    for (const h of block.hunks) {
-      if (h.op === 'equal') continue;
-      const realOrig = h.orig_boxes.find((b) => b.w > 0 || b.h > 0);
-      const realMod = h.mod_boxes.find((b) => b.w > 0 || b.h > 0);
-      const hasPdfCoords = !!(realOrig || realMod);
-      if (pairKind === 'word-pdf') {
-        out.push({
-          hunk: h,
-          origPage: realOrig?.page ?? fallbackOrig?.page ?? lastOrigPage,
-          modPage: realMod?.page ?? fallbackMod?.page ?? lastModPage,
-          yPt: realOrig?.y ?? realMod?.y ?? fallbackOrig?.y ?? fallbackMod?.y ?? 0,
-          hasPdfCoords,
-        });
-      } else {
-        out.push({
-          hunk: h,
-          origPage: realOrig?.page ?? h.orig_boxes[0]?.page,
-          modPage: realMod?.page ?? h.mod_boxes[0]?.page,
-          yPt: realOrig?.y ?? realMod?.y ?? h.orig_boxes[0]?.y ?? h.mod_boxes[0]?.y ?? 0,
-          hasPdfCoords,
-        });
-      }
-    }
-  }
-  return out;
-}
-
-export function buildOriginalViewPlan(
-  diff: PdfCompareOutput,
-  visualBoxes: VisualDiffBox[],
-  pairKind: PairKind,
-  visualDiffOn: boolean,
-): OriginalViewPlan {
-  const pairs: PageMatch[] =
-    diff.page_map.length > 0 ? diff.page_map : [{ orig_page: 1, mod_page: 1, kind: 'matched' }];
-
-  const anchored = collectAnchoredHunks(diff, pairKind);
-  const changedPairSet = new Set<number>();
-  const rawStops: Omit<OriginalStop, 'id'>[] = [];
-
-  for (let pairIdx = 0; pairIdx < pairs.length; pairIdx++) {
-    const pm = pairs[pairIdx]!;
-    const pairItems: Omit<OriginalStop, 'id'>[] = [];
-
-    for (const item of anchored) {
-      const h = item.hunk;
-      const origMatch = pm.orig_page && item.origPage === pm.orig_page;
-      const modMatch = pm.mod_page && item.modPage === pm.mod_page;
-      if (origMatch || modMatch) {
-        pairItems.push({
-          pairIndex: pairIdx,
-          kind: pairKind === 'word-pdf' && !item.hasPdfCoords ? 'word-strip' : 'text',
-          origPage: origMatch ? pm.orig_page ?? undefined : undefined,
-          modPage: modMatch ? pm.mod_page ?? undefined : undefined,
-          yPt: item.yPt,
-          label: h.text.slice(0, 48),
-        });
-      }
-    }
-
-    if (pairKind === 'pdf-pdf' && visualDiffOn) {
-      for (const vb of visualBoxes) {
-        const matchesPair =
-          (pm.mod_page && vb.mod_page === pm.mod_page) ||
-          (pm.orig_page && vb.orig_page === pm.orig_page);
-        if (matchesPair) {
-          pairItems.push({
-            pairIndex: pairIdx,
-            kind: 'visual',
-            origPage: pm.orig_page ?? vb.orig_page,
-            modPage: pm.mod_page ?? vb.mod_page,
-            yPt: vb.bbox.y,
-            label: 'Visual difference',
-          });
-        }
-      }
-    }
-
-    if (pairItems.length > 0) {
-      changedPairSet.add(pairIdx);
-      pairItems.sort((a, b) => a.yPt - b.yPt);
-      rawStops.push(...pairItems);
-    }
-  }
-
-  return {
-    pairs,
-    changedPairIndices: [...changedPairSet].sort((a, b) => a - b),
-    stops: rawStops.map((s, idx) => ({ ...s, id: idx + 1 })),
-  };
-}
+export {
+  CanvasLruCache,
+  MAX_CACHED_CANVASES,
+  buildOriginalViewPlan,
+  collectAnchoredHunks,
+  defaultVisualDiffEnabled,
+  resolvePhase1Banner,
+  resolvePhase1ExportAvailability,
+  type ExportAvailabilityEntry,
+  type OriginalStop,
+  type OriginalViewPlan,
+  type Phase1Format,
+};
 
 export interface OriginalPagesViewConfig {
   host: HTMLElement;
@@ -333,6 +91,7 @@ export class OriginalPagesView {
   private visualDiffOn: boolean;
   private pagesShown: 'all' | 'changed';
   private activeStop = 0;
+  private domEpoch = 0;
   private destroyed = false;
 
   constructor(cfg: OriginalPagesViewConfig) {
@@ -371,6 +130,35 @@ export class OriginalPagesView {
     void this.openPdfDocuments();
   }
 
+  private applyTilePageSize(pageBox: HTMLElement, wPt: number, hPt: number): void {
+    const safeW = Math.max(1, wPt);
+    const safeH = Math.max(1, hPt);
+    pageBox.style.aspectRatio = `${safeW} / ${safeH}`;
+    for (const hl of Array.from(pageBox.querySelectorAll<HTMLElement>('.rl-hl[data-x-pt]'))) {
+      const xPt = Number(hl.dataset.xPt);
+      const yPt = Number(hl.dataset.yPt);
+      const wBoxPt = Number(hl.dataset.wPt);
+      const hBoxPt = Number(hl.dataset.hPt);
+      hl.style.left = `${Math.max(0, Math.min(99, (xPt / safeW) * 100)).toFixed(3)}%`;
+      hl.style.top = `${Math.max(0, Math.min(99, (yPt / safeH) * 100)).toFixed(3)}%`;
+      hl.style.width = `${Math.max(0.4, Math.min(100, (wBoxPt / safeW) * 100)).toFixed(3)}%`;
+      hl.style.height = `${Math.max(0.4, Math.min(100, (hBoxPt / safeH) * 100)).toFixed(3)}%`;
+    }
+  }
+
+  private syncPageSizes(side: 'orig' | 'mod'): void {
+    const sizeMap = side === 'orig' ? this.pageSizesOrig : this.pageSizesMod;
+    for (const pageBox of Array.from(
+      this.cfg.host.querySelectorAll<HTMLElement>(`.rl-pdf-pagebox[data-side="${side}"]`),
+    )) {
+      const pageNum = Number(pageBox.dataset.page);
+      const dims = sizeMap.get(pageNum);
+      if (dims) {
+        this.applyTilePageSize(pageBox, dims[0], dims[1]);
+      }
+    }
+  }
+
   private async openPdfDocuments(): Promise<void> {
     if (this.destroyed) return;
     const loadOne = async (
@@ -396,6 +184,7 @@ export class OriginalPagesView {
         page.cleanup();
       }
       if (!this.destroyed) {
+        this.syncPageSizes(isOrig ? 'orig' : 'mod');
         this.triggerVisibleRenders();
       }
     };
@@ -424,12 +213,14 @@ export class OriginalPagesView {
   }
 
   private async renderTile(tile: HTMLElement, side: 'orig' | 'mod', pageNum: number): Promise<void> {
-    if (this.destroyed || tile.dataset.rendered === '1') return;
+    if (this.destroyed || !tile.isConnected || tile.dataset.rendered === '1') return;
+    const epoch = this.domEpoch;
     const key = `${side}:${pageNum}`;
+    const pendingKey = `${epoch}:${side}:${pageNum}`;
     const existing = this.cache.get(key);
     if (existing && existing.holder === tile) return;
 
-    const pending = this.pendingRenders.get(key);
+    const pending = this.pendingRenders.get(pendingKey);
     if (pending) return pending;
 
     const doc = side === 'orig' ? this.origDoc : this.modDoc;
@@ -438,14 +229,14 @@ export class OriginalPagesView {
     const task = (async () => {
       try {
         const page = await doc.getPage(pageNum);
-        if (this.destroyed) {
+        if (this.destroyed || epoch !== this.domEpoch || !tile.isConnected) {
           page.cleanup();
           return;
         }
         const unitVp = page.getViewport({ scale: 1 });
         const sizeMap = side === 'orig' ? this.pageSizesOrig : this.pageSizesMod;
         sizeMap.set(pageNum, [unitVp.width, unitVp.height]);
-        tile.style.aspectRatio = `${unitVp.width} / ${unitVp.height}`;
+        this.applyTilePageSize(tile, unitVp.width, unitVp.height);
 
         const scale = Math.min(1.8, Math.max(1.2, 680 / Math.max(1, unitVp.width)));
         const vp = page.getViewport({ scale });
@@ -460,7 +251,7 @@ export class OriginalPagesView {
           await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
         }
         page.cleanup();
-        if (this.destroyed) {
+        if (this.destroyed || epoch !== this.domEpoch || !tile.isConnected) {
           canvas.width = 0;
           canvas.height = 0;
           return;
@@ -473,11 +264,11 @@ export class OriginalPagesView {
       } catch {
         // Ignore canceled page render
       } finally {
-        this.pendingRenders.delete(key);
+        this.pendingRenders.delete(pendingKey);
       }
     })();
 
-    this.pendingRenders.set(key, task);
+    this.pendingRenders.set(pendingKey, task);
     return task;
   }
 
@@ -487,32 +278,26 @@ export class OriginalPagesView {
     pageNum: number,
   ): OverlaySpec[] {
     const out: OverlaySpec[] = [];
-    const hunks = allDiffHunks(this.cfg.diff);
     const stopsForPair = this.plan.stops.filter((s) => s.pairIndex === pairIdx);
 
-    for (const h of hunks) {
+    for (const item of collectAnchoredHunks(this.cfg.diff, this.cfg.pairKind)) {
+      const h = item.hunk;
       const boxes: PageBox[] = side === 'orig' ? h.orig_boxes : h.mod_boxes;
       const cls: 'rl-hl-ins' | 'rl-hl-del' =
         h.op === 'insert' || h.op === 'move_to' ? 'rl-hl-ins' : 'rl-hl-del';
+      const matchedStop = stopsForPair.find((s) => s.hunkIndex === item.hunkIndex);
       for (const b of boxes) {
         if (b.page !== pageNum) continue;
-        const matchedStop = stopsForPair.find(
-          (s) =>
-            s.kind === 'text' &&
-            ((side === 'orig' && s.origPage === pageNum) || (side === 'mod' && s.modPage === pageNum)) &&
-            Math.abs(s.yPt - b.y) < 12,
-        );
         out.push({ cls, rect: b, stopId: matchedStop?.id });
       }
     }
 
     if (this.cfg.pairKind === 'pdf-pdf' && this.visualDiffOn) {
-      for (const vb of this.cfg.visualBoxes) {
+      for (let visualIndex = 0; visualIndex < this.cfg.visualBoxes.length; visualIndex++) {
+        const vb = this.cfg.visualBoxes[visualIndex]!;
         const vbPage = side === 'orig' ? vb.orig_page : vb.mod_page;
         if (vbPage !== pageNum) continue;
-        const matchedStop = stopsForPair.find(
-          (s) => s.kind === 'visual' && Math.abs(s.yPt - vb.bbox.y) < 12,
-        );
+        const matchedStop = stopsForPair.find((s) => s.visualIndex === visualIndex);
         out.push({ cls: 'rl-hl-vis', rect: vb.bbox, stopId: matchedStop?.id });
       }
     }
@@ -522,13 +307,12 @@ export class OriginalPagesView {
 
   private collectWordStripEntries(pm: PageMatch, pairIdx: number): WordStripEntry[] {
     if (this.cfg.pairKind !== 'word-pdf') return [];
-    const pdfPage = this.cfg.targetSide === 'modified' ? pm.mod_page : pm.orig_page;
-    if (!pdfPage) return [];
     const stopsForPair = this.plan.stops.filter((s) => s.pairIndex === pairIdx);
     const entries: WordStripEntry[] = [];
     for (const item of collectAnchoredHunks(this.cfg.diff, 'word-pdf')) {
-      const anchoredPage = this.cfg.targetSide === 'modified' ? item.modPage : item.origPage;
-      if (anchoredPage !== pdfPage) continue;
+      const origMatch = pm.orig_page && item.origPage === pm.orig_page;
+      const modMatch = pm.mod_page && item.modPage === pm.mod_page;
+      if (!origMatch && !modMatch) continue;
       const h = item.hunk;
       const kind =
         h.op === 'insert'
@@ -538,7 +322,7 @@ export class OriginalPagesView {
             : h.op === 'move_from'
               ? 'mvf'
               : 'mvt';
-      const st = stopsForPair.find((s) => s.label === h.text.slice(0, 48));
+      const st = stopsForPair.find((s) => s.hunkIndex === item.hunkIndex);
       entries.push({ kind, text: h.text, stopId: st?.id });
     }
     return entries;
@@ -555,7 +339,11 @@ export class OriginalPagesView {
 
     const cap = document.createElement('div');
     cap.className = 'rl-pdf-caption';
-    cap.textContent = pageNum ? `${side === 'orig' ? 'Original' : 'Modified'} · page ${pageNum}` : (side === 'orig' ? 'Original' : 'Modified');
+    cap.textContent = pageNum
+      ? `${side === 'orig' ? 'Original' : 'Modified'} · page ${pageNum}`
+      : side === 'orig'
+        ? 'Original'
+        : 'Modified';
     tile.append(cap);
 
     if (!pageNum) {
@@ -572,7 +360,6 @@ export class OriginalPagesView {
     pageBox.className = 'rl-pdf-pagebox';
     pageBox.dataset.side = side;
     pageBox.dataset.page = String(pageNum);
-    pageBox.style.aspectRatio = `${wPt} / ${hPt}`;
 
     const canvasSlot = document.createElement('div');
     canvasSlot.className = 'rl-pdf-canvasslot';
@@ -584,10 +371,10 @@ export class OriginalPagesView {
       const box = document.createElement('div');
       box.className = `rl-hl ${ov.cls}`;
       if (ov.stopId) box.dataset.origStop = String(ov.stopId);
-      box.style.left = `${Math.max(0, Math.min(99, (ov.rect.x / wPt) * 100)).toFixed(3)}%`;
-      box.style.top = `${Math.max(0, Math.min(99, (ov.rect.y / hPt) * 100)).toFixed(3)}%`;
-      box.style.width = `${Math.max(0.4, Math.min(100, (ov.rect.w / wPt) * 100)).toFixed(3)}%`;
-      box.style.height = `${Math.max(0.4, Math.min(100, (ov.rect.h / hPt) * 100)).toFixed(3)}%`;
+      box.dataset.xPt = String(ov.rect.x);
+      box.dataset.yPt = String(ov.rect.y);
+      box.dataset.wPt = String(ov.rect.w);
+      box.dataset.hPt = String(ov.rect.h);
       if (ov.stopId) {
         box.addEventListener('click', () => {
           this.focusStop(ov.stopId!, false);
@@ -597,13 +384,17 @@ export class OriginalPagesView {
       overlayLayer.append(box);
     }
     pageBox.append(overlayLayer);
+    this.applyTilePageSize(pageBox, wPt, hPt);
     tile.append(pageBox);
     this.observer?.observe(pageBox);
     return tile;
   }
 
   private buildDom(): void {
+    this.domEpoch += 1;
+    this.pendingRenders.clear();
     this.cache.clear();
+    this.observer?.disconnect();
     this.rowElements.length = 0;
     this.cfg.host.replaceChildren();
 
@@ -638,13 +429,19 @@ export class OriginalPagesView {
         if (items.length === 0) {
           const none = document.createElement('p');
           none.className = 'rl-word-strip-empty';
-          none.textContent = 'No Word-only edits anchored on this page.';
+          none.textContent = 'No edits anchored on this page.';
           strip.append(none);
         } else {
           for (const it of items) {
             const card = document.createElement('div');
             card.className = `rl-word-card rl-word-card-${it.kind}`;
-            if (it.stopId) card.dataset.origStop = String(it.stopId);
+            if (it.stopId) {
+              card.dataset.origStop = String(it.stopId);
+              card.addEventListener('click', () => {
+                this.focusStop(it.stopId!, false);
+                this.cfg.onActiveStopChange?.(it.stopId!);
+              });
+            }
             card.textContent = `${it.kind === 'ins' || it.kind === 'mvt' ? '+ ' : '− '}${it.text}`;
             strip.append(card);
           }
@@ -710,6 +507,10 @@ export class OriginalPagesView {
     this.plan = buildOriginalViewPlan(this.cfg.diff, this.cfg.visualBoxes, this.cfg.pairKind, on);
     this.buildDom();
     this.applyPagesFilter();
+    this.activeStop = Math.min(this.activeStop, this.plan.stops.length);
+    if (this.activeStop > 0) {
+      this.focusStop(this.activeStop, false);
+    }
   }
 
   getStopsCount(): number {
@@ -774,6 +575,8 @@ export class OriginalPagesView {
 
   destroy(): void {
     this.destroyed = true;
+    this.domEpoch += 1;
+    this.pendingRenders.clear();
     this.observer?.disconnect();
     this.cache.clear();
     void this.origTask?.destroy().catch(() => undefined);

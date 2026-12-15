@@ -40,7 +40,6 @@ export interface VisualDiffOptions {
 export interface VisualDiffResult {
   boxes: VisualDiffBox[];
   auditedPairs: VisualPairAudit[];
-  scannedPairs: VisualPairAudit[];
 }
 
 interface PtRect {
@@ -430,15 +429,6 @@ function diffFramesToBoxes(
   return boxes;
 }
 
-async function readSingleFrame(
-  iterable: AsyncIterable<RenderedPdfPage>,
-): Promise<RenderedPdfPage | undefined> {
-  for await (const frame of iterable) {
-    return frame;
-  }
-  return undefined;
-}
-
 /**
  * Computes streaming fingerprint-gated visual pixel diffs across candidate matched PDF pairs.
  */
@@ -480,7 +470,7 @@ export async function computeStreamingVisualDiff(
   }
 
   if (candidates.length === 0) {
-    return { boxes: [], auditedPairs: [], scannedPairs: [] };
+    return { boxes: [], auditedPairs: [] };
   }
 
   const origRectsByPage = collectTextRectsForPages(analysisOrig.doc, options.origOcrPages);
@@ -492,40 +482,54 @@ export async function computeStreamingVisualDiff(
   const boxes: VisualDiffBox[] = [];
   const auditedPairs: VisualPairAudit[] = [];
 
-  for (let i = 0; i < candidates.length; i++) {
-    throwIfCancelled(signal);
-    const { origPage, modPage } = candidates[i]!;
-    const frameA = await readSingleFrame(
-      rasterize(origBytes, [origPage], { targetDpi: DIFF_DPI, maxDim: DIFF_MAX_DIM, signal }),
-    );
-    throwIfCancelled(signal);
-    const frameB = await readSingleFrame(
-      rasterize(modBytes, [modPage], { targetDpi: DIFF_DPI, maxDim: DIFF_MAX_DIM, signal }),
-    );
-    throwIfCancelled(signal);
+  const origIter = rasterize(
+    origBytes,
+    candidates.map((c) => c.origPage),
+    { targetDpi: DIFF_DPI, maxDim: DIFF_MAX_DIM, signal },
+  )[Symbol.asyncIterator]();
+  const modIter = rasterize(
+    modBytes,
+    candidates.map((c) => c.modPage),
+    { targetDpi: DIFF_DPI, maxDim: DIFF_MAX_DIM, signal },
+  )[Symbol.asyncIterator]();
 
-    if (frameA && frameB) {
-      const pairBoxes = diffFramesToBoxes(
-        frameA,
-        frameB,
-        origRectsByPage.get(origPage) ?? [],
-        modRectsByPage.get(modPage) ?? [],
-      );
-      boxes.push(...pairBoxes);
+  try {
+    for (let i = 0; i < candidates.length; i++) {
+      throwIfCancelled(signal);
+      const { origPage, modPage } = candidates[i]!;
+      const nextA = await origIter.next();
+      throwIfCancelled(signal);
+      const nextB = await modIter.next();
+      throwIfCancelled(signal);
+
+      const frameA = nextA.done ? undefined : nextA.value;
+      const frameB = nextB.done ? undefined : nextB.value;
+
+      if (frameA && frameB) {
+        const pairBoxes = diffFramesToBoxes(
+          frameA,
+          frameB,
+          origRectsByPage.get(origPage) ?? [],
+          modRectsByPage.get(modPage) ?? [],
+        );
+        boxes.push(...pairBoxes);
+      }
+
+      auditedPairs.push({ origPage, modPage, kind: 'matched' });
+      options.onProgress?.({
+        completed: i + 1,
+        total: candidates.length,
+        origPage,
+        modPage,
+      });
     }
-
-    auditedPairs.push({ origPage, modPage, kind: 'matched' });
-    options.onProgress?.({
-      completed: i + 1,
-      total: candidates.length,
-      origPage,
-      modPage,
-    });
+  } finally {
+    await origIter.return?.().catch(() => undefined);
+    await modIter.return?.().catch(() => undefined);
   }
 
   return {
     boxes,
     auditedPairs,
-    scannedPairs: auditedPairs,
   };
 }

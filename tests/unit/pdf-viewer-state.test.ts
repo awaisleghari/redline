@@ -117,4 +117,46 @@ describe('Dual Viewer state, LRU cache & visual-diff navigation (PR D Task 11)',
     cb();
     expect(cb).toHaveBeenCalledTimes(1);
   });
+
+  it('assigns_distinct_hunkIndex_and_visualIndex_to_same_line_stops_without_collision', () => {
+    const diff: PdfCompareOutput = {
+      ...emptyDiff(1),
+      body_blocks: [
+        {
+          id: 1,
+          stream: 'body',
+          kind: 'Paragraph',
+          hunks: [
+            {
+              stream: 'body',
+              op: 'delete',
+              text: 'first',
+              normalized: 'first',
+              token_count: 1,
+              orig_boxes: [{ page: 1, x: 72, y: 140, w: 40, h: 12 }],
+              mod_boxes: [],
+            },
+            {
+              stream: 'body',
+              op: 'insert',
+              text: 'second',
+              normalized: 'second',
+              token_count: 1,
+              orig_boxes: [],
+              mod_boxes: [{ page: 1, x: 180, y: 142, w: 45, h: 12 }],
+            },
+          ],
+        },
+      ],
+    };
+    const visualBoxes: VisualDiffBox[] = [
+      { orig_page: 1, mod_page: 1, bbox: { x: 80, y: 500, w: 60, h: 20 }, changed_pixel_count: 150 },
+      { orig_page: 1, mod_page: 1, bbox: { x: 320, y: 502, w: 60, h: 20 }, changed_pixel_count: 150 },
+    ];
+
+    const plan = buildOriginalViewPlan(diff, visualBoxes, 'pdf-pdf', true);
+    expect(plan.stops).toHaveLength(4);
+    expect(plan.stops.map((s) => s.hunkIndex)).toEqual([0, 1, undefined, undefined]);
+    expect(plan.stops.map((s) => s.visualIndex)).toEqual([undefined, undefined, 0, 1]);
+  });
 });

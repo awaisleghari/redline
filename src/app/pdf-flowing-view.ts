@@ -127,7 +127,7 @@ table.rl-tbl td { border: 1px solid #C9CDD4; padding: 5px 8px; vertical-align: t
 .rl-mvt { color: #008000; text-decoration: underline; text-decoration-style: double; cursor: pointer; }
 
 .rl-inspect-pill {
-  position: fixed;
+  position: absolute;
   z-index: 40;
   padding: 5px 10px;
   border-radius: 7px;
@@ -402,9 +402,14 @@ export async function renderFlowingRedlineView(
     pill.type = 'button';
     pill.className = 'rl-inspect-pill';
     pill.textContent = 'Inspect on Original Page';
+    const rootRect = docRoot.getBoundingClientRect();
     const rect = anchor.getBoundingClientRect();
-    pill.style.left = `${Math.max(12, Math.min(window.innerWidth - 190, rect.left))}px`;
-    pill.style.top = `${Math.max(56, rect.top - 34)}px`;
+    const maxLeft = Math.max(8, docRoot.clientWidth - 196);
+    const left = Math.max(8, Math.min(maxLeft, rect.left - rootRect.left));
+    const above = rect.top - rootRect.top - 34;
+    const top = above >= 8 ? above : rect.bottom - rootRect.top + 6;
+    pill.style.left = `${left}px`;
+    pill.style.top = `${top}px`;
     pill.addEventListener('click', (ev) => {
       ev.stopPropagation();
       hidePill();

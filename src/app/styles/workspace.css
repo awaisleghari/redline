@@ -174,7 +174,7 @@ a:hover { color: #F4F4F2; }
 
 .rl-word-strip { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 8px; background: #131418; border: 1px solid rgba(255,255,255,0.08); }
 .rl-word-strip-empty { margin: 0; font-size: 12.5px; color: #8B9099; }
-.rl-word-card { padding: 8px 10px; border-radius: 6px; font-size: 12.5px; line-height: 1.45; border-left: 3px solid #8B9099; background: rgba(255,255,255,0.03); color: #E2E4E9; }
+.rl-word-card { padding: 8px 10px; border-radius: 6px; font-size: 12.5px; line-height: 1.45; border-left: 3px solid #8B9099; background: rgba(255,255,255,0.03); color: #E2E4E9; cursor: pointer; }
 .rl-word-card-ins, .rl-word-card-mvt { border-left-color: #5585FF; background: rgba(85, 133, 255, 0.10); }
 .rl-word-card-del, .rl-word-card-mvf { border-left-color: #FF5A5C; background: rgba(255, 90, 92, 0.10); }
 .rl-orig-gap { box-sizing: border-box; width: min(100%, 520px); margin: 4px auto; padding: 9px 16px; border: 1px dashed rgba(139,144,153,0.5); border-radius: 8px; font: 400 12px/1.6 'Geist', system-ui, sans-serif; color: #8B9099; text-align: center; }

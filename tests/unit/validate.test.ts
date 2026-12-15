@@ -129,6 +129,58 @@ describe('uploads: what is refused, and what is recognised', () => {
       'The modified document is password-protected. Please save an unlocked PDF copy and upload that.',
     );
 
+    // Owner-password-only encrypted PDF (empty user password opens cleanly in PDF.js) must still be refused:
+    const { createHash } = await import('node:crypto');
+    const pad = Uint8Array.from([
+      0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
+      0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
+    ]);
+    const rc4 = (key: Uint8Array, input: Uint8Array): Uint8Array => {
+      const s = Array.from({ length: 256 }, (_, i) => i);
+      let j = 0;
+      for (let i = 0; i < 256; i++) {
+        j = (j + s[i]! + key[i % key.length]!) & 0xff;
+        [s[i], s[j]] = [s[j]!, s[i]!];
+      }
+      const out = new Uint8Array(input.length);
+      let i = 0;
+      j = 0;
+      for (let k = 0; k < input.length; k++) {
+        i = (i + 1) & 0xff;
+        j = (j + s[i]!) & 0xff;
+        [s[i], s[j]] = [s[j]!, s[i]!];
+        out[k] = input[k]! ^ s[(s[i]! + s[j]!) & 0xff]!;
+      }
+      return out;
+    };
+    const fileId = Uint8Array.from({ length: 16 }, (_, idx) => idx + 1);
+    const ownerHash = new Uint8Array(32).fill(0x41);
+    const pVal = new Uint8Array(4);
+    new DataView(pVal.buffer).setInt32(0, -4, true);
+    const encKey = createHash('md5').update(pad).update(ownerHash).update(pVal).update(fileId).digest().subarray(0, 5);
+    const userHash = rc4(encKey, pad);
+    const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    const h = '%PDF-1.4\n';
+    const parts = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n',
+      `4 0 obj\n<< /Filter /Standard /V 1 /R 2 /Length 40 /P -4 /O <${toHex(ownerHash)}> /U <${toHex(userHash)}> >>\nendobj\n`,
+    ];
+    let pos = h.length;
+    const offs: number[] = [];
+    for (const part of parts) {
+      offs.push(pos);
+      pos += part.length;
+    }
+    const xref = ['xref\n0 5\n0000000000 65535 f \n', ...offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`)].join('');
+    const ownerLocked = new TextEncoder().encode(
+      `${h}${parts.join('')}${xref}trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<${toHex(fileId)}> <${toHex(fileId)}>] >>\nstartxref\n${pos}\n%%EOF\n`,
+    );
+    expect(await refusalFor(file('owner-locked.pdf', ownerLocked), 'original')).toBe(
+      'The original is password-protected. Please save an unlocked PDF copy and upload that.',
+    );
+
     expect(fileKindOf('a.DOCX')).toBe('docx');
     expect(fileKindOf('b.pdf')).toBe('pdf');
     expect(fileKindOf('c.doc')).toBeUndefined();

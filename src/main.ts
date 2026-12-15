@@ -8,17 +8,14 @@
 import { ProducerError, runAnnotatedOriginalPdf, runChangedPages, runComparison, runPdf, runPdfComparison, type FlowResult, type PdfFlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
-import { renderPdfPagesToRgba } from './app/pdf-raster';
-import { renderFlowingRedlineView, type StopPageHint } from './app/pdf-flowing-view';
+import type { StopPageHint } from './app/pdf-flowing-view';
+import type { OriginalPagesView } from './app/pdf-original-view';
 import {
-  OriginalPagesView,
   defaultVisualDiffEnabled,
   resolvePhase1Banner,
   resolvePhase1ExportAvailability,
-} from './app/pdf-original-view';
-import { computeStreamingVisualDiff } from './app/pdf-visual-diff';
+} from './app/pdf-viewer-state';
 import { buildRedline, clear, contentOf, fit, layOut, measureStopPositions, showPages, type PagesView, type RedlineModel } from './app/redline-view';
-import { inspectPdfUpload } from './app/upload-inspect';
 import {
   estimateOcrRemainingSeconds,
   fileKindOf,
@@ -333,6 +330,7 @@ async function choose(role: Role, file: File | undefined): Promise<void> {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const kind = fileKindOf(file.name)!;
         if (kind === 'pdf') {
+          const { inspectPdfUpload } = await import('./app/upload-inspect');
           const inspected = await inspectPdfUpload(bytes, role);
           if (!inspected.valid) refusal = inspected.refusal;
           else entry = { file, kind: 'pdf', bytes, hasTrackedChanges: false, mainTextBytes: bytes.length, pageCount: inspected.pageCount };
@@ -1215,7 +1213,12 @@ for (const [id, on] of [['visual-diff-off', false], ['visual-diff-on', true]] as
     visualDiffOn = on;
     originalView?.setVisualDiffOn(on);
     const origTotal = originalView?.getStopsCount() ?? 0;
-    if (origStopNow > origTotal) origStopNow = origTotal;
+    if (origStopNow > origTotal) {
+      origStopNow = origTotal;
+    }
+    if (origStopNow > 0) {
+      originalView?.focusStop(origStopNow, false);
+    }
     syncViewerModeUi();
   });
 }
@@ -1377,6 +1380,10 @@ async function showPhase1Result(
   origStopNow = 0;
 
   try {
+    const [{ renderFlowingRedlineView }, { OriginalPagesView }] = await Promise.all([
+      import('./app/pdf-flowing-view'),
+      import('./app/pdf-original-view'),
+    ]);
     await new Promise((resolve) => requestAnimationFrame(resolve));
     viewer.hidden = false;
     viewer.classList.add('is-measuring');
@@ -1486,7 +1493,15 @@ async function createPhase1(
           ? 'modified'
           : undefined;
     const details = { ...names, comparedAt: formatComparedAt(when), trackedChangesIn };
-    const { buildStaticRedlineDocx, buildFlowingRedlinePdf } = await import('./producer/local-exporters');
+    const [
+      { buildStaticRedlineDocx, buildFlowingRedlinePdf },
+      { renderPdfPagesToRgba },
+      { computeStreamingVisualDiff },
+    ] = await Promise.all([
+      import('./producer/local-exporters'),
+      import('./app/pdf-raster'),
+      import('./app/pdf-visual-diff'),
+    ]);
 
     const result = await runPdfComparison(
       {
@@ -1518,10 +1533,11 @@ async function createPhase1(
               onDownloadProgress: ({ loadedBytes }) => {
                 const loadedMb = (loadedBytes / (1024 * 1024)).toFixed(1);
                 const pct = Math.min(100, (loadedBytes / (29.7 * 1024 * 1024)) * 100);
-                setLoadingProgress(
-                  pct,
-                  `Downloading offline OCR files once (${loadedMb} / 29.7 MB) — saved in your browser for future visits`,
-                );
+                const label =
+                  pct >= 100
+                    ? `Starting offline OCR (page 1 of ${Math.max(1, totalOcrNeeded)})…`
+                    : `Downloading offline OCR files once (${loadedMb} / 29.7 MB) — saved in your browser for future visits`;
+                setLoadingProgress(pct, label);
               },
               onPageDone: () => {
                 doneOcrPages += 1;
@@ -1548,9 +1564,14 @@ async function createPhase1(
           );
           return { pages: res.pages };
         },
-        onOcrNeeded: ({ origPages, modPages, totalPages }) => {
+        onOcrNeeded: ({ origPages, modPages }) => {
           ocrNoticeShown = true;
           totalOcrNeeded = origPages.length + modPages.length;
+          const totalDocPages = Math.max(
+            totalOcrNeeded,
+            (origAnalysisRef?.doc.page_count ?? original.pageCount ?? 0) +
+              (modAnalysisRef?.doc.page_count ?? modified.pageCount ?? 0),
+          );
           element('loading-title').textContent = 'reading scanned pages on your device';
           element('loading-subtitle').textContent = 'Running offline OCR in your browser';
 
@@ -1562,7 +1583,9 @@ async function createPhase1(
             combinedPages.push(...single.map(String));
           }
 
-          let notice = `${totalOcrNeeded} of ${totalPages} pages are scanned images (pages ${combinedPages.join('; ')}), so reading them cleanly takes a little extra time. Only those pages are scanned, and everything stays private in your browser.`;
+          const pageWord = totalOcrNeeded === 1 ? 'page is a scanned image' : 'pages are scanned images';
+          const pageLabel = totalOcrNeeded === 1 ? 'page' : 'pages';
+          let notice = `${totalOcrNeeded} of ${totalDocPages} ${pageWord} (${pageLabel} ${combinedPages.join('; ')}), so reading ${totalOcrNeeded === 1 ? 'it' : 'them'} cleanly takes a little extra time. Only ${totalOcrNeeded === 1 ? 'that page is' : 'those pages are'} scanned, and everything stays private in your browser.`;
           const tr3Pages = [
             ...(origAnalysisRef?.pages_needing_ocr ?? [])
               .filter((p) => p.reasons.includes('invisible_text_layer'))
@@ -1572,8 +1595,9 @@ async function createPhase1(
               .map((p) => p.page),
           ];
           if (tr3Pages.length > 0) {
-            const uniqueTr3 = [...new Set(tr3Pages)].sort((a, b) => a - b).join(', ');
-            notice += ` (Pages ${uniqueTr3} contain a hidden background text layer; scanning the printed image directly ensures nothing stale is trusted.)`;
+            const uniqueList = [...new Set(tr3Pages)].sort((a, b) => a - b);
+            const uniqueTr3 = uniqueList.join(', ');
+            notice += ` (${uniqueList.length === 1 ? 'Page' : 'Pages'} ${uniqueTr3} ${uniqueList.length === 1 ? 'contains' : 'contain'} a hidden background text layer; scanning the printed image directly ensures nothing stale is trusted.)`;
           }
           element('loading-ocr-text').textContent = notice;
           setHidden('loading-ocr-notice', false);

@@ -70,27 +70,27 @@ async function buildBornDigitalPair(): Promise<{ original: Uint8Array; modified:
     const font = await doc.embedFont(StandardFonts.Helvetica);
     const bold = await doc.embedFont(StandardFonts.HelveticaBold);
 
-    const p1 = doc.addPage([612, 792]);
-    p1.drawText('ACME CORPORATION SERVICES AGREEMENT', { x: 72, y: 758, size: 9, font });
-    p1.drawText('Article 1. Services and Liability', { x: 72, y: 700, size: 13, font: bold });
-    p1.drawText(clause11, { x: 72, y: 672, size: 11, font, maxWidth: 468, lineHeight: 16 });
+    const p1 = doc.addPage([595, 842]);
+    p1.drawText('ACME CORPORATION SERVICES AGREEMENT', { x: 72, y: 808, size: 9, font });
+    p1.drawText('Article 1. Services and Liability', { x: 72, y: 748, size: 13, font: bold });
+    p1.drawText(clause11, { x: 72, y: 720, size: 11, font, maxWidth: 451, lineHeight: 16 });
     p1.drawText('1.2 Quality Standard. All deliverables shall conform to industry benchmarks.', {
       x: 72,
-      y: 620,
+      y: 668,
       size: 11,
       font,
-      maxWidth: 468,
+      maxWidth: 451,
       lineHeight: 16,
     });
     p1.drawText(footnote1, { x: 72, y: 84, size: 9.5, font });
     p1.drawText('Confidential — Acme Corporation', { x: 72, y: 32, size: 9, font });
 
-    const p2 = doc.addPage([612, 792]);
-    p2.drawText('ACME CORPORATION SERVICES AGREEMENT', { x: 72, y: 758, size: 9, font });
-    p2.drawText('Article 2. General Provisions', { x: 72, y: 700, size: 13, font: bold });
+    const p2 = doc.addPage([595, 842]);
+    p2.drawText('ACME CORPORATION SERVICES AGREEMENT', { x: 72, y: 808, size: 9, font });
+    p2.drawText('Article 2. General Provisions', { x: 72, y: 748, size: 13, font: bold });
     p2.drawText(
       '2.1 Governing Law. This Agreement shall be governed by the laws of Ontario without regard to conflicts principles.',
-      { x: 72, y: 672, size: 11, font, maxWidth: 468, lineHeight: 16 },
+      { x: 72, y: 720, size: 11, font, maxWidth: 451, lineHeight: 16 },
     );
     p2.drawText('Confidential — Acme Corporation', { x: 72, y: 32, size: 9, font });
     return doc.save();
@@ -258,8 +258,15 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
     await expect(page.locator('#pdf-note')).toContainText('Nothing is sent to any server.');
     await page.keyboard.press('Escape');
 
-    // Switch to Original Pages viewer and verify canvas rendering + overlays
-    await page.locator('#view-original').click();
+    // Click a Flowing Redline change span -> Inspect on Original Page pill stays inside viewport and switches to Original Pages
+    const firstInsert = page.locator('#doc [data-chg].rl-ins').first();
+    await firstInsert.scrollIntoViewIfNeeded();
+    await firstInsert.click();
+    const pill = page.locator('#doc .rl-inspect-pill');
+    await expect(pill).toBeVisible();
+    await expect(pill).toBeInViewport();
+    await pill.click();
+
     await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#pdf-original-host')).toBeVisible();
     await expect(page.locator('#doc')).toBeHidden();
@@ -273,6 +280,10 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
         { timeout: 30_000 },
       )
       .toBeGreaterThan(0);
+    await expect(page.locator('#pdf-original-host .rl-pdf-pagebox').first()).toHaveCSS(
+      'aspect-ratio',
+      /^595\s*\/\s*842$/,
+    );
 
     // Toggle All pages / Changed pages in Original view
     await page.locator('#pages-changed').click();
@@ -423,13 +434,23 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
 
       // Cold run: page 1 digital text changed + page 2 scanned image with identical text + added signature stroke
       const coldOrig = await buildMixedDigitalAndScannedPdf(page, {
-        page1Lines: ['Section 1.1 Delivery. Vendor shall ship 10 units on Monday.'],
+        page1Lines: [
+          'Section 1.1 Delivery. Vendor shall ship 10 units on Monday under standard delivery terms.',
+          'Section 1.2 Inspection. Buyer may inspect delivered inventory within ten business days.',
+          'Section 1.3 Warranty. Seller warrants all components against manufacturing defects.',
+          'Section 1.4 Payment. Undisputed invoices shall be settled within thirty calendar days.',
+        ],
         scanHeading: 'EXECUTION PAGE SIGNATURES',
         scanLine: 'SIGNED BY AUTHORIZED OFFICER',
         withSignature: false,
       });
       const coldMod = await buildMixedDigitalAndScannedPdf(page, {
-        page1Lines: ['Section 1.1 Delivery. Vendor shall ship 25 units on Tuesday.'],
+        page1Lines: [
+          'Section 1.1 Delivery. Vendor shall ship 25 units on Tuesday under standard delivery terms.',
+          'Section 1.2 Inspection. Buyer may inspect delivered inventory within ten business days.',
+          'Section 1.3 Warranty. Seller warrants all components against manufacturing defects.',
+          'Section 1.4 Payment. Undisputed invoices shall be settled within thirty calendar days.',
+        ],
         scanHeading: 'EXECUTION PAGE SIGNATURES',
         scanLine: 'SIGNED BY AUTHORIZED OFFICER',
         withSignature: true,
@@ -440,7 +461,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
 
       await page.locator('#create').click();
       await expect(page.locator('#loading-ocr-notice')).toBeVisible({ timeout: 30_000 });
-      await expect(page.locator('#loading-ocr-text')).toContainText('scanned images');
+      await expect(page.locator('#loading-ocr-text')).toContainText('2 of 4 pages are scanned images');
       await expect(page.locator('#loading-progress-wrap')).toBeVisible({ timeout: 30_000 });
       await expect(page.locator('#create-countdown')).toContainText(/\d+s|left|almost done/, {
         timeout: 30_000,
@@ -457,13 +478,23 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
 
       // Warm run in same context: identical digital text & identical scanned text, wet-ink signature ONLY
       const warmOrig = await buildMixedDigitalAndScannedPdf(page, {
-        page1Lines: ['Section 1.1 Execution. Both parties confirm the agreed commercial terms.'],
+        page1Lines: [
+          'Section 1.1 Execution. Both parties confirm the agreed commercial terms and schedules.',
+          'Section 1.2 Compliance. Each party shall adhere to applicable statutory obligations.',
+          'Section 1.3 Confidentiality. Proprietary disclosures remain protected after expiry.',
+          'Section 1.4 Governing Law. This agreement is governed by the agreed jurisdiction.',
+        ],
         scanHeading: 'EXECUTION PAGE SIGNATURES',
         scanLine: 'SIGNED BY AUTHORIZED OFFICER',
         withSignature: false,
       });
       const warmMod = await buildMixedDigitalAndScannedPdf(page, {
-        page1Lines: ['Section 1.1 Execution. Both parties confirm the agreed commercial terms.'],
+        page1Lines: [
+          'Section 1.1 Execution. Both parties confirm the agreed commercial terms and schedules.',
+          'Section 1.2 Compliance. Each party shall adhere to applicable statutory obligations.',
+          'Section 1.3 Confidentiality. Proprietary disclosures remain protected after expiry.',
+          'Section 1.4 Governing Law. This agreement is governed by the agreed jurisdiction.',
+        ],
         scanHeading: 'EXECUTION PAGE SIGNATURES',
         scanLine: 'SIGNED BY AUTHORIZED OFFICER',
         withSignature: true,
@@ -497,6 +528,17 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
       await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'true');
       await expect(page.locator('#change-counter')).toHaveText(/^1 \/ [1-9]\d*$/);
       await expect(page.locator('#pdf-original-host .rl-cur')).toHaveCount(2);
+
+      // Toggling Visual Diff Off removes visual overlays and resets stop count; On restores them
+      await page.locator('#visual-diff-off').click();
+      await expect(page.locator('#visual-diff-off')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('#pdf-original-host .rl-hl-vis')).toHaveCount(0);
+      await expect(page.locator('#change-counter')).toHaveText('0 / 0');
+
+      await page.locator('#visual-diff-on').click();
+      await expect(page.locator('#visual-diff-on')).toHaveAttribute('aria-pressed', 'true');
+      expect(await page.locator('#pdf-original-host .rl-hl-vis').count()).toBeGreaterThanOrEqual(1);
+      await expect(page.locator('#change-counter')).toHaveText(/^0 \/ [1-9]\d*$/);
 
       expect(errors).toEqual([]);
     } finally {

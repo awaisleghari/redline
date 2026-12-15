@@ -24,6 +24,17 @@ export function hasPdfHeader(bytes: Uint8Array): boolean {
   return false;
 }
 
+function hasEncryptIndirectRef(bytes: Uint8Array): boolean {
+  const slice = bytes.subarray(0, Math.min(bytes.length, 65_536));
+  const text = new TextDecoder('latin1').decode(slice);
+  if (/\/Encrypt\s+\d+\s+\d+\s+R\b/.test(text)) return true;
+  if (bytes.length > 65_536) {
+    const tail = new TextDecoder('latin1').decode(bytes.subarray(bytes.length - 65_536));
+    if (/\/Encrypt\s+\d+\s+\d+\s+R\b/.test(tail)) return true;
+  }
+  return false;
+}
+
 function hasEncryptDictionary(bytes: Uint8Array): boolean {
   const slice = bytes.subarray(0, Math.min(bytes.length, 65_536));
   const text = new TextDecoder('latin1').decode(slice);
@@ -51,6 +62,9 @@ export async function inspectPdfUpload(
 
   try {
     const doc = await loadingTask.promise;
+    if (hasEncryptIndirectRef(bytes)) {
+      return { valid: false, refusal: encryptedPdfMessage(role) };
+    }
     const pageCount = doc.numPages;
     if (!Number.isFinite(pageCount) || pageCount < 1) {
       return { valid: false, refusal: emptyPdfMessage(role) };

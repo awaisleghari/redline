@@ -93,7 +93,6 @@ describe('computeStreamingVisualDiff (PR D Task 9)', () => {
     expect(rasterizeSpy).not.toHaveBeenCalled();
     expect(result.boxes).toEqual([]);
     expect(result.auditedPairs).toEqual([]);
-    expect(result.scannedPairs).toEqual([]);
   });
 
   it('suppresses_moved_text_reflow_while_detecting_added_signature_despite_4px_offset', async () => {
@@ -273,5 +272,69 @@ describe('computeStreamingVisualDiff (PR D Task 9)', () => {
         controller.signal,
       ),
     ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('streams_all_candidate_pages_in_one_rasterize_call_per_pdf_side', async () => {
+    const origAnalysis = baseAnalysis({
+      doc: {
+        source_kind: 'Pdf',
+        page_count: 2,
+        body_blocks: [],
+        footnote_blocks: [],
+        stripped_margins: 0,
+        raw_tokens: 0,
+      },
+      visual_fingerprints: [
+        { page: 1, digest: 'orig-1', has_raster_or_vector: true },
+        { page: 2, digest: 'orig-2', has_raster_or_vector: true },
+      ],
+    });
+    const modAnalysis = baseAnalysis({
+      doc: {
+        source_kind: 'Pdf',
+        page_count: 2,
+        body_blocks: [],
+        footnote_blocks: [],
+        stripped_margins: 0,
+        raw_tokens: 0,
+      },
+      visual_fingerprints: [
+        { page: 1, digest: 'mod-1', has_raster_or_vector: true },
+        { page: 2, digest: 'mod-2', has_raster_or_vector: true },
+      ],
+    });
+    const diff: PdfCompareOutput = {
+      ...baseDiff(2),
+      page_map: [
+        { orig_page: 1, mod_page: 1, kind: 'matched' },
+        { orig_page: 2, mod_page: 2, kind: 'matched' },
+      ],
+    };
+
+    const calls: { side: number; pages: number[] }[] = [];
+    const rasterize = vi.fn(async function* (bytes: Uint8Array, pageNumbers: number[]) {
+      calls.push({ side: bytes[0]!, pages: pageNumbers });
+      for (const p of pageNumbers) {
+        yield makeRgbaFrame(p, 612, 792, (paint) => {
+          if (bytes[0] === 2) paint(180, 420, 90, 24, 15);
+        });
+      }
+    });
+
+    const res = await computeStreamingVisualDiff(
+      new Uint8Array([1]),
+      new Uint8Array([2]),
+      origAnalysis,
+      modAnalysis,
+      diff,
+      { rasterize },
+    );
+
+    expect(calls).toEqual([
+      { side: 1, pages: [1, 2] },
+      { side: 2, pages: [1, 2] },
+    ]);
+    expect(res.auditedPairs).toHaveLength(2);
+    expect(res.boxes.length).toBeGreaterThanOrEqual(2);
   });
 });
