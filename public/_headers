@@ -21,3 +21,15 @@
 /wasm/*
   Cache-Control: public, max-age=0, must-revalidate
 
+# Rust PDF core WASM binary under /pdf-wasm/ has an unhashed filename; revalidate ETags on deploy.
+/pdf-wasm/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Versioned ONNX Runtime WebAssembly runtime for optional browser OCR (only SIMD threaded binary).
+/ocr-wasm/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Versioned PP-OCRv6 Small ONNX weights under /ocr-models/v1/ never mutate in place.
+/ocr-models/*
+  Cache-Control: public, max-age=31536000, immutable
+
