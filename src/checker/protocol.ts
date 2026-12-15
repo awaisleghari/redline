@@ -1,4 +1,5 @@
 /** Messages exchanged between the page and the Checker's Web Worker. */
+import type { OcrAudit, Phase1InputKind, VisualPairAudit } from './pdf-compare-check';
 import type { CheckReport } from './report';
 
 export interface CheckRequest {
@@ -30,5 +31,37 @@ export interface ChangedPagesCheckRequest {
   pdf: ArrayBuffer;
   changedPages: ArrayBuffer;
 }
+
+export interface PdfCompareCheckRequest {
+  type: 'check-pdf-compare';
+  id: number;
+  original: ArrayBuffer;
+  modified: ArrayBuffer;
+  originalKind: Phase1InputKind;
+  modifiedKind: Phase1InputKind;
+  originalName: string;
+  modifiedName: string;
+  comparedAt: string;
+  flowingPdf: ArrayBuffer;
+  staticDocx: ArrayBuffer;
+  ocrAudit: OcrAudit;
+  visualAudit: VisualPairAudit[];
+  pagePairs?: VisualPairAudit[];
+}
+
+export interface AnnotatedPdfCheckRequest {
+  type: 'check-annotated-original-pdf';
+  id: number;
+  targetPdf: ArrayBuffer;
+  annotatedPdf: ArrayBuffer;
+  expectedVisualCount?: number;
+}
+
+export type CheckerWorkerRequest =
+  | CheckRequest
+  | PdfCheckRequest
+  | ChangedPagesCheckRequest
+  | PdfCompareCheckRequest
+  | AnnotatedPdfCheckRequest;
 
 export type CheckResponse = { type: 'checked'; id: number; report: CheckReport } | { type: 'check-crashed'; id: number; message: string };

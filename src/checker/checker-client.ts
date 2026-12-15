@@ -1,6 +1,22 @@
 /** Page-side handle on the Checker's Web Worker. */
-import type { ChangedPagesCheckInput, CheckInput, CheckReport, PdfCheckInput, StaticCheckInput } from './index';
-import type { ChangedPagesCheckRequest, CheckRequest, CheckResponse, PdfCheckRequest } from './protocol';
+import type {
+  AnnotatedPdfCheckInput,
+  ChangedPagesCheckInput,
+  CheckInput,
+  CheckReport,
+  PdfCheckInput,
+  PdfCompareCheckInput,
+  StaticCheckInput,
+} from './index';
+import type {
+  AnnotatedPdfCheckRequest,
+  ChangedPagesCheckRequest,
+  CheckRequest,
+  CheckResponse,
+  CheckerWorkerRequest,
+  PdfCheckRequest,
+  PdfCompareCheckRequest,
+} from './protocol';
 
 interface Pending {
   resolve: (report: CheckReport) => void;
@@ -50,7 +66,7 @@ export class CheckerClient {
     this.pending.clear();
   }
 
-  private sendRequest(request: CheckRequest | PdfCheckRequest | ChangedPagesCheckRequest, transfer: Transferable[]): Promise<CheckReport> {
+  private sendRequest(request: CheckerWorkerRequest, transfer: Transferable[]): Promise<CheckReport> {
     if (this.disposed) return Promise.reject(new Error('The checker client has been stopped.'));
     const worker = (this.worker ??= this.attach(this.createWorker()));
     return new Promise<CheckReport>((resolve, reject) => {
@@ -101,6 +117,39 @@ export class CheckerClient {
   async checkChangedPages(input: ChangedPagesCheckInput): Promise<CheckReport> {
     const request: ChangedPagesCheckRequest = { type: 'check-changed-pages', id: this.nextId++, staticRedline: copy(input.staticRedline), pdf: copy(input.pdf), changedPages: copy(input.changedPages) };
     return this.sendRequest(request, [request.staticRedline, request.pdf, request.changedPages]);
+  }
+
+  /** Independent Phase 1 verification of PDF-vs-PDF and Word-vs-PDF outputs. */
+  async checkPdfCompare(input: PdfCompareCheckInput): Promise<CheckReport> {
+    const request: PdfCompareCheckRequest = {
+      type: 'check-pdf-compare',
+      id: this.nextId++,
+      original: copy(input.original),
+      modified: copy(input.modified),
+      originalKind: input.originalKind,
+      modifiedKind: input.modifiedKind,
+      originalName: input.originalName,
+      modifiedName: input.modifiedName,
+      comparedAt: input.comparedAt,
+      flowingPdf: copy(input.flowingPdf),
+      staticDocx: copy(input.staticDocx),
+      ocrAudit: input.ocrAudit,
+      visualAudit: input.visualAudit,
+      pagePairs: input.pagePairs,
+    };
+    return this.sendRequest(request, [request.original, request.modified, request.flowingPdf, request.staticDocx]);
+  }
+
+  /** Independent check of Annotated Original PDF bounds, cover page, and visual markers. */
+  async checkAnnotatedOriginalPdf(input: AnnotatedPdfCheckInput): Promise<CheckReport> {
+    const request: AnnotatedPdfCheckRequest = {
+      type: 'check-annotated-original-pdf',
+      id: this.nextId++,
+      targetPdf: copy(input.targetPdf),
+      annotatedPdf: copy(input.annotatedPdf),
+      expectedVisualCount: input.expectedVisualCount,
+    };
+    return this.sendRequest(request, [request.targetPdf, request.annotatedPdf]);
   }
 
   terminate(): void {

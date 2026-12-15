@@ -22,7 +22,9 @@ import { structureProblems } from './structure';
 
 export type { CheckFailure, CheckId, CheckReport, CheckResult, OutputKind } from './report';
 export type { StaticCounts } from './detail-checks';
-export { CHECK_TITLES, CHECKS_FOR, OUTPUT_NAME, reportAsText } from './report';
+export type { AnnotatedPdfCheckInput, OcrAudit, OcrAuditEntry, PdfCompareCheckInput, Phase1InputKind, VisualPairAudit } from './pdf-compare-check';
+export { checkAnnotatedOriginalPdf, checkPdfCompare } from './pdf-compare-check';
+export { CHECK_TITLES, CHECKS_FOR, OUTPUT_NAME, PDF_COMPARE_CHECKS, PDF_COMPARE_TIER, reportAsText } from './report';
 
 export interface UploadCache {
   openOriginal(): Promise<DocxPackage>;
