@@ -29,7 +29,7 @@ import type {
 import { CHANGE_STYLE } from './static-redline';
 
 export const PDF_COMPARE_VERIFICATION_LINE =
-  'Verification: Character & Visual Coverage Verified (Layout Reconstructed)';
+  'Verification: Character Coverage Verified (Layout Reconstructed)';
 
 export interface PdfExportMeta {
   originalName: string;
@@ -1292,8 +1292,6 @@ export async function buildAnnotatedOriginalPdf(
           ...diff.footnote_blocks.flatMap((b) => b.hunks),
         ];
 
-  const deletedCalloutsByPage = new Map<number, { op: DiffHunk['op']; label: string }[]>();
-
   const getBounds = (p: PDFPage) => {
     const media = p.getMediaBox();
     const crop = p.getCropBox();
@@ -1313,7 +1311,6 @@ export async function buildAnnotatedOriginalPdf(
       ? (targetSide === 'modified' ? h.mod_boxes : h.orig_boxes)
       : (targetSide === 'modified' ? h.orig_boxes : h.mod_boxes);
     const strokeCol = opPdfColor(h.op);
-    const calloutPages = new Set<number>();
 
     for (const box of boxes) {
       const targetPageNum = resolvePageForBox(box, isTargetNative);
@@ -1328,12 +1325,12 @@ export async function buildAnnotatedOriginalPdf(
 
       if (isTargetNative) {
         if (h.op === 'insert' || h.op === 'move_to') {
-          const y1 = Math.max(b.minY + 3, Math.min(b.maxY - 1, rect.y - 1.0));
-          const y2 = Math.max(b.minY + 1.2, y1 - 1.5);
+          const y1 = Math.max(b.minY + 4.0, Math.min(b.maxY - 1, rect.y - 2.2));
+          const y2 = Math.max(b.minY + 1.4, y1 - 1.8);
           pdfPage.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y1 }, thickness: 0.75, color: strokeCol });
           pdfPage.drawLine({ start: { x: x1, y: y2 }, end: { x: x2, y: y2 }, thickness: 0.75, color: strokeCol });
         } else {
-          const midY = Math.max(b.minY + 2, Math.min(b.maxY - 2, rect.y + rect.height * 0.48));
+          const midY = Math.max(b.minY + 2, Math.min(b.maxY - 2, rect.y + rect.height * 0.36));
           if (h.op === 'move_from') {
             pdfPage.drawLine({ start: { x: x1, y: midY - 1.0 }, end: { x: x2, y: midY - 1.0 }, thickness: 0.75, color: strokeCol });
             pdfPage.drawLine({ start: { x: x1, y: midY + 1.0 }, end: { x: x2, y: midY + 1.0 }, thickness: 0.75, color: strokeCol });
@@ -1342,7 +1339,7 @@ export async function buildAnnotatedOriginalPdf(
           }
         }
       } else {
-        // Deletion caret anchored on Modified (or insertion marker on Original) + margin strikethrough note
+        // Deletion caret anchored on Modified (or insertion marker on Original)
         const cx = Math.max(b.minX + 3, Math.min(b.maxX - 3, x1));
         const by = Math.max(b.minY + 2, Math.min(b.maxY - 5, rect.y));
         const peakY = Math.min(b.maxY - 1.5, by + 3.4);
@@ -1352,72 +1349,7 @@ export async function buildAnnotatedOriginalPdf(
         if (topTickY > peakY + 0.5) {
           pdfPage.drawLine({ start: { x: cx, y: peakY }, end: { x: cx, y: topTickY }, thickness: 0.6, color: strokeCol });
         }
-        if (!calloutPages.has(targetPageNum)) {
-          const label = sanitizeWinAnsi(h.text).trim().slice(0, 32);
-          if (label) {
-            const list = deletedCalloutsByPage.get(targetPageNum) ?? [];
-            if (list.length < 4) {
-              list.push({ op: h.op, label });
-              deletedCalloutsByPage.set(targetPageNum, list);
-              calloutPages.add(targetPageNum);
-            }
-          }
-        }
       }
-    }
-  }
-
-  for (const [targetPageNum, entries] of deletedCalloutsByPage) {
-    const pdfPage = doc.getPage(targetPageNum);
-    const { minX, minY, maxX, maxY } = getBounds(pdfPage);
-    if (maxX - minX < 80 || maxY - minY < 40) continue;
-
-    const noteW = Math.min(132, (maxX - minX) * 0.25);
-    const noteX = Math.max(minX + 4, maxX - noteW - 6);
-    let noteY = maxY - 24;
-    for (const entry of entries) {
-      if (noteY < minY + 12) break;
-      const col = opPdfColor(entry.op);
-      const isDel = entry.op === 'delete' || entry.op === 'move_from';
-      const prefix = isDel ? '- ' : '+ ';
-      const maxTextW = Math.max(8, noteW - 6);
-      let display = prefix + entry.label;
-      if (regular.widthOfTextAtSize(display, 6.5) > maxTextW) {
-        let raw = entry.label;
-        while (raw.length > 0 && regular.widthOfTextAtSize(`${prefix}${raw.trimEnd()}...`, 6.5) > maxTextW) {
-          raw = raw.slice(0, -1);
-        }
-        const trimmed = raw.trimEnd();
-        display = trimmed.length > 0 ? `${prefix}${trimmed}...` : prefix.trim();
-      }
-      pdfPage.drawRectangle({
-        x: Math.max(minX + 1, noteX - 3),
-        y: noteY - 2,
-        width: Math.min(noteW, maxX - noteX + 2),
-        height: 10,
-        color: rgb(1, 1, 1),
-        opacity: 0.9,
-        borderColor: col,
-        borderWidth: 0.4,
-      });
-      pdfPage.drawText(display, {
-        x: noteX,
-        y: noteY,
-        size: 6.5,
-        font: regular,
-        color: col,
-      });
-      const textW = Math.min(noteW - 4, regular.widthOfTextAtSize(display, 6.5));
-      if (isDel && textW > 1) {
-        const lineEnd = Math.min(maxX - 1, noteX + textW);
-        pdfPage.drawLine({
-          start: { x: noteX, y: noteY + 2.2 },
-          end: { x: lineEnd, y: noteY + 2.2 },
-          thickness: 0.65,
-          color: col,
-        });
-      }
-      noteY -= 12;
     }
   }
 

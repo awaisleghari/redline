@@ -88,8 +88,8 @@ export interface ExportAvailabilityEntry {
 
 export type Phase1Format = 'pdf' | 'pdf-changed' | 'pdf-annotated' | 'static';
 
-export function defaultVisualDiffEnabled(pairKind: PairKind, visualCount: number): boolean {
-  return pairKind === 'pdf-pdf' && visualCount > 0;
+export function defaultVisualDiffEnabled(_pairKind: PairKind, _visualCount: number): boolean {
+  return false;
 }
 
 export function resolvePhase1Banner(input: {
@@ -97,19 +97,10 @@ export function resolvePhase1Banner(input: {
   visualCount: number;
   ocrPageCount: number;
 }): string | undefined {
-  const { textChanges, visualCount, ocrPageCount } = input;
-  if (ocrPageCount === 0 && visualCount === 0) return undefined;
+  const { ocrPageCount } = input;
+  if (ocrPageCount === 0) return undefined;
   const plural = (n: number, sing: string, plur = `${sing}s`): string => (n === 1 ? sing : plur);
-  if (textChanges === 0 && visualCount > 0) {
-    return `No text wording changed, but ${visualCount} non-text visual ${plural(visualCount, 'difference')} (such as signatures, stamps, or graphics) ${visualCount === 1 ? 'was' : 'were'} found on the pages.`;
-  }
-  if (ocrPageCount > 0 && visualCount > 0) {
-    return `This comparison included scanned pages and ${visualCount} non-text visual ${plural(visualCount, 'difference')} (such as signatures, stamps, or graphics). Check Original Pages to inspect them directly on the document.`;
-  }
-  if (ocrPageCount > 0) {
-    return `${ocrPageCount} scanned ${plural(ocrPageCount, 'page')} ${ocrPageCount === 1 ? 'was' : 'were'} read with offline OCR. Review Original Pages beside the redline to verify signatures or tightly packed figures directly on the scan.`;
-  }
-  return `${visualCount} non-text visual ${plural(visualCount, 'change')} (signatures, stamps, images, or redactions) ${visualCount === 1 ? 'was' : 'were'} found on the pages.`;
+  return `${ocrPageCount} scanned ${plural(ocrPageCount, 'page was', 'pages were')} read with offline OCR. Open Original Pages to verify wording, numbers, or signatures directly on the scan.`;
 }
 
 export function resolvePhase1ExportAvailability(opts: {
@@ -117,9 +108,11 @@ export function resolvePhase1ExportAvailability(opts: {
   visualCount: number;
   hasStaticDocx: boolean;
   hasFlowingPdf: boolean;
+  hasOcr?: boolean;
   changedPagesWithheld?: boolean;
   annotatedWithheld?: boolean;
 }): Record<Phase1Format, ExportAvailabilityEntry> {
+  const ocrEnabled = opts.hasOcr !== false;
   return {
     pdf: opts.hasFlowingPdf
       ? { enabled: true }
@@ -132,14 +125,12 @@ export function resolvePhase1ExportAvailability(opts: {
       : !opts.hasChanges
         ? {
             enabled: false,
-            reason:
-              opts.visualCount > 0
-                ? 'Not offered: no text wording changed (Use Annotated Original PDF for visual differences)'
-                : 'Not offered: the redline has no changes',
+            reason: 'Not offered: the redline has no changes',
           }
         : { enabled: true },
-    'pdf-annotated':
-      !opts.hasFlowingPdf || opts.annotatedWithheld
+    'pdf-annotated': !ocrEnabled
+      ? { enabled: false, reason: 'Only used for scanned/OCR PDFs' }
+      : !opts.hasFlowingPdf || opts.annotatedWithheld
         ? { enabled: false, reason: 'Not offered: a check failed' }
         : { enabled: true },
   };

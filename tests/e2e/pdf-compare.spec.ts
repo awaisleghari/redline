@@ -200,7 +200,7 @@ async function buildMixedDigitalAndScannedPdf(
 }
 
 test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () => {
-  test('Scenario 1: born-digital PDF-to-PDF opens Flowing Redline, uses 0 B OCR, renders Original Pages, and downloads 4 local exports + report', async ({
+  test('Scenario 1: born-digital PDF-to-PDF opens Flowing Redline, hides Original Pages & visual UI, and downloads 3 local exports + report', async ({
     page,
     baseURL,
   }) => {
@@ -229,32 +229,34 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
     await page.locator('#create').click();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 90_000 });
 
-    // Opens on Flowing Redline first with PDF-to-PDF UI
-    await expect(page.locator('#view-mode-switch')).toBeVisible();
-    await expect(page.locator('#view-flowing')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'false');
+    // Opens on Flowing Redline with Original Pages, visual UI, and OCR banner removed/hidden on digital PDFs
+    await expect(page.locator('#card-visual')).toHaveCount(0);
+    await expect(page.locator('#visual-diff-switch')).toHaveCount(0);
+    await expect(page.locator('#view-mode-switch')).toBeHidden();
+    await expect(page.locator('#orig-layout-switch')).toBeHidden();
+    await expect(page.locator('#ocr-visual-banner')).toBeHidden();
+    await expect(page.locator('#pdf-original-host')).toBeHidden();
     await expect(page.locator('#doc')).toBeVisible();
     await expect(page.locator('#doc .page-box')).toHaveCount(2);
-    await expect(page.locator('#pdf-original-host')).toBeHidden();
 
     // Sidebar cards, checks header, and zero-upload footer copy
     await expect(page.locator('#card-formatting')).toBeHidden();
-    await expect(page.locator('#card-visual')).toBeVisible();
     await expect(page.locator('#heading-pdfcompare')).toHaveText(
-      'Verified Character & Visual Coverage (Layout Reconstructed)',
+      'Verified Character Coverage (Layout Reconstructed)',
     );
     await expect(page.locator('#verdict-pdfcompare')).toHaveText('all passed');
     await expect(page.locator('.rl-foot')).toContainText(
       'Compared in your browser. Nothing is uploaded — all PDFs and OCR stay on your device. No AI is used.',
     );
 
-    // Export menu shows the 4 Phase 1 local options and hides Word tracked-changes
+    // Export menu shows the 3 digital local options and hides both Word tracked-changes and Annotated Original PDF
     await page.locator('#download-more').click();
     await expect(page.locator('#download-menu [data-format="tracked"]')).toBeHidden();
+    await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeHidden();
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeVisible();
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeVisible();
-    await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeVisible();
     await expect(page.locator('#download-menu [data-format="static"]')).toBeVisible();
+    await expect(page.locator('#pdf-note')).toContainText('All three files');
     await expect(page.locator('#pdf-note')).toContainText('Nothing is sent to any server.');
     await page.keyboard.press('Escape');
 
@@ -285,70 +287,25 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
     await page.locator('#zoom-reset').click();
     await expect(page.locator('#zoom-reset')).toHaveText('100%');
 
-    // Click a Flowing Redline change span -> Inspect on Original Page pill stays inside viewport and switches to Original Pages
+    // Clicking a Flowing Redline change span on digital PDFs does not open an Original Page inspect pill
     const firstInsert = page.locator('#doc [data-chg].rl-ins').first();
     await firstInsert.scrollIntoViewIfNeeded();
     await firstInsert.click();
-    const pill = page.locator('#doc .rl-inspect-pill');
-    await expect(pill).toBeVisible();
-    await expect(pill).toBeInViewport();
-    await pill.click();
+    await expect(page.locator('#doc .rl-inspect-pill')).toHaveCount(0);
 
-    await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#pdf-original-host')).toBeVisible();
-    await expect(page.locator('#doc')).toBeHidden();
-    await expect(page.locator('#pdf-original-host .rl-pdf-spread')).toHaveCount(2);
-    // Original Pages defaults to single-page layout with visual diff hidden when count is 0
-    await expect(page.locator('#orig-layout-switch')).toBeVisible();
-    await expect(page.locator('#orig-layout-single')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#visual-diff-switch')).toBeHidden();
-    await assertNoLegendOverlap();
-    await expect
-      .poll(
-        () =>
-          page.locator('#pdf-original-host canvas').evaluateAll((els) =>
-            els.filter((c) => (c as HTMLCanvasElement).width > 0 && (c as HTMLCanvasElement).height > 0).length,
-          ),
-        { timeout: 30_000 },
-      )
-      .toBeGreaterThan(0);
-    await expect(page.locator('#pdf-original-host .rl-pdf-pagebox').first()).toHaveCSS(
-      'aspect-ratio',
-      /^595\s*\/\s*842$/,
-    );
-
-    // Real redline styling (transparent fill + double underline on .rl-hl-ins) and clickable deletion rail
-    const insStyle = await page.locator('#pdf-original-host .rl-hl-ins').first().evaluate((el) => {
-      const s = getComputedStyle(el);
-      return { bg: s.backgroundColor, borderBottomStyle: s.borderBottomStyle };
-    });
-    expect(insStyle.bg).toBe('rgba(0, 0, 0, 0)');
-    expect(insStyle.borderBottomStyle).toBe('double');
-    await expect(page.locator('#pdf-original-host .rl-del-rail').first()).toBeVisible();
-
-    // Zoom controls also work on Original Pages
-    await page.locator('#zoom-in').click();
-    await expect(page.locator('#zoom-reset')).toHaveText('115%');
-    const origZoom = await page
-      .locator('#pdf-original-host')
-      .evaluate((el) => Number(el.style.getPropertyValue('--rl-orig-zoom')));
-    expect(origZoom).toBeGreaterThan(1.1);
-    await page.locator('#zoom-reset').click();
-
-    // Side by side toggle shows Original + Modified tiles per spread
-    await page.locator('#orig-layout-dual').click();
-    await expect(page.locator('#orig-layout-dual')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('#pdf-original-host .rl-pdf-spread').first().locator('.rl-pdf-pagebox')).toHaveCount(2);
-    await page.locator('#orig-layout-single').click();
-
-    // Toggle All pages / Changed pages in Original view with loading/confirmation toast
+    // Toggle All pages / Changed pages in Flowing Redline with busy overlay settling cleanly
     await page.locator('#pages-changed').click();
-    await expect(page.locator('#pdf-original-host .rl-orig-gap')).toHaveCount(1);
+    await expect(page.locator('#pages-changed')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     await expect(page.locator('#viewer-toast')).toContainText('Showing 1 of 2 changed pages');
-    await page.locator('#pages-all').click();
-    await expect(page.locator('#pdf-original-host .rl-orig-gap')).toHaveCount(0);
+    await expect(page.locator('#doc .rl-gap')).toHaveCount(0);
 
-    // Download all 4 exports + check report locally
+    await page.locator('#pages-all').click();
+    await expect(page.locator('#pages-all')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#viewer-busy')).toBeHidden();
+    await expect(page.locator('#viewer-toast')).toContainText('Showing all 2 pages');
+
+    // Download all 3 digital exports + check report locally
     const flowingPdf = await downloadPhase1(page, 'pdf');
     expect(flowingPdf.name).toBe('redline-flowing.pdf');
     expect(Buffer.from(flowingPdf.bytes.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
@@ -356,10 +313,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
     const changedPdf = await downloadPhase1(page, 'pdf-changed');
     expect(changedPdf.name).toBe('redline-changed-pages.pdf');
     expect(Buffer.from(changedPdf.bytes.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
-
-    const annotatedPdf = await downloadPhase1(page, 'pdf-annotated');
-    expect(annotatedPdf.name).toBe('redline-annotated-original.pdf');
-    expect(Buffer.from(annotatedPdf.bytes.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
+    await expect(page.locator('#viewer-busy')).toBeHidden();
 
     const staticDocx = await downloadPhase1(page, 'static');
     expect(staticDocx.name).toBe('redline-static.docx');
@@ -370,16 +324,14 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
     await expect(page.locator('#group-pdfcompare')).toBeVisible();
     await expect(page.locator('#group-changed')).toBeVisible();
     await expect(page.locator('#verdict-changed')).toHaveText('all passed');
-    await expect(page.locator('#group-annotated')).toBeVisible();
-    await expect(page.locator('#verdict-annotated')).toHaveText('all passed');
+    await expect(page.locator('#group-annotated')).toBeHidden();
     const reportPromise = page.waitForEvent('download');
     await page.locator('#download-report').click();
     const reportFile = await reportPromise;
     expect(reportFile.suggestedFilename()).toBe('redline-check-report.txt');
     const reportText = new TextDecoder().decode(await readFile(await reportFile.path()));
-    expect(reportText).toContain('Verification: Verified Character & Visual Coverage (Layout Reconstructed)');
+    expect(reportText).toContain('Verification: Verified Character Coverage (Layout Reconstructed)');
     expect(reportText).toContain('All readable text from the original document was accounted for: passed');
-    expect(reportText).toContain('Output: Annotated original PDF');
 
     expect(apiPosts).toEqual([]);
     expect(ocrRequests).toEqual([]);
@@ -430,23 +382,18 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 90_000 });
 
     await expect(page.locator('#card-formatting')).toBeHidden();
-    await expect(page.locator('#card-visual')).toBeHidden();
+    await expect(page.locator('#card-visual')).toHaveCount(0);
+    await expect(page.locator('#visual-diff-switch')).toHaveCount(0);
+    await expect(page.locator('#view-mode-switch')).toBeHidden();
+    await expect(page.locator('#doc .page-box').first()).toBeVisible();
 
-    await page.locator('#view-original').click();
-    await expect(page.locator('#visual-diff-switch')).toBeHidden();
-    await expect(page.locator('#pdf-original-host .rl-word-strip').first()).toBeVisible();
-    await expect
-      .poll(
-        () =>
-          page.locator('#pdf-original-host canvas').evaluateAll((els) =>
-            els.filter((c) => (c as HTMLCanvasElement).width > 0 && (c as HTMLCanvasElement).height > 0).length,
-          ),
-        { timeout: 30_000 },
-      )
-      .toBeGreaterThan(0);
+    await page.locator('#download-more').click();
+    await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeHidden();
+    await expect(page.locator('#download-menu [data-format="pdf"]')).toBeVisible();
+    await page.keyboard.press('Escape');
 
-    const wordPdfAnnotated = await downloadPhase1(page, 'pdf-annotated');
-    expect(Buffer.from(wordPdfAnnotated.bytes.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
+    const wordPdfFlowing = await downloadPhase1(page, 'pdf');
+    expect(Buffer.from(wordPdfFlowing.bytes.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
 
     // Part C: Reversed PDF -> Word with native tracked changes
     await initialize();
@@ -471,7 +418,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
     expect(errors).toEqual([]);
   });
 
-  test('Scenario 3: mixed digital + scanned page OCR + caching + visual-only signature navigation', async ({
+  test('Scenario 3: mixed digital + scanned page OCR + caching + Original Pages UX & underlines', async ({
     browser,
   }) => {
     const context = await browser.newContext();
@@ -526,16 +473,78 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
       await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 120_000 });
 
       expect(ocrModelFetches).toBeGreaterThan(0);
+      await expect(page.locator('#card-visual')).toHaveCount(0);
+      await expect(page.locator('#visual-diff-switch')).toHaveCount(0);
+      await expect(page.locator('#view-mode-switch')).toBeVisible();
       await expect(page.locator('#ocr-visual-banner')).toBeVisible();
       await expect(page.locator('#banner-view-original')).toBeVisible();
       await page.locator('#banner-view-original').click();
-      await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.locator('#visual-diff-switch')).toBeVisible();
-      await expect(page.locator('#visual-diff-on')).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.locator('#visual-diff-label')).toContainText('non-text visuals');
-      await expect(page.locator('#visual-diff-off')).toHaveText('hide visuals');
 
-      // Warm run in same context: identical digital text & identical scanned text, wet-ink signature ONLY
+      await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('#pdf-original-host')).toBeVisible();
+      await expect(page.locator('#orig-layout-switch')).toBeVisible();
+      await expect(page.locator('#orig-layout-single')).toHaveAttribute('aria-pressed', 'true');
+
+      await expect
+        .poll(
+          () =>
+            page.locator('#pdf-original-host canvas').evaluateAll((els) =>
+              els.filter((c) => (c as HTMLCanvasElement).width > 0 && (c as HTMLCanvasElement).height > 0).length,
+            ),
+          { timeout: 30_000 },
+        )
+        .toBeGreaterThan(0);
+
+      // Side comment blobs & word-strip cards are completely removed
+      await expect(page.locator('#pdf-original-host .rl-del-rail')).toHaveCount(0);
+      await expect(page.locator('#pdf-original-host .rl-word-strip')).toHaveCount(0);
+
+      // Insertion double-underlines sit cleanly below the text box via ::before / ::after
+      const insStyle = await page.locator('#pdf-original-host .rl-hl-ins').first().evaluate((el) => {
+        const s = getComputedStyle(el);
+        const before = getComputedStyle(el, '::before');
+        const after = getComputedStyle(el, '::after');
+        return {
+          bg: s.backgroundColor,
+          beforeBottom: parseFloat(before.bottom),
+          afterBottom: parseFloat(after.bottom),
+        };
+      });
+      expect(insStyle.bg).toBe('rgba(0, 0, 0, 0)');
+      expect(insStyle.beforeBottom).toBeLessThan(0);
+      expect(insStyle.afterBottom).toBeLessThan(-2);
+
+      // Side by side toggle shows Original + Modified tiles per spread
+      await page.locator('#orig-layout-dual').click();
+      await expect(page.locator('#orig-layout-dual')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('#pdf-original-host .rl-pdf-spread').first().locator('.rl-pdf-pagebox')).toHaveCount(2);
+      await page.locator('#orig-layout-single').click();
+
+      // Zoom controls work on Original Pages
+      await page.locator('#zoom-in').click();
+      await expect(page.locator('#zoom-reset')).toHaveText('115%');
+      await page.locator('#zoom-reset').click();
+      await expect(page.locator('#zoom-reset')).toHaveText('100%');
+
+      // Toggle All pages / Changed pages in Original view with centered loading window & toast
+      await page.locator('#pages-changed').click();
+      await expect(page.locator('#viewer-busy')).toBeHidden();
+      await expect(page.locator('#pdf-original-host .rl-orig-gap')).toHaveCount(1);
+      await expect(page.locator('#viewer-toast')).toContainText('Showing 1 of 2 changed pages');
+      await page.locator('#pages-all').click();
+      await expect(page.locator('#viewer-busy')).toBeHidden();
+      await expect(page.locator('#pdf-original-host .rl-orig-gap')).toHaveCount(0);
+
+      // Annotated Original PDF works for OCR PDFs and passes checks
+      const annotatedPdf = await downloadPhase1(page, 'pdf-annotated');
+      expect(annotatedPdf.name).toBe('redline-annotated-original.pdf');
+      expect(Buffer.from(annotatedPdf.bytes.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
+      await expect(page.locator('#viewer-busy')).toBeHidden();
+      await page.locator('#checks-toggle').click();
+      await expect(page.locator('#group-annotated')).toBeVisible();
+      await expect(page.locator('#verdict-annotated')).toHaveText('all passed');
+
+      // Warm run in same context: identical digital text & identical scanned text
       const warmOrig = await buildMixedDigitalAndScannedPdf(page, {
         page1Lines: [
           'Section 1.1 Execution. Both parties confirm the agreed commercial terms and schedules.',
@@ -569,45 +578,17 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
       // Warm run reuses cached OCR models (0 new /ocr-models/ requests)
       expect(ocrModelFetches).toBe(fetchesBeforeWarm);
 
-      // Visual-only state: 0 text changes, >= 1 visual change
+      // Identical text across all pages, with OCR banner and 0 / 0 counter
       await expect(page.locator('#changes-total')).toHaveText('0');
-      const visualCountText = await page.locator('#summary [data-count="visual"]').textContent();
-      expect(Number(visualCountText)).toBeGreaterThanOrEqual(1);
-      await expect(page.locator('#ocr-visual-banner-text')).toContainText('No text wording changed');
+      await expect(page.locator('#ocr-visual-banner')).toBeVisible();
+      await expect(page.locator('#ocr-visual-banner-text')).toContainText('scanned pages were read with offline OCR');
+      await expect(page.locator('#change-counter')).toHaveText('0 / 0');
 
-      // Changed-pages PDF disabled on visual-only diff, Annotated Original PDF stays enabled
+      // Changed-pages PDF disabled on 0 changes, Annotated Original PDF stays enabled
       await page.locator('#download-more').click();
       await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
       await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeEnabled();
       await page.keyboard.press('Escape');
-
-      // Pressing Next Change arrow from Flowing view jumps straight to Original Pages visual stop (single-page default -> 1 .rl-cur; side by side -> 2 .rl-cur)
-      await expect(page.locator('#change-counter')).toHaveText(/^0 \/ [1-9]\d*$/);
-      await page.locator('#next-change').click();
-      await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.locator('#change-counter')).toHaveText(/^1 \/ [1-9]\d*$/);
-      await expect(page.locator('#pdf-original-host .rl-cur')).toHaveCount(1);
-
-      await page.locator('#orig-layout-dual').click();
-      await expect(page.locator('#orig-layout-dual')).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.locator('#pdf-original-host .rl-cur')).toHaveCount(2);
-
-      // Toggling Visual Diff Off removes visual overlays and resets stop count; On restores them + Jump-to-first toast when off-page
-      await page.locator('#visual-diff-off').click();
-      await expect(page.locator('#visual-diff-off')).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.locator('#pdf-original-host .rl-hl-vis')).toHaveCount(0);
-      await expect(page.locator('#change-counter')).toHaveText('0 / 0');
-
-      await page.locator('#viewer').evaluate((el) => {
-        el.scrollTop = 0;
-      });
-      await page.locator('#visual-diff-on').click();
-      await expect(page.locator('#visual-diff-on')).toHaveAttribute('aria-pressed', 'true');
-      expect(await page.locator('#pdf-original-host .rl-hl-vis').count()).toBeGreaterThanOrEqual(1);
-      await expect(page.locator('#change-counter')).toHaveText(/^0 \/ [1-9]\d*$/);
-      await expect(page.locator('#viewer-toast')).toContainText('Non-text visual differences on');
-      await page.locator('#viewer-toast .rl-toast-btn').click();
-      await expect(page.locator('#change-counter')).toHaveText(/^1 \/ [1-9]\d*$/);
 
       expect(errors).toEqual([]);
     } finally {
@@ -674,9 +655,9 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () =>
       await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
 
       await expect(page.locator('#card-formatting')).toBeVisible();
-      await expect(page.locator('#card-visual')).toBeHidden();
+      await expect(page.locator('#card-visual')).toHaveCount(0);
       await expect(page.locator('#view-mode-switch')).toBeHidden();
-      await expect(page.locator('#visual-diff-switch')).toBeHidden();
+      await expect(page.locator('#visual-diff-switch')).toHaveCount(0);
       await expect(page.locator('#ocr-visual-banner')).toBeHidden();
       await expect(page.locator('#pdf-original-host')).toBeHidden();
       await expect(page.locator('#doc')).toBeVisible();

@@ -736,6 +736,7 @@ test.describe('the pages', () => {
     await expect(page.locator('#doc .rl-gap')).toHaveCount(0);
 
     await switchTo.click();
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     await expect(switchTo).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('button', { name: 'all pages' })).toHaveAttribute('aria-pressed', 'false');
     const some = await readSheets(page);
@@ -765,6 +766,7 @@ test.describe('the pages', () => {
     }
     // Back to all pages: everything is shown again, and nothing was sent or downloaded.
     await page.getByRole('button', { name: 'all pages' }).click();
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     expect((await readSheets(page)).every((one) => one.shown)).toBe(true);
     await expect(page.locator('#doc .rl-gap')).toHaveCount(0);
     expect(sent).toEqual([]);
@@ -772,6 +774,7 @@ test.describe('the pages', () => {
 
     // A new comparison starts on all pages again.
     await switchTo.click();
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     await page.locator('#create-again').click();
     await expect(page.locator('#loading')).toBeVisible();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
@@ -806,6 +809,7 @@ test.describe('the pages', () => {
     const switchTo = page.getByRole('button', { name: /^changed pages/ });
     await expect(switchTo).toHaveText(`changed pages · ${kept.length - 1} of ${total}`);
     await switchTo.click();
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     expect((await readSheets(page)).map((one, index) => (one.shown ? index + 1 : 0)).filter(Boolean)).toEqual(kept);
     // The line in place of the pages left out says why they could be: the change in their header was shown before.
     const gaps = await page.locator('#doc .rl-gap').allTextContents();
@@ -963,7 +967,9 @@ test.describe('the PDF', () => {
     // The redline is already on the screen as pages, laid out in the browser; switching which pages are shown sends nothing either.
     await expect(sheets(page)).toHaveCount(2);
     await page.getByRole('button', { name: /^changed pages/ }).click();
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     await page.getByRole('button', { name: 'all pages' }).click();
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     // Both Word files: still nothing has left the browser.
     await download(page, 'static');
     await download(page, 'tracked');
@@ -1394,6 +1400,7 @@ test.describe('the PDF of the changed pages only', () => {
     await expect(sign).toBeInViewport();
     // Changed pages only: the cover page and the page of the note.
     await page.getByRole('button', { name: /^changed pages/ }).click();
+    await expect(page.locator('#viewer-busy')).toBeHidden();
     const shown = await readSheets(page);
     expect(shown.filter((sheet) => sheet.shown).length).toBe(2);
     expect(shown.filter((sheet) => sheet.shown)[1]!.words).toContain('¶breakadded');

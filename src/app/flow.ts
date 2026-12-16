@@ -428,7 +428,7 @@ export async function runPdfComparison(input: PdfFlowInput, deps: PdfFlowDepende
     comparedAt: input.details.comparedAt,
     trackedChangesIn: input.details.trackedChangesIn,
     visualChangeCount:
-      input.originalKind === 'pdf' && input.modifiedKind === 'pdf' ? visualBoxes.length : undefined,
+      input.originalKind === 'pdf' && input.modifiedKind === 'pdf' && deps.runVisualDiff ? visualBoxes.length : undefined,
     targetSide: input.modifiedKind === 'pdf' ? 'modified' : 'original',
   };
 

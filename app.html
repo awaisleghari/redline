@@ -123,10 +123,6 @@
               <div class="rl-cardtop"><svg width="14" height="9" viewBox="0 0 14 9" aria-hidden="true"><path d="M1 1.5h12M1 7.5h12" stroke="#5D626B" stroke-width="2" stroke-linecap="round"></path></svg><span class="rl-count" data-count="formattingChanges">0</span></div>
               <span class="rl-cardlabel">formatting</span>
             </div>
-            <div class="rl-card" id="card-visual" hidden>
-              <div class="rl-cardtop"><svg width="14" height="9" viewBox="0 0 14 9" aria-hidden="true"><path d="M1 1.5h12M1 7.5h12" stroke="#D97706" stroke-width="2" stroke-linecap="round"></path></svg><span class="rl-count" data-count="visual">0</span></div>
-              <span class="rl-cardlabel">visual</span>
-            </div>
           </div>
         </section>
 
@@ -203,7 +199,7 @@
               <ul class="rl-report" id="report-changed" aria-labelledby="heading-changed"></ul>
             </div>
             <div class="rl-checkgroup" id="group-pdfcompare" hidden>
-              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-pdfcompare">Verified Character &amp; Visual Coverage (Layout Reconstructed)</span><span class="rl-verdict" id="verdict-pdfcompare"></span></div>
+              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-pdfcompare">Verified Character Coverage (Layout Reconstructed)</span><span class="rl-verdict" id="verdict-pdfcompare"></span></div>
               <ul class="rl-report" id="report-pdfcompare" aria-labelledby="heading-pdfcompare"></ul>
             </div>
             <div class="rl-checkgroup" id="group-annotated" hidden>
@@ -242,12 +238,8 @@
               <button class="rl-btn rl-seg rl-seg-text" id="view-original" type="button" aria-pressed="false">original pages</button>
             </div>
             <div class="rl-switch" id="orig-layout-switch" role="group" aria-label="Original pages layout" hidden>
-              <button class="rl-btn rl-seg rl-seg-text" id="orig-layout-single" type="button" aria-pressed="true" title="Show modified page with inline marks and removed-text rail">single</button>
+              <button class="rl-btn rl-seg rl-seg-text" id="orig-layout-single" type="button" aria-pressed="true" title="Show modified page">single</button>
               <button class="rl-btn rl-seg rl-seg-text" id="orig-layout-dual" type="button" aria-pressed="false" title="Show original and modified pages side by side">side by side</button>
-            </div>
-            <div class="rl-switch" id="visual-diff-switch" role="group" aria-label="Non-text visual differences" hidden>
-              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-off" type="button" aria-pressed="false">hide visuals</button>
-              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-on" type="button" aria-pressed="true"><span id="visual-diff-label">non-text visuals</span></button>
             </div>
             <div class="rl-switch" role="group" aria-label="Pages shown">
               <button class="rl-btn rl-seg rl-seg-text" id="pages-all" type="button" aria-pressed="true" title="Every page of the redline">
@@ -276,6 +268,15 @@
         </header>
 
         <div class="rl-toast" id="viewer-toast" role="status" aria-live="polite" hidden></div>
+        <div class="rl-busy-overlay" id="viewer-busy" role="status" aria-live="polite" hidden>
+          <div class="rl-busy-card">
+            <span class="rl-spin rl-spin-lg" aria-hidden="true"></span>
+            <div class="rl-busy-copy">
+              <p class="rl-busy-title" id="viewer-busy-title">Preparing changed pages…</p>
+              <p class="rl-busy-sub" id="viewer-busy-sub"></p>
+            </div>
+          </div>
+        </div>
 
         <div class="rl-viewer rl-scroll" id="viewer" tabindex="0" aria-label="Redline" hidden>
           <div class="rl-notice" id="tracked-notice" role="status" hidden>
@@ -313,7 +314,6 @@
               <div class="rl-progfill" id="loading-progressbar-fill"></div>
             </div>
           </div>
-          <p class="rl-loadingtext" id="loading-visual-progress" hidden></p>
           <button class="rl-btn rl-outline rl-cancelbtn" id="create-cancel" type="button" hidden>Cancel</button>
         </div>
 
