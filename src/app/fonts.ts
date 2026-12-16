@@ -63,10 +63,11 @@ export function provideFonts(families: string[]): Promise<void> {
     let done = provided.get(key);
     if (!done) {
       done = (async () => {
-        const faces = FILES[standInFor(family) ?? ''];
-        if (!faces || !PLAIN_NAME.test(family.trim()) || (await installed(family.trim()))) return;
+        const trimmed = family.trim();
+        const faces = FILES[standInFor(trimmed) ?? trimmed];
+        if (!faces || !PLAIN_NAME.test(trimmed) || (await installed(trimmed))) return;
         for (const face of faces) {
-          document.fonts.add(new FontFace(family.trim(), `url("/fonts/standins/${face.file}.woff2") format("woff2")`, { weight: face.weight, style: face.style }));
+          document.fonts.add(new FontFace(trimmed, `url("/fonts/standins/${face.file}.woff2") format("woff2")`, { weight: face.weight, style: face.style }));
         }
       })();
       provided.set(key, done);

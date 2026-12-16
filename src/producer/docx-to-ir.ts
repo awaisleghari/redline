@@ -7,7 +7,7 @@ import { NS } from '../common/namespaces';
 import { unzip, type ZipEntries } from '../common/zip';
 import { acceptTrackedChangesInFiles } from './accept-changes';
 import { BIT, isWord, kid, kids, NumberCounter, parse, shownText, StyleSheet } from './original-reader';
-import type { BlockKind, CanonicalDoc, IrBlock, IrToken } from './pdf-protocol';
+import type { BlockKind, CanonicalDoc, DocTypography, IrBlock, IrToken, TextAlign } from './pdf-protocol';
 
 type El = Element;
 
@@ -21,6 +21,8 @@ interface TextPiece {
   bold: boolean;
   italic: boolean;
   caps: boolean;
+  fontSize?: number;
+  fontFamily?: string;
 }
 
 interface CharWithMeta {
@@ -28,6 +30,249 @@ interface CharWithMeta {
   bold: boolean;
   italic: boolean;
   caps: boolean;
+  fontSize: number;
+  fontFamily?: string;
+}
+
+interface ParaLayout {
+  align: TextAlign;
+  indentLeftPt: number;
+  firstLineIndentPt: number;
+  spaceBeforePt: number;
+  spaceAfterPt: number;
+  lineHeightPt: number;
+  fontSizePt?: number;
+  fontFamily?: string;
+}
+
+function readNumAttr(el: El | undefined, attr: string): number | undefined {
+  if (!el) return undefined;
+  const raw = el.getAttributeNS(W, attr);
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function normalizeDocxAlign(jcVal: string | undefined): TextAlign {
+  switch ((jcVal ?? '').toLowerCase()) {
+    case 'center':
+      return 'center';
+    case 'right':
+    case 'end':
+      return 'right';
+    case 'both':
+    case 'distribute':
+      return 'justify';
+    default:
+      return 'left';
+  }
+}
+
+function cleanDocxFontName(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+interface ParsedStyleNode {
+  basedOn?: string;
+  pPr?: El;
+  rPr?: El;
+}
+
+class DocxTypographyReader {
+  private readonly stylesById = new Map<string, ParsedStyleNode>();
+  private defaultPPr?: El;
+  private defaultRPr?: El;
+  private defaultParaId?: string;
+  readonly docDefaultFontFamily: string;
+  readonly docDefaultFontSizePt: number;
+
+  constructor(stylesXml: string | undefined) {
+    if (stylesXml) {
+      for (const node of kids(parse(stylesXml))) {
+        if (node.namespaceURI === W && node.localName === 'docDefaults') {
+          this.defaultPPr = kid(kid(node, 'pPrDefault'), 'pPr');
+          this.defaultRPr = kid(kid(node, 'rPrDefault'), 'rPr');
+          continue;
+        }
+        if (node.namespaceURI !== W || node.localName !== 'style') continue;
+        const id = node.getAttributeNS(W, 'styleId') ?? '';
+        if (!id) continue;
+        const isDef = node.getAttributeNS(W, 'default');
+        const stype = node.getAttributeNS(W, 'type') ?? 'paragraph';
+        if (stype === 'paragraph' && isDef && !['0', 'false', 'off'].includes(isDef)) {
+          this.defaultParaId = id;
+        }
+        this.stylesById.set(id, {
+          basedOn: kid(node, 'basedOn')?.getAttributeNS(W, 'val') ?? undefined,
+          pPr: kid(node, 'pPr'),
+          rPr: kid(node, 'rPr'),
+        });
+      }
+    }
+    const baseStyle = this.resolveRPrChain([this.defaultRPr], this.defaultParaId);
+    this.docDefaultFontFamily = baseStyle.fontFamily ?? 'Times New Roman';
+    this.docDefaultFontSizePt = baseStyle.fontSize ?? DOCX_FONT_SIZE;
+  }
+
+  private lineage(id: string | undefined): ParsedStyleNode[] {
+    const out: ParsedStyleNode[] = [];
+    const seen = new Set<string>();
+    for (let cur = id; cur && !seen.has(cur); ) {
+      seen.add(cur);
+      const s = this.stylesById.get(cur);
+      if (!s) break;
+      out.push(s);
+      cur = s.basedOn;
+    }
+    return out;
+  }
+
+  private resolveRPrChain(
+    directList: (El | undefined)[],
+    paraStyleId: string | undefined,
+  ): { fontSize?: number; fontFamily?: string } {
+    const chain: El[] = [];
+    for (const d of directList) if (d) chain.push(d);
+    for (const s of this.lineage(paraStyleId)) if (s.rPr) chain.push(s.rPr);
+    if (this.defaultRPr) chain.push(this.defaultRPr);
+
+    let fontSize: number | undefined;
+    let fontFamily: string | undefined;
+    for (const rPr of chain) {
+      if (fontSize === undefined) {
+        const szHalf = readNumAttr(kid(rPr, 'sz'), 'val') ?? readNumAttr(kid(rPr, 'szCs'), 'val');
+        if (szHalf && szHalf > 0) fontSize = Math.max(6, Math.min(48, szHalf / 2));
+      }
+      if (fontFamily === undefined) {
+        const rFonts = kid(rPr, 'rFonts');
+        fontFamily =
+          cleanDocxFontName(rFonts?.getAttributeNS(W, 'ascii') ?? undefined) ??
+          cleanDocxFontName(rFonts?.getAttributeNS(W, 'hAnsi') ?? undefined) ??
+          cleanDocxFontName(rFonts?.getAttributeNS(W, 'cs') ?? undefined);
+      }
+      if (fontSize !== undefined && fontFamily !== undefined) break;
+    }
+    return { fontSize, fontFamily };
+  }
+
+  runLook(rPr: El | undefined, paragraph: El): { fontSize: number; fontFamily: string } {
+    const pStyle = kid(kid(paragraph, 'pPr'), 'pStyle')?.getAttributeNS(W, 'val') ?? this.defaultParaId;
+    const rStyleId = kid(rPr, 'rStyle')?.getAttributeNS(W, 'val') ?? undefined;
+    const charRPrs = this.lineage(rStyleId).map((s) => s.rPr);
+    const res = this.resolveRPrChain([rPr, ...charRPrs], pStyle);
+    return {
+      fontSize: res.fontSize ?? this.docDefaultFontSizePt,
+      fontFamily: res.fontFamily ?? this.docDefaultFontFamily,
+    };
+  }
+
+  paragraphLayout(paragraph: El, isHeading: boolean): ParaLayout {
+    const pPr = kid(paragraph, 'pPr');
+    const pStyle = kid(pPr, 'pStyle')?.getAttributeNS(W, 'val') ?? this.defaultParaId;
+    const pPrChain: El[] = [];
+    if (pPr) pPrChain.push(pPr);
+    for (const s of this.lineage(pStyle)) if (s.pPr) pPrChain.push(s.pPr);
+    if (this.defaultPPr) pPrChain.push(this.defaultPPr);
+
+    let jc: string | undefined;
+    let indentLeftTw: number | undefined;
+    let firstLineTw: number | undefined;
+    let hangingTw: number | undefined;
+    let spaceBeforeTw: number | undefined;
+    let spaceAfterTw: number | undefined;
+    let lineVal: number | undefined;
+    let lineRule: string | undefined;
+
+    for (const pr of pPrChain) {
+      if (jc === undefined) jc = kid(pr, 'jc')?.getAttributeNS(W, 'val') ?? undefined;
+      const ind = kid(pr, 'ind');
+      if (ind) {
+        if (indentLeftTw === undefined) indentLeftTw = readNumAttr(ind, 'left') ?? readNumAttr(ind, 'start');
+        if (firstLineTw === undefined && hangingTw === undefined) {
+          hangingTw = readNumAttr(ind, 'hanging');
+          firstLineTw = readNumAttr(ind, 'firstLine');
+        }
+      }
+      const sp = kid(pr, 'spacing');
+      if (sp) {
+        if (spaceBeforeTw === undefined) spaceBeforeTw = readNumAttr(sp, 'before');
+        if (spaceAfterTw === undefined) spaceAfterTw = readNumAttr(sp, 'after');
+        if (lineVal === undefined) {
+          lineVal = readNumAttr(sp, 'line');
+          lineRule = sp.getAttributeNS(W, 'lineRule') ?? undefined;
+        }
+      }
+    }
+
+    const rRes = this.resolveRPrChain([kid(pPr, 'rPr')], pStyle);
+    const fs = rRes.fontSize ?? this.docDefaultFontSizePt;
+    const lineHeightPt =
+      lineVal && lineVal > 0
+        ? lineRule === 'exact' || lineRule === 'atLeast'
+          ? Math.max(fs * 1.12, Math.min(fs * 2.0, lineVal / 20))
+          : Math.max(fs * 1.12, Math.min(fs * 2.0, fs * (lineVal / 240) * 1.15))
+        : Math.max(fs * 1.15, Math.min(fs * 1.8, fs * 1.25));
+
+    const indentLeftPt = Math.max(0, Math.min(360, (indentLeftTw ?? 0) / 20));
+    const firstLineIndentPt = hangingTw
+      ? -Math.min(72, hangingTw / 20)
+      : firstLineTw
+        ? Math.min(72, firstLineTw / 20)
+        : 0;
+
+    return {
+      align: normalizeDocxAlign(jc),
+      indentLeftPt,
+      firstLineIndentPt,
+      spaceBeforePt: Math.max(0, Math.min(36, (spaceBeforeTw ?? (isHeading ? 120 : 0)) / 20)),
+      spaceAfterPt: Math.max(0, Math.min(36, (spaceAfterTw ?? 120) / 20)),
+      lineHeightPt,
+      fontSizePt: fs,
+      fontFamily: rRes.fontFamily ?? this.docDefaultFontFamily,
+    };
+  }
+}
+
+function readSectionTypography(body: El, typoReader: DocxTypographyReader): DocTypography {
+  const bodyKids = kids(body);
+  let sectPr: El | undefined;
+  for (let i = bodyKids.length - 1; i >= 0; i--) {
+    const k = bodyKids[i]!;
+    if (isWord(k, 'sectPr')) {
+      sectPr = k;
+      break;
+    }
+    if (isWord(k, 'p')) {
+      const pSect = kid(kid(k, 'pPr'), 'sectPr');
+      if (pSect) {
+        sectPr = pSect;
+        break;
+      }
+    }
+  }
+  const pgSz = kid(sectPr, 'pgSz');
+  const pgMar = kid(sectPr, 'pgMar');
+  const wTw = readNumAttr(pgSz, 'w') ?? 12240;
+  const hTw = readNumAttr(pgSz, 'h') ?? 15840;
+  const mLeftTw = readNumAttr(pgMar, 'left') ?? 1440;
+  const mRightTw = readNumAttr(pgMar, 'right') ?? 1440;
+  const mTopTw = readNumAttr(pgMar, 'top') ?? 1440;
+  const mBottomTw = readNumAttr(pgMar, 'bottom') ?? 1440;
+  const fs = typoReader.docDefaultFontSizePt;
+
+  return {
+    page_width_pt: Math.max(200, Math.min(1800, wTw / 20)),
+    page_height_pt: Math.max(200, Math.min(2400, hTw / 20)),
+    margin_left_pt: Math.max(24, Math.min(180, mLeftTw / 20)),
+    margin_right_pt: Math.max(24, Math.min(180, mRightTw / 20)),
+    margin_top_pt: Math.max(24, Math.min(180, mTopTw / 20)),
+    margin_bottom_pt: Math.max(24, Math.min(180, mBottomTw / 20)),
+    body_font_family: typoReader.docDefaultFontFamily,
+    body_font_size_pt: fs,
+    body_line_height_pt: Math.max(fs * 1.15, fs * 1.25),
+  };
 }
 
 const DROPPED_CHARS = new Set(['\u00AD', '\u200B', '\u200C', '\u200D', '\uFEFF']);
@@ -201,27 +446,32 @@ function paragraphHeadingLevel(paragraph: El, headingLevels: Map<string, number>
 
 /**
  * Normalize OOXML pieces into codepoints matching `crates/redline-pdf-core/src/ir.rs::split_legal_tokens`
- * while preserving each codepoint's resolved `bold`, `italic`, and `caps` flags.
+ * while preserving each codepoint's resolved `bold`, `italic`, `caps`, `fontSize`, and `fontFamily`.
  */
 function tokenizePieces(pieces: TextPiece[]): IrToken[] {
   const rawChars: CharWithMeta[] = [];
   for (const piece of pieces) {
+    const fs = piece.fontSize ?? DOCX_FONT_SIZE;
+    const pushCh = (ch: string): void => {
+      rawChars.push({
+        ch,
+        bold: piece.bold,
+        italic: piece.italic,
+        caps: piece.caps,
+        fontSize: fs,
+        fontFamily: piece.fontFamily,
+      });
+    };
     for (const ch of piece.text) {
       if (DROPPED_CHARS.has(ch)) continue;
-      if (SPACE_CHARS.has(ch)) {
-        rawChars.push({ ch: ' ', bold: piece.bold, italic: piece.italic, caps: piece.caps });
-      } else if (SINGLE_QUOTE_CHARS.has(ch)) {
-        rawChars.push({ ch: '\'', bold: piece.bold, italic: piece.italic, caps: piece.caps });
-      } else if (DOUBLE_QUOTE_CHARS.has(ch)) {
-        rawChars.push({ ch: '"', bold: piece.bold, italic: piece.italic, caps: piece.caps });
-      } else if (DASH_CHARS.has(ch)) {
-        rawChars.push({ ch: '-', bold: piece.bold, italic: piece.italic, caps: piece.caps });
-      } else if (ch in LIGATURES) {
-        for (const expanded of LIGATURES[ch]!) {
-          rawChars.push({ ch: expanded, bold: piece.bold, italic: piece.italic, caps: piece.caps });
-        }
+      if (SPACE_CHARS.has(ch)) pushCh(' ');
+      else if (SINGLE_QUOTE_CHARS.has(ch)) pushCh('\'');
+      else if (DOUBLE_QUOTE_CHARS.has(ch)) pushCh('"');
+      else if (DASH_CHARS.has(ch)) pushCh('-');
+      else if (ch in LIGATURES) {
+        for (const expanded of LIGATURES[ch]!) pushCh(expanded);
       } else {
-        rawChars.push({ ch, bold: piece.bold, italic: piece.italic, caps: piece.caps });
+        pushCh(ch);
       }
     }
   }
@@ -252,6 +502,7 @@ function tokenizePieces(pieces: TextPiece[]): IrToken[] {
     const bold = boldCount * 2 >= slice.length;
     const italic = italicCount * 2 >= slice.length;
     const hasCapsStyle = alphaCount > 0 && capsAlphaCount * 2 >= alphaCount;
+    const first = slice[0]!;
     tokens.push({
       raw,
       norm: raw.toLowerCase(),
@@ -260,12 +511,13 @@ function tokenizePieces(pieces: TextPiece[]): IrToken[] {
       y: 0,
       w: 0,
       h: 0,
-      font_size: DOCX_FONT_SIZE,
+      font_size: first.fontSize,
       bold,
       italic,
       caps: hasCapsStyle || isAllCapsWord(raw),
       source: 'Docx',
       confidence: 1,
+      font_family: first.fontFamily ?? null,
     });
   };
 
@@ -366,6 +618,7 @@ function collectNoteRefs(node: El, footnoteIds: Map<string, string>, endnoteIds:
 interface ExtractionContext {
   styles: StyleSheet;
   headingLevels: Map<string, number>;
+  typo: DocxTypographyReader;
 }
 
 function extractParagraphTokens(
@@ -405,24 +658,42 @@ function extractParagraphTokens(
         continue;
       }
       if (name === 'r') {
-        const bits = ctx.styles.bits(kid(child, 'rPr'), paragraph);
+        const rPr = kid(child, 'rPr');
+        const bits = ctx.styles.bits(rPr, paragraph);
         if ((bits & BIT.vanish!) !== 0) continue;
         const bold = (bits & BIT.b!) !== 0;
         const italic = (bits & BIT.i!) !== 0;
         const caps = (bits & BIT.caps!) !== 0;
+        const look = ctx.typo.runLook(rPr, paragraph);
         for (const rChild of kids(child)) {
           if (!isWord(rChild)) continue;
           const rName = rChild.localName!;
           if (rName === 't') {
             const text = shownText(rChild);
-            if (text.length > 0) pieces.push({ text, bold, italic, caps });
+            if (text.length > 0) {
+              pieces.push({
+                text,
+                bold,
+                italic,
+                caps,
+                fontSize: look.fontSize,
+                fontFamily: look.fontFamily,
+              });
+            }
           } else if (rName === 'tab' || rName === 'br' || rName === 'cr') {
-            pieces.push({ text: ' ', bold, italic, caps });
+            pieces.push({ text: ' ', bold, italic, caps, fontSize: look.fontSize, fontFamily: look.fontFamily });
           } else if (rName === 'noBreakHyphen') {
-            pieces.push({ text: '-', bold, italic, caps });
+            pieces.push({ text: '-', bold, italic, caps, fontSize: look.fontSize, fontFamily: look.fontFamily });
           } else if ((rName === 'footnoteRef' || rName === 'endnoteRef') && noteDisplayId) {
             sawNoteRef = true;
-            pieces.push({ text: `${noteDisplayId} `, bold, italic, caps });
+            pieces.push({
+              text: `${noteDisplayId} `,
+              bold,
+              italic,
+              caps,
+              fontSize: look.fontSize,
+              fontFamily: look.fontFamily,
+            });
           }
         }
         continue;
@@ -443,10 +714,12 @@ function extractParagraphTokens(
 
   walkRuns(paragraph);
 
-  const pMarkBits = ctx.styles.bits(kid(kid(paragraph, 'pPr'), 'rPr'), paragraph);
+  const pMarkRPr = kid(kid(paragraph, 'pPr'), 'rPr');
+  const pMarkBits = ctx.styles.bits(pMarkRPr, paragraph);
   const pMarkBold = (pMarkBits & BIT.b!) !== 0;
   const pMarkItalic = (pMarkBits & BIT.i!) !== 0;
   const pMarkCaps = (pMarkBits & BIT.caps!) !== 0;
+  const pMarkLook = ctx.typo.runLook(pMarkRPr, paragraph);
 
   const numLabel = counter.label(ctx.styles.numPr(paragraph));
   if (numLabel) {
@@ -455,6 +728,8 @@ function extractParagraphTokens(
       bold: pMarkBold,
       italic: pMarkItalic,
       caps: pMarkCaps,
+      fontSize: pMarkLook.fontSize,
+      fontFamily: pMarkLook.fontFamily,
     });
   }
 
@@ -467,6 +742,8 @@ function extractParagraphTokens(
         bold: pMarkBold,
         italic: pMarkItalic,
         caps: pMarkCaps,
+        fontSize: pMarkLook.fontSize,
+        fontFamily: pMarkLook.fontFamily,
       });
     }
   }
@@ -562,6 +839,13 @@ function extractBlocksFromContainer(
               cells,
               tokens: rowTokens,
               page: 1,
+              align: 'left',
+              indent_left_pt: 0,
+              first_line_indent_pt: 0,
+              space_before_pt: 0,
+              space_after_pt: 4,
+              line_height_pt: Math.max(12, ctx.typo.docDefaultFontSizePt * 1.25),
+              font_size_pt: ctx.typo.docDefaultFontSizePt,
             });
           }
         } else if (isWord(child, 'sdt')) {
@@ -593,6 +877,19 @@ function extractBlocksFromContainer(
           pendingNoteId = undefined;
           const headingLevel = paragraphHeadingLevel(child, ctx.headingLevels);
           const kind: BlockKind = headingLevel !== null ? 'Heading' : 'Paragraph';
+          const layout = ctx.typo.paragraphLayout(child, kind === 'Heading');
+          const tokenSizes = tokens
+            .map((t) => t.font_size)
+            .filter((s): s is number => typeof s === 'number' && Number.isFinite(s) && s > 0)
+            .sort((a, b) => a - b);
+          const effFontSize =
+            tokenSizes.length > 0
+              ? tokenSizes[Math.floor(tokenSizes.length / 2)]!
+              : layout.fontSizePt ?? null;
+          const effLineHeight =
+            effFontSize !== null
+              ? Math.max(layout.lineHeightPt, effFontSize * 1.15)
+              : layout.lineHeightPt;
           out.push({
             id: out.length,
             kind,
@@ -600,6 +897,13 @@ function extractBlocksFromContainer(
             cells: null,
             tokens,
             page: 1,
+            align: layout.align,
+            indent_left_pt: layout.indentLeftPt,
+            first_line_indent_pt: layout.firstLineIndentPt,
+            space_before_pt: layout.spaceBeforePt,
+            space_after_pt: layout.spaceAfterPt,
+            line_height_pt: effLineHeight,
+            font_size_pt: effFontSize,
           });
         }
       } else if (isWord(child, 'tbl')) {
@@ -665,9 +969,11 @@ export async function docxToCanonicalIr(docxBytes: Uint8Array): Promise<Canonica
     throw new Error('Invalid DOCX: missing w:body in word/document.xml');
   }
 
+  const typo = new DocxTypographyReader(stylesXml);
   const ctx: ExtractionContext = {
     styles: new StyleSheet(stylesXml),
     headingLevels: readHeadingLevels(stylesXml),
+    typo,
   };
   const bodyCounter = new NumberCounter(numberingXml);
 
@@ -696,5 +1002,6 @@ export async function docxToCanonicalIr(docxBytes: Uint8Array): Promise<Canonica
     footnote_blocks: footnoteBlocks,
     stripped_margins: 0,
     raw_tokens: rawTokens,
+    typography: readSectionTypography(body, typo),
   };
 }

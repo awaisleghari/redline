@@ -1,7 +1,7 @@
 use crate::ir::{
-    is_standalone_page_number, make_tokens_for_text, normalize_margin_signature,
-    normalize_token_text, BlockKind, BoxRect, CanonicalDoc, IrBlock, IrToken, OcrPageInput,
-    TokenSource,
+    font_implies_bold, font_implies_italic, is_standalone_page_number, make_tokens_for_text_with_font,
+    normalize_margin_signature, normalize_pdf_font_family, normalize_token_text, BlockKind,
+    BoxRect, CanonicalDoc, DocTypography, IrBlock, IrToken, OcrPageInput, TextAlign, TokenSource,
 };
 use pdf_inspector::{PdfLine, PdfRect, TextItem};
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,17 @@ pub struct VisualLine {
 }
 
 #[derive(Debug, Clone)]
+pub struct StyledTextRun {
+    pub text: String,
+    pub bbox: BoxRect,
+    pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub font_family: Option<String>,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone)]
 pub struct LineSpan {
     pub text: String,
     pub bbox: BoxRect,
@@ -29,6 +40,7 @@ pub struct LineSpan {
     pub bold: bool,
     pub italic: bool,
     pub confidence: f32,
+    pub runs: Vec<StyledTextRun>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -153,29 +165,41 @@ pub fn group_items_into_lines(
         let mut x_right = f32::MIN;
         let mut y_top = f32::MAX;
         let mut y_bottom = f32::MIN;
-        let mut fs_sum = 0.0f32;
+        let mut fs_weighted_sum = 0.0f32;
         let mut bold_chars = 0usize;
         let mut italic_chars = 0usize;
         let mut total_chars = 0usize;
+        let mut first_non_ws_idx = None;
         let page = page_items[idxs[0]].page;
         for &i in &idxs {
             let it = &page_items[i];
+            let trimmed_chars = it.text.trim().chars().count();
             let b = bbox_top_left(it, page_h);
+            if trimmed_chars == 0 {
+                continue;
+            }
+            if first_non_ws_idx.is_none() {
+                first_non_ws_idx = Some(i);
+            }
             x_left = x_left.min(b.x);
             x_right = x_right.max(b.x + b.w);
             y_top = y_top.min(b.y);
             y_bottom = y_bottom.max(b.y + b.h);
-            fs_sum += it.font_size.max(4.0);
-            let ch_cnt = it.text.trim().chars().count();
-            total_chars += ch_cnt;
-            if it.is_bold {
-                bold_chars += ch_cnt;
+            let fs = it.font_size.max(4.0);
+            fs_weighted_sum += fs * (trimmed_chars as f32);
+            total_chars += trimmed_chars;
+            if it.is_bold || font_implies_bold(&it.font) {
+                bold_chars += trimmed_chars;
             }
-            if it.is_italic {
-                italic_chars += ch_cnt;
+            if it.is_italic || font_implies_italic(&it.font) {
+                italic_chars += trimmed_chars;
             }
         }
-        let has_super = page_items[idxs[0]].is_script() && page_items[idxs[0]].baseline_shift > 0.0;
+        if total_chars == 0 || x_left == f32::MAX {
+            continue;
+        }
+        let first_item = &page_items[first_non_ws_idx.unwrap_or(idxs[0])];
+        let has_super = first_item.is_script() && first_item.baseline_shift > 0.0;
         let bbox = BoxRect {
             page,
             x: x_left,
@@ -188,9 +212,9 @@ pub fn group_items_into_lines(
             y_bottom,
             x_left,
             x_right,
-            avg_font_size: fs_sum / idxs.len() as f32,
-            all_bold: total_chars > 0 && bold_chars * 10 >= total_chars * 8,
-            all_italic: total_chars > 0 && italic_chars * 10 >= total_chars * 8,
+            avg_font_size: fs_weighted_sum / (total_chars as f32),
+            all_bold: bold_chars * 10 >= total_chars * 8,
+            all_italic: italic_chars * 10 >= total_chars * 8,
             has_superscript_start: has_super,
             text,
             items: idxs,
@@ -243,6 +267,44 @@ pub fn looks_like_clause_or_list_start(text: &str) -> bool {
     )
 }
 
+pub fn looks_like_definition_start(text: &str) -> bool {
+    let t = text.trim_start();
+    let Some(first) = t.chars().next() else {
+        return false;
+    };
+    if !matches!(first, '"' | '“') {
+        return false;
+    }
+    let after_open = &t[first.len_utf8()..];
+    let Some(close_rel) = after_open.find(['"', '”']) else {
+        return false;
+    };
+    if close_rel == 0 || close_rel > 80 {
+        return false;
+    }
+    let term = after_open[..close_rel].trim();
+    let word_count = term.split_whitespace().count();
+    if word_count == 0 || word_count > 8 {
+        return false;
+    }
+    let after_close = after_open[close_rel..]
+        .trim_start_matches(['"', '”', ',', ':', ' '])
+        .to_ascii_lowercase();
+    const DEF_STARTERS: &[&str] = &[
+        "means",
+        "shall mean",
+        "has the meaning",
+        "have the meaning",
+        "refers to",
+        "includes",
+        "denotes",
+        "is defined",
+    ];
+    DEF_STARTERS
+        .iter()
+        .any(|s| after_close.starts_with(s))
+}
+
 pub fn ends_hard_sentence(text: &str) -> bool {
     let t = text.trim_end();
     matches!(
@@ -254,6 +316,98 @@ pub fn ends_hard_sentence(text: &str) -> bool {
 pub fn ends_incomplete_clause(text: &str) -> bool {
     let t = text.trim_end();
     !matches!(t.chars().last(), Some('.' | '!' | '?' | ':' | ';'))
+}
+
+pub fn extract_styled_runs_from_indices(
+    page_items: &[TextItem],
+    idxs: &[usize],
+    page_h: f32,
+) -> Vec<StyledTextRun> {
+    let mut runs: Vec<StyledTextRun> = Vec::new();
+    let mut prev_right: Option<f32> = None;
+    let mut saw_space_item = false;
+
+    for &i in idxs {
+        let it = &page_items[i];
+        let cleaned = normalize_token_text(it.text.trim_matches(|c: char| c == '\0'));
+        if cleaned.is_empty() {
+            if !it.text.trim_matches(|c: char| c == '\0').is_empty() {
+                saw_space_item = true;
+                prev_right = Some(it.x + it.width.max(0.0));
+            }
+            continue;
+        }
+        let bold = it.is_bold || font_implies_bold(&it.font);
+        let italic = it.is_italic || font_implies_italic(&it.font);
+        let font_size = it.font_size.max(4.0);
+        let font_family = Some(normalize_pdf_font_family(&it.font));
+        let bbox = bbox_top_left(it, page_h);
+
+        let gap_exceeded = prev_right
+            .map(|pr| (it.x - pr) > (font_size * 0.14).clamp(1.2, 4.0))
+            .unwrap_or(false);
+        let raw_trimmed = it.text.trim_matches(|c: char| c == '\0');
+        let starts_ws = raw_trimmed.starts_with(char::is_whitespace);
+
+        let merged = if !saw_space_item && !gap_exceeded && !starts_ws {
+            if let Some(last) = runs.last_mut() {
+                let same_style = last.bold == bold
+                    && last.italic == italic
+                    && (last.font_size - font_size).abs() <= 0.4
+                    && last.font_family == font_family;
+                if same_style && !last.text.ends_with(char::is_whitespace) {
+                    let x0 = last.bbox.x.min(bbox.x);
+                    let y0 = last.bbox.y.min(bbox.y);
+                    let x1 = (last.bbox.x + last.bbox.w).max(bbox.x + bbox.w);
+                    let y1 = (last.bbox.y + last.bbox.h).max(bbox.y + bbox.h);
+                    last.bbox = BoxRect {
+                        page: bbox.page,
+                        x: x0,
+                        y: y0,
+                        w: (x1 - x0).max(1.0),
+                        h: (y1 - y0).max(1.0),
+                    };
+                    last.text.push_str(&cleaned);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if !merged {
+            runs.push(StyledTextRun {
+                text: cleaned,
+                bbox,
+                font_size,
+                bold,
+                italic,
+                font_family,
+                confidence: 1.0,
+            });
+        }
+        saw_space_item = raw_trimmed.ends_with(char::is_whitespace);
+        prev_right = Some(it.x + it.width.max(0.0));
+    }
+
+    runs
+}
+
+pub fn line_to_span_from_items(line: &VisualLine, page_items: &[TextItem], page_h: f32) -> LineSpan {
+    let runs = extract_styled_runs_from_indices(page_items, &line.items, page_h);
+    LineSpan {
+        text: line.text.clone(),
+        bbox: line.bbox,
+        font_size: line.avg_font_size,
+        bold: line.all_bold,
+        italic: line.all_italic,
+        confidence: 1.0,
+        runs,
+    }
 }
 
 pub fn dehyphenate_or_space_join(prev: &str, next: &str) -> String {
@@ -287,63 +441,96 @@ pub fn dehyphenate_or_space_join(prev: &str, next: &str) -> String {
     }
 }
 
-/// Tokenize paragraph lines while preserving each line's Y/H BoxRect and
-/// resolving soft/line-end hyphenation across consecutive lines.
+fn dehyphenate_pair_strings(prev: &str, next: &str) -> Option<(String, String)> {
+    let pt = prev.trim_end();
+    let nt = next.trim_start();
+    let mut join_stem: Option<String> = None;
+    if let Some(stem) = pt.strip_suffix('\u{00AD}') {
+        join_stem = Some(stem.to_string());
+    } else if pt.ends_with('-') {
+        let last_word = pt.split_whitespace().last().unwrap_or("");
+        let first_next = nt.split_whitespace().next().unwrap_or("");
+        if last_word.len() > 2
+            && last_word[..last_word.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_lowercase())
+            && first_next
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_lowercase())
+                .unwrap_or(false)
+        {
+            join_stem = Some(pt[..pt.len() - 1].to_string());
+        }
+    }
+    let stem = join_stem?;
+    if let Some(first_word_end) = nt.find(char::is_whitespace) {
+        let first_next = &nt[..first_word_end];
+        let rest = nt[first_word_end..].trim_start();
+        Some((format!("{stem}{first_next}"), rest.to_string()))
+    } else if !nt.is_empty() {
+        Some((format!("{stem}{nt}"), String::new()))
+    } else {
+        None
+    }
+}
+
+/// Tokenize paragraph lines while preserving each line's / run's bounding BoxRect,
+/// inline font/bold/italic metadata, and resolving line-end hyphenation across lines.
 pub fn tokenize_line_spans(spans: &[LineSpan], page: u32, source: TokenSource) -> Vec<IrToken> {
     if spans.is_empty() {
         return Vec::new();
     }
-    let mut texts: Vec<String> = spans.iter().map(|s| s.text.clone()).collect();
-    for i in 0..texts.len().saturating_sub(1) {
-        let pt = texts[i].trim_end().to_string();
-        let nt = texts[i + 1].trim_start().to_string();
-        let mut join_stem: Option<String> = None;
-        if let Some(stem) = pt.strip_suffix('\u{00AD}') {
-            join_stem = Some(stem.to_string());
-        } else if pt.ends_with('-') {
-            let last_word = pt.split_whitespace().last().unwrap_or("");
-            let first_next = nt.split_whitespace().next().unwrap_or("");
-            if last_word.len() > 2
-                && last_word[..last_word.len() - 1]
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase())
-                && first_next
-                    .chars()
-                    .next()
-                    .map(|c| c.is_ascii_lowercase())
-                    .unwrap_or(false)
-            {
-                join_stem = Some(pt[..pt.len() - 1].to_string());
+    let mut line_runs: Vec<Vec<StyledTextRun>> = spans
+        .iter()
+        .map(|s| {
+            if !s.runs.is_empty() {
+                s.runs.clone()
+            } else {
+                vec![StyledTextRun {
+                    text: s.text.clone(),
+                    bbox: s.bbox,
+                    font_size: s.font_size,
+                    bold: s.bold,
+                    italic: s.italic,
+                    font_family: None,
+                    confidence: s.confidence,
+                }]
             }
-        }
-        if let Some(stem) = join_stem {
-            if let Some(first_word_end) = nt.find(char::is_whitespace) {
-                let first_next = &nt[..first_word_end];
-                let rest = nt[first_word_end..].trim_start();
-                texts[i] = format!("{stem}{first_next}");
-                texts[i + 1] = rest.to_string();
-            } else if !nt.is_empty() {
-                texts[i] = format!("{stem}{nt}");
-                texts[i + 1].clear();
+        })
+        .collect();
+
+    for i in 0..line_runs.len().saturating_sub(1) {
+        let last_idx = line_runs[i].iter().rposition(|r| !r.text.trim().is_empty());
+        let first_idx = line_runs[i + 1].iter().position(|r| !r.text.trim().is_empty());
+        if let (Some(li), Some(fi)) = (last_idx, first_idx) {
+            let prev_t = line_runs[i][li].text.clone();
+            let next_t = line_runs[i + 1][fi].text.clone();
+            if let Some((new_prev, new_next)) = dehyphenate_pair_strings(&prev_t, &next_t) {
+                line_runs[i][li].text = new_prev;
+                line_runs[i + 1][fi].text = new_next;
             }
         }
     }
 
     let mut out = Vec::new();
-    for (text, span) in texts.iter().zip(spans.iter()) {
-        if text.trim().is_empty() {
-            continue;
+    for runs in line_runs {
+        for run in runs {
+            if run.text.trim().is_empty() {
+                continue;
+            }
+            out.extend(make_tokens_for_text_with_font(
+                &run.text,
+                page,
+                Some(&run.bbox),
+                run.font_size,
+                run.bold,
+                run.italic,
+                run.font_family.as_deref(),
+                source,
+                run.confidence,
+            ));
         }
-        out.extend(make_tokens_for_text(
-            text,
-            page,
-            Some(&span.bbox),
-            span.font_size,
-            span.bold,
-            span.italic,
-            source,
-            span.confidence,
-        ));
     }
     out
 }
@@ -641,6 +828,7 @@ fn items_to_line_span(page_items: &[TextItem], idxs: &[usize], page_h: f32) -> O
             italic_chars += c;
         }
     }
+    let runs = extract_styled_runs_from_indices(page_items, idxs, page_h);
     Some(LineSpan {
         text,
         bbox,
@@ -648,6 +836,7 @@ fn items_to_line_span(page_items: &[TextItem], idxs: &[usize], page_h: f32) -> O
         bold: total_chars > 0 && bold_chars * 10 >= total_chars * 8,
         italic: total_chars > 0 && italic_chars * 10 >= total_chars * 8,
         confidence: 1.0,
+        runs,
     })
 }
 
@@ -1271,6 +1460,7 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
             last_h: f32,
             last_x_right: f32,
             last_text: String,
+            font_size_pt: f32,
             spans: Vec<LineSpan>,
         }
 
@@ -1295,10 +1485,17 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
                     cells: None,
                     tokens,
                     page,
+                    align: TextAlign::Left,
+                    indent_left_pt: 0.0,
+                    first_line_indent_pt: 0.0,
+                    space_before_pt: 0.0,
+                    space_after_pt: 4.0,
+                    line_height_pt: (p.font_size_pt * 1.3).max(11.0),
+                    font_size_pt: Some(p.font_size_pt),
                 });
             } else {
                 let (kind, level) = if p.is_heading {
-                    (BlockKind::Heading, Some(1))
+                    (BlockKind::Heading, Some(2))
                 } else {
                     (BlockKind::Paragraph, None)
                 };
@@ -1309,6 +1506,13 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
                     cells: None,
                     tokens,
                     page,
+                    align: TextAlign::Left,
+                    indent_left_pt: 0.0,
+                    first_line_indent_pt: 0.0,
+                    space_before_pt: if p.is_heading { 6.0 } else { 0.0 },
+                    space_after_pt: 6.0,
+                    line_height_pt: (p.font_size_pt * 1.35).max(12.0),
+                    font_size_pt: Some(p.font_size_pt),
                 });
             }
         };
@@ -1334,6 +1538,7 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
                 && ((line.avg_h >= median_h * 1.22 && line.text.len() < 120)
                     || is_all_caps_heading(&line.text));
 
+            let fs = (line.avg_h * 0.90).clamp(6.0, 48.0);
             let span = LineSpan {
                 text: line.text.clone(),
                 bbox: BoxRect {
@@ -1343,10 +1548,11 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
                     w: (line.x_right - line.x_left).max(1.0),
                     h: (line.y_bottom - line.y_top).max(1.0),
                 },
-                font_size: (line.avg_h * 0.90).clamp(6.0, 48.0),
+                font_size: fs,
                 bold: is_heading,
                 italic: false,
                 confidence: line.confidence,
+                runs: Vec::new(),
             };
 
             let should_merge = if let Some(ref prev) = cur {
@@ -1355,8 +1561,9 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
                 let same_foot = prev.is_footnote == is_footnote;
                 let new_footnote_marker =
                     is_footnote && starts_with_footnote_digit_marker(&line.text);
-                let not_new_clause =
-                    !looks_like_clause_or_list_start(&line.text) && !new_footnote_marker;
+                let not_new_clause = !looks_like_clause_or_list_start(&line.text)
+                    && !looks_like_definition_start(&line.text)
+                    && !new_footnote_marker;
                 let prev_fills =
                     prev.last_x_right >= (stream_max_r - 75.0).max(stream_min_l + 150.0);
                 line_close
@@ -1392,6 +1599,7 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
                     last_h: line.avg_h,
                     last_x_right: line.x_right,
                     last_text: line.text,
+                    font_size_pt: fs,
                     spans: vec![span],
                 });
             }
@@ -1405,6 +1613,14 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
                 &mut new_footnote_blocks,
             );
         }
+    }
+
+    if doc.typography.is_none() && !pages.is_empty() {
+        doc.typography = Some(DocTypography {
+            page_width_pt: pages[0].width_pt.max(200.0),
+            page_height_pt: pages[0].height_pt.max(200.0),
+            ..DocTypography::default()
+        });
     }
 
     doc.body_blocks.extend(new_body_blocks);
@@ -1432,7 +1648,7 @@ pub fn merge_ocr_pages(doc: &mut CanonicalDoc, pages: &[OcrPageInput]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{DocKind, OcrLineInput};
+    use crate::ir::{make_tokens_for_text, DocKind, OcrLineInput};
 
     #[test]
     fn merge_ocr_pages_strips_edge_page_numbers_and_routes_footnotes_and_preserves_ids() {
@@ -1462,6 +1678,13 @@ mod tests {
                         1.0,
                     ),
                     page: 1,
+                    align: TextAlign::Left,
+                    indent_left_pt: 0.0,
+                    first_line_indent_pt: 0.0,
+                    space_before_pt: 0.0,
+                    space_after_pt: 0.0,
+                    line_height_pt: 0.0,
+                    font_size_pt: None,
                 },
                 IrBlock {
                     id: 1,
@@ -1479,11 +1702,19 @@ mod tests {
                         1.0,
                     ),
                     page: 2,
+                    align: TextAlign::Left,
+                    indent_left_pt: 0.0,
+                    first_line_indent_pt: 0.0,
+                    space_before_pt: 0.0,
+                    space_after_pt: 0.0,
+                    line_height_pt: 0.0,
+                    font_size_pt: None,
                 },
             ],
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 8,
+            typography: None,
         };
 
         let ocr_pages = vec![OcrPageInput {

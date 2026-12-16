@@ -9,7 +9,7 @@ import { ProducerError, runAnnotatedOriginalPdf, runChangedPages, runComparison,
 import { displayName, formatComparedAt } from './app/format';
 import { bandGrid, type GridHandle } from './app/grid';
 import type { StopPageHint } from './app/pdf-flowing-view';
-import type { OriginalPagesView } from './app/pdf-original-view';
+import type { OriginalLayout, OriginalPagesView } from './app/pdf-original-view';
 import {
   defaultVisualDiffEnabled,
   resolvePhase1Banner,
@@ -119,11 +119,87 @@ let model: RedlineModel | undefined;
 let pages: PagesView | undefined;
 let pagesShown: 'all' | 'changed' = 'all';
 let viewMode: 'flowing' | 'original' = 'flowing';
+let origLayout: OriginalLayout = 'single';
+let userZoom = 1;
 let visualDiffOn = false;
 let bannerDismissed = false;
 let origStopNow = 0;
 let flowingStopHints: StopPageHint[] = [];
 let originalView: OriginalPagesView | undefined;
+let toastTimer: number | undefined;
+let pagesFilterSeq = 0;
+let pagesFilterPending: 'all' | 'changed' | undefined;
+
+const ZOOM_STEPS = [0.5, 0.75, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2.0];
+
+function hideViewerToast(): void {
+  if (toastTimer !== undefined) {
+    window.clearTimeout(toastTimer);
+    toastTimer = undefined;
+  }
+  const el = document.getElementById('viewer-toast');
+  if (!el) return;
+  el.hidden = true;
+  el.replaceChildren();
+}
+
+function showViewerToast(
+  message: string,
+  opts: { spinner?: boolean; actionLabel?: string; onAction?: () => void; autoHideMs?: number } = {},
+): void {
+  const el = document.getElementById('viewer-toast');
+  if (!el) return;
+  if (toastTimer !== undefined) {
+    window.clearTimeout(toastTimer);
+    toastTimer = undefined;
+  }
+  el.replaceChildren();
+  if (opts.spinner) {
+    const spin = document.createElement('span');
+    spin.className = 'rl-spin';
+    spin.setAttribute('aria-hidden', 'true');
+    el.append(spin);
+  }
+  const msg = document.createElement('span');
+  msg.textContent = message;
+  el.append(msg);
+  if (opts.actionLabel && opts.onAction) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'rl-toast-btn';
+    btn.textContent = opts.actionLabel;
+    btn.addEventListener('click', () => opts.onAction?.());
+    el.append(btn);
+  }
+  el.hidden = false;
+  if (opts.autoHideMs && opts.autoHideMs > 0) {
+    toastTimer = window.setTimeout(() => hideViewerToast(), opts.autoHideMs);
+  }
+}
+
+function applyZoom(): void {
+  const pct = `${Math.round(userZoom * 100)}%`;
+  element('zoom-reset').textContent = pct;
+  element<HTMLButtonElement>('zoom-out').disabled = userZoom <= ZOOM_STEPS[0]! + 0.001;
+  element<HTMLButtonElement>('zoom-in').disabled = userZoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]! - 0.001;
+  fit(doc, userZoom);
+  originalView?.setZoom(userZoom);
+}
+
+function stepZoom(dir: -1 | 1): void {
+  const idx = ZOOM_STEPS.findIndex((s) => Math.abs(s - userZoom) < 0.02);
+  let next = userZoom;
+  if (idx >= 0) {
+    next = ZOOM_STEPS[Math.max(0, Math.min(ZOOM_STEPS.length - 1, idx + dir))]!;
+  } else if (dir > 0) {
+    next = ZOOM_STEPS.find((s) => s > userZoom + 0.01) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1]!;
+  } else {
+    next = [...ZOOM_STEPS].reverse().find((s) => s < userZoom - 0.01) ?? ZOOM_STEPS[0]!;
+  }
+  if (next === userZoom) return;
+  userZoom = next;
+  applyZoom();
+}
 
 const DEFAULT_PDF_NOTE =
   document.getElementById('pdf-note')?.textContent ??
@@ -262,10 +338,16 @@ function clearResults(): void {
   pages = undefined;
   pagesShown = 'all';
   viewMode = 'flowing';
+  origLayout = 'single';
+  userZoom = 1;
   visualDiffOn = false;
   bannerDismissed = false;
   origStopNow = 0;
+  pagesFilterSeq += 1;
+  pagesFilterPending = undefined;
   flowingStopHints = [];
+  hideViewerToast();
+  element('zoom-reset').textContent = '100%';
   originalView?.destroy();
   originalView = undefined;
   doc.hidden = false;
@@ -273,6 +355,7 @@ function clearResults(): void {
   setHidden('card-visual', true);
   setHidden('paper-switch', false);
   setHidden('view-mode-switch', true);
+  setHidden('orig-layout-switch', true);
   setHidden('visual-diff-switch', true);
   setHidden('ocr-visual-banner', true);
   setHidden('pdf-original-host', true);
@@ -660,6 +743,7 @@ async function makeChangedPages(): Promise<void> {
   renderExport();
   pdfStatus.dataset.state = 'working';
   pdfStatus.textContent = 'Preparing the PDF of the changed pages.';
+  showViewerToast('Preparing changed-pages PDF…', { spinner: true });
   try {
     const made = await runChangedPages(staticRedline, pdf, { cut: (file, redline) => producer.changedPages(file, redline), check: (input) => checker.checkChangedPages(input) });
     if (released !== current) return;
@@ -667,6 +751,7 @@ async function makeChangedPages(): Promise<void> {
       current.changedPagesOff = 'none';
       pdfStatus.dataset.state = 'note';
       pdfStatus.textContent = 'No page of the PDF has a change marked on it, so there is no changed-pages PDF to make. The full PDF is still offered.';
+      hideViewerToast();
       return;
     }
     reports = [...reports.filter((report) => report.output !== 'changed-pages-pdf'), made.report];
@@ -678,16 +763,21 @@ async function makeChangedPages(): Promise<void> {
       current.changedPages = made.file;
       pdfStatus.dataset.state = 'done';
       pdfStatus.textContent = `The PDF of the changed pages is ready: ${made.pages.kept} of the PDF's ${made.pages.total} pages.`;
+      showViewerToast(`Changed-pages PDF ready (${made.pages.kept} of ${made.pages.total} pages)`, {
+        autoHideMs: 2600,
+      });
     } else {
       current.changedPagesOff = 'withheld';
       pdfStatus.dataset.state = 'error';
       pdfStatus.textContent = 'The PDF of the changed pages was withheld, because a check on it failed (see the checks). The full PDF is still offered.';
       setChecksOpen(true);
+      hideViewerToast();
     }
   } catch (error) {
     if (released === current) {
       pdfStatus.dataset.state = 'error';
       pdfStatus.textContent = `Something went wrong while making the PDF of the changed pages. (${error instanceof Error ? error.message : String(error)})`;
+      hideViewerToast();
     }
   } finally {
     running = false;
@@ -1106,21 +1196,36 @@ function syncViewerModeUi(): void {
   const isPdfPdf = released?.pairKind === 'pdf-pdf';
   if (!isPhase1) {
     setHidden('view-mode-switch', true);
+    setHidden('orig-layout-switch', true);
     setHidden('visual-diff-switch', true);
     setHidden('ocr-visual-banner', true);
     setHidden('pdf-original-host', true);
     doc.hidden = false;
     setHidden('paper-switch', false);
     applyView();
-    fit(doc);
+    applyZoom();
     renderCounter();
     return;
   }
 
   setHidden('view-mode-switch', false);
-  setHidden('visual-diff-switch', !(isPdfPdf && viewMode === 'original'));
+  setHidden('orig-layout-switch', !(isPdfPdf && viewMode === 'original'));
+  element('orig-layout-single').setAttribute('aria-pressed', String(origLayout === 'single'));
+  element('orig-layout-dual').setAttribute('aria-pressed', String(origLayout === 'dual'));
+
   const vCount = released?.visualBoxes?.length ?? 0;
-  element('visual-diff-label').textContent = vCount > 0 ? `visual diff on · ${vCount}` : 'visual diff on';
+  setHidden('visual-diff-switch', !(isPdfPdf && viewMode === 'original' && vCount > 0));
+  if (vCount > 0) {
+    element('visual-diff-label').textContent = `non-text visuals · ${vCount}`;
+    const visPages = originalView?.getVisualPages() ?? [];
+    element('visual-diff-switch').title = visPages.length
+      ? `Highlights non-text visual differences (stamps, signatures, graphics) on page${visPages.length === 1 ? '' : 's'} ${visPages.join(', ')}`
+      : 'Highlights non-text visual differences (stamps, signatures, graphics)';
+  } else {
+    element('visual-diff-label').textContent = 'non-text visuals';
+    element('visual-diff-switch').title = '';
+  }
+
   element('view-flowing').setAttribute('aria-pressed', String(viewMode === 'flowing'));
   element('view-original').setAttribute('aria-pressed', String(viewMode === 'original'));
   element('visual-diff-off').setAttribute('aria-pressed', String(!visualDiffOn));
@@ -1137,21 +1242,53 @@ function syncViewerModeUi(): void {
   setHidden('pdf-original-host', viewMode !== 'original');
   setHidden('paper-switch', viewMode !== 'flowing');
   applyView();
-  if (viewMode === 'flowing') {
-    fit(doc);
-  } else {
+  applyZoom();
+  if (viewMode === 'original') {
     originalView?.refresh();
   }
   renderCounter();
 }
 
+const nextTwoFrames = (): Promise<void> =>
+  new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
 for (const [id, value] of [['pages-all', 'all'], ['pages-changed', 'changed']] as const) {
   element(id).addEventListener('click', () => {
-    if (pagesShown === value) return;
+    if ((pagesFilterPending ?? pagesShown) === value) return;
+    pagesFilterSeq += 1;
+    pagesFilterPending = undefined;
     if (released && released.pairKind !== 'docx-docx' && viewMode === 'original') {
-      pagesShown = value;
-      applyView();
-      originalView?.refresh();
+      const seq = pagesFilterSeq;
+      const expectedReleased = released;
+      const expectedMode = viewMode;
+      pagesFilterPending = value;
+      void (async () => {
+        try {
+          showViewerToast(value === 'changed' ? 'Filtering to changed pages…' : 'Showing all pages…', {
+            spinner: true,
+          });
+          await nextTwoFrames();
+          if (seq !== pagesFilterSeq || released !== expectedReleased || viewMode !== expectedMode) return;
+          pagesShown = value;
+          applyView();
+          if (originalView) {
+            await originalView.waitForVisibleRenders();
+            if (seq !== pagesFilterSeq || released !== expectedReleased || viewMode !== expectedMode) return;
+            originalView.refresh();
+            const summary = originalView.getPagesSummary();
+            showViewerToast(
+              value === 'changed'
+                ? `Showing ${summary.changed} of ${summary.total} changed pages`
+                : `Showing all ${summary.total} pages`,
+              { autoHideMs: 2400 },
+            );
+          } else {
+            hideViewerToast();
+          }
+        } finally {
+          if (seq === pagesFilterSeq) pagesFilterPending = undefined;
+        }
+      })();
       return;
     }
     // The change the reader is at stays where it is on the screen, as far as the pages allow.
@@ -1164,6 +1301,17 @@ for (const [id, value] of [['pages-all', 'all'], ['pages-changed', 'changed']] a
       if (pageScrolls()) window.scrollBy(0, after - before);
       else viewer.scrollTop += after - before;
     } else viewer.scrollTop = 0;
+
+    if (pages) {
+      showViewerToast(
+        value === 'changed'
+          ? `Showing ${pages.changed.length} of ${pages.pages} changed pages`
+          : `Showing all ${pages.pages} pages`,
+        { autoHideMs: 2400 },
+      );
+    } else {
+      hideViewerToast();
+    }
   });
 }
 for (const [id, value] of [['page-dark', 'dark'], ['page-light', 'light']] as const) {
@@ -1174,8 +1322,49 @@ for (const [id, value] of [['page-dark', 'dark'], ['page-light', 'light']] as co
   });
 }
 
+for (const [id, layout] of [
+  ['orig-layout-single', 'single'],
+  ['orig-layout-dual', 'dual'],
+] as const) {
+  element(id).addEventListener('click', () => {
+    if (!released || released.pairKind !== 'pdf-pdf' || origLayout === layout) return;
+    origLayout = layout;
+    originalView?.setLayout(layout);
+    syncViewerModeUi();
+  });
+}
+
+element('zoom-out').addEventListener('click', () => stepZoom(-1));
+element('zoom-in').addEventListener('click', () => stepZoom(1));
+element('zoom-reset').addEventListener('click', () => {
+  if (userZoom === 1) return;
+  userZoom = 1;
+  applyZoom();
+});
+document.addEventListener('keydown', (ev) => {
+  if (element('viewer-tools').hidden || !(ev.ctrlKey || ev.metaKey)) return;
+  const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+  if (ev.key === '+' || ev.key === '=') {
+    ev.preventDefault();
+    stepZoom(1);
+  } else if (ev.key === '-') {
+    ev.preventDefault();
+    stepZoom(-1);
+  } else if (ev.key === '0') {
+    ev.preventDefault();
+    userZoom = 1;
+    applyZoom();
+  }
+});
+
 function switchToOriginalView(): void {
   if (!released || released.pairKind === 'docx-docx') return;
+  pagesFilterSeq += 1;
+  if (pagesFilterPending !== undefined) {
+    pagesFilterPending = undefined;
+    hideViewerToast();
+  }
   const hint = flowingStopHints.find((h) => h.stop === stopNow);
   viewMode = 'original';
   syncViewerModeUi();
@@ -1192,6 +1381,11 @@ function switchToOriginalView(): void {
 
 element('view-flowing').addEventListener('click', () => {
   if (!released || released.pairKind === 'docx-docx' || viewMode === 'flowing') return;
+  pagesFilterSeq += 1;
+  if (pagesFilterPending !== undefined) {
+    pagesFilterPending = undefined;
+    hideViewerToast();
+  }
   viewMode = 'flowing';
   syncViewerModeUi();
   viewer.scrollTop = 0;
@@ -1220,11 +1414,34 @@ for (const [id, on] of [['visual-diff-off', false], ['visual-diff-on', true]] as
       originalView?.focusStop(origStopNow, false);
     }
     syncViewerModeUi();
+    if (on && originalView) {
+      const firstVis = originalView.getFirstVisualStop();
+      if (firstVis && !originalView.isStopInViewport(firstVis.stopId)) {
+        const visPages = originalView.getVisualPages();
+        const pageLabel = visPages.length
+          ? `page${visPages.length === 1 ? '' : 's'} ${visPages.join(', ')}`
+          : 'this document';
+        showViewerToast(`Non-text visual differences on ${pageLabel}`, {
+          actionLabel: 'Jump to first',
+          onAction: () => {
+            const target = originalView?.getFirstVisualStop();
+            if (!target || !originalView) return;
+            origStopNow = target.stopId;
+            originalView.focusStop(target.stopId, true);
+            renderCounter();
+            hideViewerToast();
+          },
+          autoHideMs: 6000,
+        });
+      }
+    } else if (!on) {
+      hideViewerToast();
+    }
   });
 }
 
-// Pages are shown at their real size, and shrink to fit a viewer narrower than a page.
-new ResizeObserver(() => fit(doc)).observe(viewer);
+// Pages are shown at their real size, scaled by user zoom and shrunk where the viewer is narrower than a page.
+new ResizeObserver(() => applyZoom()).observe(viewer);
 
 // ---------- showing a finished comparison ----------
 
@@ -1374,6 +1591,8 @@ async function showPhase1Result(
   setHidden('card-visual', pairKind !== 'pdf-pdf');
 
   viewMode = 'flowing';
+  origLayout = 'single';
+  userZoom = 1;
   visualDiffOn = defaultVisualDiffEnabled(pairKind, visualCount);
   pagesShown = 'all';
   bannerDismissed = false;
@@ -1434,6 +1653,8 @@ async function showPhase1Result(
       visualBoxes: rel.visualBoxes,
       visualDiffOn,
       pagesShown: 'all',
+      layout: origLayout,
+      zoom: userZoom,
       onActiveStopChange: (stopNum) => {
         origStopNow = stopNum;
         renderCounter();
@@ -1739,7 +1960,7 @@ async function create(): Promise<void> {
       setHidden('tracked-notice', !trackedChangesIn);
       setHidden('section-changes', !result.counts);
       applyView();
-      fit(doc);
+      applyZoom();
       renderCounter();
       renderExport();
       viewer.scrollTop = 0;

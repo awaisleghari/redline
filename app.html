@@ -241,9 +241,13 @@
               <button class="rl-btn rl-seg rl-seg-text" id="view-flowing" type="button" aria-pressed="true">flowing redline</button>
               <button class="rl-btn rl-seg rl-seg-text" id="view-original" type="button" aria-pressed="false">original pages</button>
             </div>
-            <div class="rl-switch" id="visual-diff-switch" role="group" aria-label="Visual diff overlay" hidden>
-              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-off" type="button" aria-pressed="false">visual diff off</button>
-              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-on" type="button" aria-pressed="true"><span id="visual-diff-label">visual diff on</span></button>
+            <div class="rl-switch" id="orig-layout-switch" role="group" aria-label="Original pages layout" hidden>
+              <button class="rl-btn rl-seg rl-seg-text" id="orig-layout-single" type="button" aria-pressed="true" title="Show modified page with inline marks and removed-text rail">single</button>
+              <button class="rl-btn rl-seg rl-seg-text" id="orig-layout-dual" type="button" aria-pressed="false" title="Show original and modified pages side by side">side by side</button>
+            </div>
+            <div class="rl-switch" id="visual-diff-switch" role="group" aria-label="Non-text visual differences" hidden>
+              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-off" type="button" aria-pressed="false">hide visuals</button>
+              <button class="rl-btn rl-seg rl-seg-text" id="visual-diff-on" type="button" aria-pressed="true"><span id="visual-diff-label">non-text visuals</span></button>
             </div>
             <div class="rl-switch" role="group" aria-label="Pages shown">
               <button class="rl-btn rl-seg rl-seg-text" id="pages-all" type="button" aria-pressed="true" title="Every page of the redline">
@@ -257,6 +261,11 @@
               <button class="rl-btn rl-seg rl-seg-icon" id="page-light" type="button" aria-pressed="true" aria-label="Light page" title="Light page">
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="2.6"></circle><path d="M7 1v1.4M7 11.6V13M1 7h1.4M11.6 7H13M2.75 2.75l1 1M10.25 10.25l1 1M11.25 2.75l-1 1M3.75 10.25l-1 1"></path></svg></button>
             </div>
+            <div class="rl-switch rl-zoom" id="zoom-controls" role="group" aria-label="Zoom">
+              <button class="rl-btn rl-seg rl-seg-icon" id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out (Ctrl/Cmd -)">−</button>
+              <button class="rl-btn rl-seg rl-seg-text rl-zoom-val" id="zoom-reset" type="button" aria-label="Reset zoom" title="Reset zoom to 100%">100%</button>
+              <button class="rl-btn rl-seg rl-seg-icon" id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in (Ctrl/Cmd +)">+</button>
+            </div>
             <div class="rl-vrule" aria-hidden="true"></div>
             <div class="rl-changenav">
               <span class="rl-counter" id="change-counter" aria-live="polite">0 / 0</span>
@@ -265,6 +274,8 @@
             </div>
           </div>
         </header>
+
+        <div class="rl-toast" id="viewer-toast" role="status" aria-live="polite" hidden></div>
 
         <div class="rl-viewer rl-scroll" id="viewer" tabindex="0" aria-label="Redline" hidden>
           <div class="rl-notice" id="tracked-notice" role="status" hidden>

@@ -2,6 +2,7 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { checkChangedPages } from '../../src/checker';
 import { readPdf } from '../../src/checker/pdf';
+import { checkAnnotatedOriginalPdf } from '../../src/checker/pdf-compare-check';
 import { unzip } from '../../src/common/zip';
 import { makeChangedPagesPdf } from '../../src/producer/changed-pages';
 import {
@@ -304,5 +305,154 @@ describe('Phase 1 local browser exporters (PR C Task 6)', () => {
       originalName: '“orig”—™.pdf',
     });
     expect(String.fromCharCode(...pdf.subarray(0, 5))).toBe('%PDF-');
+  });
+
+  it('preserves_typography_inline_styles_tables_and_passes_annotated_checker', async () => {
+    const richDiff: PdfCompareOutput = {
+      ...sampleDiff(),
+      typography: {
+        page_width_pt: 612,
+        page_height_pt: 792,
+        margin_left_pt: 72,
+        margin_right_pt: 72,
+        margin_top_pt: 72,
+        margin_bottom_pt: 72,
+        body_font_family: 'Arial',
+        body_font_size_pt: 12,
+        body_line_height_pt: 15,
+      },
+      body_blocks: [
+        {
+          id: 1,
+          kind: 'Heading',
+          level: 1,
+          stream: 'body',
+          align: 'center',
+          font_size_pt: 14,
+          hunks: [
+            {
+              op: 'equal',
+              stream: 'body',
+              move_id: null,
+              text: 'AGREEMENT',
+              normalized: 'agreement',
+              token_count: 1,
+              orig_boxes: [{ page: 1, x: 250, y: 72, w: 110, h: 14 }],
+              mod_boxes: [{ page: 1, x: 250, y: 72, w: 110, h: 14 }],
+              runs: [{ text: 'AGREEMENT', bold: true, italic: false, font_size: 14, font_family: 'Arial' }],
+            },
+          ],
+        },
+        {
+          id: 2,
+          kind: 'Paragraph',
+          level: null,
+          stream: 'body',
+          indent_left_pt: 36,
+          first_line_indent_pt: -18,
+          space_after_pt: 10,
+          line_height_pt: 14,
+          font_size_pt: 12,
+          hunks: [
+            {
+              op: 'equal',
+              stream: 'body',
+              move_id: null,
+              text: '"End User" means Customer.',
+              normalized: 'end user means customer',
+              token_count: 5,
+              orig_boxes: [{ page: 1, x: 72, y: 120, w: 180, h: 12 }],
+              mod_boxes: [{ page: 1, x: 72, y: 120, w: 180, h: 12 }],
+              runs: [
+                { text: '"End User"', bold: true, italic: false, font_size: 12, font_family: 'Arial' },
+                { text: ' means ', bold: false, italic: false, font_size: 12, font_family: 'Arial' },
+                { text: 'Customer.', bold: false, italic: true, font_size: 12, font_family: 'Arial' },
+              ],
+            },
+            {
+              op: 'delete',
+              stream: 'body',
+              move_id: null,
+              text: 'old term',
+              normalized: 'old term',
+              token_count: 2,
+              orig_boxes: [{ page: 1, x: 260, y: 120, w: 50, h: 12 }],
+              mod_boxes: [],
+            },
+            {
+              op: 'insert',
+              stream: 'body',
+              move_id: null,
+              text: 'new term',
+              normalized: 'new term',
+              token_count: 2,
+              orig_boxes: [],
+              mod_boxes: [{ page: 1, x: 260, y: 120, w: 50, h: 12 }],
+            },
+          ],
+        },
+        {
+          id: 3,
+          kind: 'TableRow',
+          level: null,
+          stream: 'body',
+          hunks: [],
+          cells: [
+            [
+              {
+                op: 'equal',
+                stream: 'body',
+                move_id: null,
+                text: 'By:',
+                normalized: 'by',
+                token_count: 1,
+                orig_boxes: [{ page: 1, x: 72, y: 200, w: 20, h: 12 }],
+                mod_boxes: [{ page: 1, x: 72, y: 200, w: 20, h: 12 }],
+              },
+            ],
+            [
+              {
+                op: 'equal',
+                stream: 'body',
+                move_id: null,
+                text: 'Authorized Signatory',
+                normalized: 'authorized signatory',
+                token_count: 2,
+                orig_boxes: [{ page: 1, x: 220, y: 200, w: 120, h: 12 }],
+                mod_boxes: [{ page: 1, x: 220, y: 200, w: 120, h: 12 }],
+              },
+            ],
+          ],
+        },
+      ],
+    };
+
+    const docxBytes = await buildStaticRedlineDocx(richDiff, META);
+    const pkg = await unzip(docxBytes);
+    const stylesXml = new TextDecoder().decode(pkg.get('word/styles.xml')!);
+    const docXml = new TextDecoder().decode(pkg.get('word/document.xml')!);
+    expect(stylesXml).toContain('w:ascii="Arial"');
+    expect(stylesXml).toContain('<w:sz w:val="24"/>');
+    expect(docXml).toContain('<w:jc w:val="center"/>');
+    expect(docXml).toContain('w:left="720" w:hanging="360"');
+    expect(docXml).toContain('<w:tbl>');
+    expect(docXml).toContain('<w:i/>');
+
+    const flowPdf = await buildFlowingRedlinePdf(richDiff, META);
+    const flowDoc = await PDFDocument.load(flowPdf);
+    expect(flowDoc.getPageCount()).toBeGreaterThanOrEqual(2);
+    expect(String.fromCharCode(...flowPdf.subarray(0, 5))).toBe('%PDF-');
+
+    const baseTarget = await PDFDocument.create();
+    const p1 = baseTarget.addPage([612, 792]);
+    const font = await baseTarget.embedFont(StandardFonts.Helvetica);
+    p1.drawText('Sample target page', { x: 72, y: 700, size: 12, font });
+    const targetBytes = await baseTarget.save();
+    const annotated = await buildAnnotatedOriginalPdf(targetBytes, richDiff, [], {
+      ...META,
+      targetSide: 'modified',
+    });
+    const report = await checkAnnotatedOriginalPdf({ targetPdf: targetBytes, annotatedPdf: annotated });
+    expect(report.passed).toBe(true);
   });
 });

@@ -18,9 +18,12 @@ import {
 } from './cover-page';
 import type {
   DiffHunk,
+  DocTypography,
   PageBox,
   PdfCompareOutput,
   RenderedRedlineBlock,
+  StyledRun,
+  TextAlign,
   VisualDiffBox,
 } from './pdf-protocol';
 import { CHANGE_STYLE } from './static-redline';
@@ -128,63 +131,338 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function joinBlockHunks(hunks: DiffHunk[]): { op: DiffHunk['op']; text: string }[] {
-  const parts: { op: DiffHunk['op']; text: string }[] = [];
+interface ExporterTypo {
+  pageWidthPt: number;
+  pageHeightPt: number;
+  marginTopPt: number;
+  marginRightPt: number;
+  marginBottomPt: number;
+  marginLeftPt: number;
+  bodyWidthPt: number;
+  bodyHeightPt: number;
+  bodyFontFamily: string;
+  bodyFontSizePt: number;
+  bodyLineHeightPt: number;
+}
+
+function clampExporterNum(val: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+function cleanExporterFont(name: string | null | undefined): string {
+  return (name ?? '').replace(/["']/g, '').trim();
+}
+
+function resolveExporterTypo(
+  typography: DocTypography | null | undefined,
+  defaultFont = 'Times New Roman',
+): ExporterTypo {
+  const pageWidthPt = clampExporterNum(typography?.page_width_pt, 300, 1400, 612);
+  const pageHeightPt = clampExporterNum(typography?.page_height_pt, 400, 1800, 792);
+  let marginLeftPt = clampExporterNum(typography?.margin_left_pt, 28, 144, 72);
+  let marginRightPt = clampExporterNum(typography?.margin_right_pt, 28, 144, 72);
+  let marginTopPt = clampExporterNum(typography?.margin_top_pt, 28, 144, 72);
+  let marginBottomPt = clampExporterNum(typography?.margin_bottom_pt, 28, 144, 72);
+  if (marginLeftPt + marginRightPt > pageWidthPt * 0.5) {
+    const scale = (pageWidthPt * 0.5) / (marginLeftPt + marginRightPt);
+    marginLeftPt *= scale;
+    marginRightPt *= scale;
+  }
+  if (marginTopPt + marginBottomPt > pageHeightPt * 0.5) {
+    const scale = (pageHeightPt * 0.5) / (marginTopPt + marginBottomPt);
+    marginTopPt *= scale;
+    marginBottomPt *= scale;
+  }
+  const bodyFontFamily = cleanExporterFont(typography?.body_font_family) || defaultFont;
+  const bodyFontSizePt = clampExporterNum(typography?.body_font_size_pt, 8, 24, 11);
+  const bodyLineHeightPt = clampExporterNum(
+    typography?.body_line_height_pt,
+    bodyFontSizePt * 1.12,
+    bodyFontSizePt * 2.2,
+    bodyFontSizePt * 1.38,
+  );
+  return {
+    pageWidthPt,
+    pageHeightPt,
+    marginTopPt,
+    marginRightPt,
+    marginBottomPt,
+    marginLeftPt,
+    bodyWidthPt: pageWidthPt - marginLeftPt - marginRightPt,
+    bodyHeightPt: pageHeightPt - marginTopPt - marginBottomPt,
+    bodyFontFamily,
+    bodyFontSizePt,
+    bodyLineHeightPt,
+  };
+}
+
+interface JoinedPiece {
+  op: DiffHunk['op'];
+  text: string;
+  runs?: StyledRun[];
+}
+
+function joinBlockHunks(hunks: DiffHunk[]): JoinedPiece[] {
+  const parts: JoinedPiece[] = [];
+  let inDoubleQuote = false;
+
   for (let i = 0; i < hunks.length; i++) {
     const h = hunks[i]!;
     if (!h.text) continue;
     if (parts.length > 0) {
       const prev = parts[parts.length - 1]!;
+      const prevEndsOpenQuote = inDoubleQuote && prev.text.endsWith('"');
+      const nextStartsCloseQuote = inDoubleQuote && h.text.startsWith('"');
       const needsSpace =
         prev.text.length > 0 &&
+        !prevEndsOpenQuote &&
+        !nextStartsCloseQuote &&
         !/[\s(\[{\u201C\u2018]$/.test(prev.text) &&
         !/^[\s.,;:!?)\]}\u201D\u2019]/.test(h.text);
       if (needsSpace) {
         parts.push({ op: 'equal', text: ' ' });
       }
     }
-    parts.push({ op: h.op, text: h.text });
+    const qCount = (h.text.match(/"/g) ?? []).length;
+    if (qCount % 2 === 1) inDoubleQuote = !inDoubleQuote;
+    const validRuns =
+      h.runs && h.runs.length > 0 && h.runs.map((r) => r.text).join('') === h.text
+        ? h.runs
+        : undefined;
+    parts.push({ op: h.op, text: h.text, runs: validRuns });
   }
   return parts;
 }
 
-function hunkRunRpr(op: DiffHunk['op'], headingBold = false, fontSizeHalfPt?: number): string {
+function hunkRunRpr(
+  op: DiffHunk['op'],
+  bold?: boolean,
+  italic?: boolean,
+  fontSizeHalfPt?: number,
+  fontFamily?: string,
+  forceUnbold = false,
+): string {
+  const cleanFam = cleanExporterFont(fontFamily);
+  const escFam = cleanFam ? escapeXml(cleanFam) : '';
+  const rFonts = escFam ? `<w:rFonts w:ascii="${escFam}" w:hAnsi="${escFam}" w:cs="${escFam}"/>` : '';
+  const bXml = bold ? '<w:b/>' : forceUnbold ? '<w:b w:val="0"/>' : '';
+  const iXml = italic ? '<w:i/>' : '';
   const sz = fontSizeHalfPt ? `<w:sz w:val="${fontSizeHalfPt}"/><w:szCs w:val="${fontSizeHalfPt}"/>` : '';
-  const bold = headingBold ? '<w:b/>' : '';
-  // Schema-ordered CT_RPr: b -> strike -> dstrike -> color -> sz -> szCs -> u
+  // Schema-ordered CT_RPr: rFonts -> b -> i -> strike -> dstrike -> color -> sz -> szCs -> u
   switch (op) {
     case 'insert':
-      return `<w:rPr>${bold}<w:color w:val="${CHANGE_STYLE.inserted.color}"/>${sz}<w:u w:val="double"/></w:rPr>`;
+      return `<w:rPr>${rFonts}${bXml}${iXml}<w:color w:val="${CHANGE_STYLE.inserted.color}"/>${sz}<w:u w:val="double"/></w:rPr>`;
     case 'delete':
-      return `<w:rPr>${bold}<w:strike/><w:color w:val="${CHANGE_STYLE.deleted.color}"/>${sz}</w:rPr>`;
+      return `<w:rPr>${rFonts}${bXml}${iXml}<w:strike/><w:color w:val="${CHANGE_STYLE.deleted.color}"/>${sz}</w:rPr>`;
     case 'move_from':
-      return `<w:rPr>${bold}<w:dstrike/><w:color w:val="${CHANGE_STYLE.movedFrom.color}"/>${sz}</w:rPr>`;
+      return `<w:rPr>${rFonts}${bXml}${iXml}<w:dstrike/><w:color w:val="${CHANGE_STYLE.movedFrom.color}"/>${sz}</w:rPr>`;
     case 'move_to':
-      return `<w:rPr>${bold}<w:color w:val="${CHANGE_STYLE.movedTo.color}"/>${sz}<w:u w:val="double"/></w:rPr>`;
+      return `<w:rPr>${rFonts}${bXml}${iXml}<w:color w:val="${CHANGE_STYLE.movedTo.color}"/>${sz}<w:u w:val="double"/></w:rPr>`;
     case 'equal':
     default:
-      return headingBold || sz ? `<w:rPr>${bold}${sz}</w:rPr>` : '';
+      return rFonts || bXml || iXml || sz ? `<w:rPr>${rFonts}${bXml}${iXml}${sz}</w:rPr>` : '';
   }
 }
 
-function renderOoxmlParagraph(block: RenderedRedlineBlock, fontSizeHalfPt?: number): string {
-  const headingStyle =
-    block.kind === 'Heading'
-      ? `Heading${Math.min(3, Math.max(1, block.level ?? 1))}`
+function renderOoxmlRuns(
+  hunks: DiffHunk[],
+  isHeading: boolean,
+  blockSizeHalfPt: number | undefined,
+  defaultBodyFamily: string,
+): string {
+  const parts = joinBlockHunks(hunks);
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part.runs) {
+      for (const r of part.runs) {
+        if (!r.text) continue;
+        const rSizeHalfPt =
+          typeof r.font_size === 'number' && Number.isFinite(r.font_size) && r.font_size > 4
+            ? Math.round(r.font_size * 2)
+            : blockSizeHalfPt;
+        const rFam = cleanExporterFont(r.font_family);
+        const diffFam =
+          rFam && rFam.toLowerCase() !== defaultBodyFamily.toLowerCase() ? rFam : undefined;
+        const rPr = hunkRunRpr(
+          part.op,
+          r.bold,
+          r.italic,
+          rSizeHalfPt,
+          diffFam,
+          isHeading && !r.bold,
+        );
+        out.push(`<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(r.text)}</w:t></w:r>`);
+      }
+    } else {
+      const rPr = hunkRunRpr(part.op, isHeading, false, blockSizeHalfPt);
+      out.push(`<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(part.text)}</w:t></w:r>`);
+    }
+  }
+  return out.join('');
+}
+
+function renderOoxmlParagraph(
+  block: RenderedRedlineBlock,
+  typo: ExporterTypo,
+  overrideHunks?: DiffHunk[],
+  inTableCell = false,
+): string {
+  const hunks = overrideHunks ?? block.hunks;
+  const isHeading = !inTableCell && block.kind === 'Heading';
+  const headingStyle = isHeading
+    ? `Heading${Math.min(3, Math.max(1, block.level ?? 1))}`
+    : undefined;
+
+  const pPrParts: string[] = [];
+  if (headingStyle) {
+    pPrParts.push(`<w:pStyle w:val="${headingStyle}"/>`);
+  }
+
+  const effSizePt =
+    typeof block.font_size_pt === 'number' &&
+    Number.isFinite(block.font_size_pt) &&
+    block.font_size_pt > 4 &&
+    block.font_size_pt <= 48
+      ? block.font_size_pt
       : undefined;
-  const pPr = headingStyle ? `<w:pPr><w:pStyle w:val="${headingStyle}"/></w:pPr>` : '';
-  const runs = joinBlockHunks(block.hunks)
-    .map((part) => {
-      const rPr = hunkRunRpr(part.op, block.kind === 'Heading', fontSizeHalfPt);
-      return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(part.text)}</w:t></w:r>`;
+  const blockSizeHalfPt = effSizePt ? Math.round(effSizePt * 2) : undefined;
+
+  const spAttrs: string[] = [];
+  if (
+    !inTableCell &&
+    typeof block.space_before_pt === 'number' &&
+    Number.isFinite(block.space_before_pt) &&
+    block.space_before_pt > 0.5
+  ) {
+    spAttrs.push(`w:before="${Math.round(Math.min(36, block.space_before_pt) * 20)}"`);
+  }
+  if (
+    !inTableCell &&
+    typeof block.space_after_pt === 'number' &&
+    Number.isFinite(block.space_after_pt) &&
+    block.space_after_pt >= 0
+  ) {
+    spAttrs.push(`w:after="${Math.round(Math.max(2, Math.min(36, block.space_after_pt)) * 20)}"`);
+  }
+  if (typeof block.line_height_pt === 'number' && Number.isFinite(block.line_height_pt) && block.line_height_pt > 4) {
+    const baseSize = effSizePt ?? typo.bodyFontSizePt;
+    const clampedLh = Math.max(baseSize * 1.12, Math.min(baseSize * 2.5, block.line_height_pt));
+    const autoLine = Math.round((clampedLh / baseSize) * 240);
+    spAttrs.push(`w:line="${autoLine}" w:lineRule="auto"`);
+  }
+  if (spAttrs.length > 0) {
+    pPrParts.push(`<w:spacing ${spAttrs.join(' ')}/>`);
+  }
+
+  if (!inTableCell) {
+    const leftPt = clampExporterNum(block.indent_left_pt, 0, typo.bodyWidthPt * 0.55, 0);
+    const leftTwips = Math.round(leftPt * 20);
+    const firstPt = clampExporterNum(
+      block.first_line_indent_pt,
+      -leftPt,
+      typo.bodyWidthPt * 0.45,
+      0,
+    );
+    const indAttrs: string[] = [];
+    if (leftTwips > 10) indAttrs.push(`w:left="${leftTwips}"`);
+    if (firstPt >= 0.5) indAttrs.push(`w:firstLine="${Math.round(firstPt * 20)}"`);
+    else if (firstPt <= -0.5) {
+      const hangTwips = Math.min(leftTwips, Math.round(-firstPt * 20));
+      if (hangTwips > 10) indAttrs.push(`w:hanging="${hangTwips}"`);
+    }
+    if (indAttrs.length > 0) {
+      pPrParts.push(`<w:ind ${indAttrs.join(' ')}/>`);
+    }
+  }
+
+  const textLen = hunks.reduce((s, h) => s + h.text.length, 0);
+  let jcVal: string | undefined;
+  if (block.align === 'center' || block.align === 'right' || block.align === 'left') {
+    jcVal = block.align;
+  } else if (block.align === 'justify' && !isHeading && !inTableCell && textLen >= 45) {
+    jcVal = 'both';
+  }
+  if (jcVal && jcVal !== 'left') {
+    pPrParts.push(`<w:jc w:val="${jcVal}"/>`);
+  }
+
+  const pPr = pPrParts.length > 0 ? `<w:pPr>${pPrParts.join('')}</w:pPr>` : '';
+  const runs = renderOoxmlRuns(hunks, isHeading, blockSizeHalfPt, typo.bodyFontFamily);
+  return `<w:p>${pPr}${runs}</w:p>`;
+}
+
+function renderOoxmlTable(rows: RenderedRedlineBlock[], typo: ExporterTypo): string {
+  const numCols = Math.max(1, ...rows.map((r) => r.cells?.length ?? 1));
+  const bodyWidthTwips = Math.max(1440, Math.round(typo.bodyWidthPt * 20));
+  const colW = Math.max(720, Math.floor(bodyWidthTwips / numCols));
+  const tblBorders =
+    '<w:tblBorders>' +
+    '<w:top w:val="single" w:sz="4" w:space="0" w:color="C9CDD4"/>' +
+    '<w:left w:val="single" w:sz="4" w:space="0" w:color="C9CDD4"/>' +
+    '<w:bottom w:val="single" w:sz="4" w:space="0" w:color="C9CDD4"/>' +
+    '<w:right w:val="single" w:sz="4" w:space="0" w:color="C9CDD4"/>' +
+    '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="C9CDD4"/>' +
+    '<w:insideV w:val="single" w:sz="4" w:space="0" w:color="C9CDD4"/>' +
+    '</w:tblBorders>';
+  const tblPr = `<w:tblPr><w:tblW w:w="${bodyWidthTwips}" w:type="dxa"/>${tblBorders}</w:tblPr>`;
+  const tblGrid = `<w:tblGrid>${`<w:gridCol w:w="${colW}"/>`.repeat(numCols)}</w:tblGrid>`;
+  const trs = rows
+    .map((row) => {
+      const cells = row.cells && row.cells.length > 0 ? row.cells : [row.hunks];
+      const tcs: string[] = [];
+      for (let c = 0; c < numCols; c++) {
+        const cellHunks = cells[c];
+        const inner =
+          cellHunks && cellHunks.length > 0
+            ? renderOoxmlParagraph(row, typo, cellHunks, true)
+            : '<w:p/>';
+        tcs.push(`<w:tc><w:tcPr><w:tcW w:w="${colW}" w:type="dxa"/></w:tcPr>${inner}</w:tc>`);
+      }
+      return `<w:tr>${tcs.join('')}</w:tr>`;
     })
     .join('');
-  return `<w:p>${pPr}${runs}</w:p>`;
+  return `<w:tbl>${tblPr}${tblGrid}${trs}</w:tbl>`;
+}
+
+function renderOoxmlBodyBlocks(blocks: RenderedRedlineBlock[], typo: ExporterTypo): string {
+  if (blocks.length === 0) return '<w:p/>';
+  const chunks: string[] = [];
+  let tableBuf: RenderedRedlineBlock[] = [];
+  const flushTable = (): void => {
+    if (tableBuf.length > 0) {
+      chunks.push(renderOoxmlTable(tableBuf, typo));
+      tableBuf = [];
+    }
+  };
+  for (const block of blocks) {
+    if (block.kind === 'TableRow' && block.cells && block.cells.length > 0) {
+      tableBuf.push(block);
+    } else {
+      flushTable();
+      chunks.push(renderOoxmlParagraph(block, typo));
+    }
+  }
+  flushTable();
+  return chunks.join('');
 }
 
 const COVER_PAGE_SETUP =
   '<w:pgSz w:w="12240" w:h="15840"/>' +
   '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>';
+
+function bodyPageSetupXml(typo: ExporterTypo): string {
+  const pgW = Math.round(typo.pageWidthPt * 20);
+  const pgH = Math.round(typo.pageHeightPt * 20);
+  const mT = Math.round(typo.marginTopPt * 20);
+  const mR = Math.round(typo.marginRightPt * 20);
+  const mB = Math.round(typo.marginBottomPt * 20);
+  const mL = Math.round(typo.marginLeftPt * 20);
+  return (
+    `<w:pgSz w:w="${pgW}" w:h="${pgH}"/>` +
+    `<w:pgMar w:top="${mT}" w:right="${mR}" w:bottom="${mB}" w:left="${mL}" w:header="720" w:footer="720" w:gutter="0"/>`
+  );
+}
 
 function coverParagraphXml(style: string, text: string, rPr = ''): string {
   return `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r>${rPr}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`;
@@ -199,6 +477,13 @@ export async function buildStaticRedlineDocx(
   meta: PdfExportMeta,
 ): Promise<Uint8Array> {
   const hasFootnotes = diff.footnote_blocks.length > 0;
+  const typo = resolveExporterTypo(diff.typography, 'Times New Roman');
+  const bodySectPr = bodyPageSetupXml(typo);
+  const escBodyFont = escapeXml(typo.bodyFontFamily);
+  const bodyHalfPt = Math.round(typo.bodyFontSizePt * 2);
+  const h1HalfPt = Math.round((typo.bodyFontSizePt + 3) * 2);
+  const h2HalfPt = Math.round((typo.bodyFontSizePt + 1.5) * 2);
+  const defaultAutoLine = Math.round((typo.bodyLineHeightPt / typo.bodyFontSizePt) * 240);
 
   const coverXml = [
     coverParagraphXml(COVER_STYLE.title, 'Comparison of documents'),
@@ -240,10 +525,7 @@ export async function buildStaticRedlineDocx(
     `<w:p><w:pPr><w:pStyle w:val="${COVER_STYLE.text}"/><w:sectPr>${COVER_PAGE_SETUP}</w:sectPr></w:pPr></w:p>`,
   ].join('');
 
-  const bodyXml =
-    diff.body_blocks.length > 0
-      ? diff.body_blocks.map((block) => renderOoxmlParagraph(block)).join('')
-      : '<w:p/>';
+  const bodyXml = renderOoxmlBodyBlocks(diff.body_blocks, typo);
 
   const footnoteRefsXml = hasFootnotes
     ? `<w:p>${diff.footnote_blocks
@@ -257,20 +539,20 @@ export async function buildStaticRedlineDocx(
   const documentXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<w:document xmlns:w="${NS.w}" xmlns:r="${NS.r}">` +
-    `<w:body>${coverXml}${bodyXml}${footnoteRefsXml}<w:sectPr>${COVER_PAGE_SETUP}</w:sectPr></w:body>` +
+    `<w:body>${coverXml}${bodyXml}${footnoteRefsXml}<w:sectPr>${bodySectPr}</w:sectPr></w:body>` +
     `</w:document>`;
 
   const stylesXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<w:styles xmlns:w="${NS.w}">` +
     `<w:docDefaults><w:rPrDefault><w:rPr>` +
-    `<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>` +
-    `<w:sz w:val="22"/><w:szCs w:val="22"/>` +
-    `</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>` +
+    `<w:rFonts w:ascii="${escBodyFont}" w:hAnsi="${escBodyFont}" w:cs="${escBodyFont}"/>` +
+    `<w:sz w:val="${bodyHalfPt}"/><w:szCs w:val="${bodyHalfPt}"/>` +
+    `</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="${defaultAutoLine}" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>` +
     `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>` +
-    `<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>` +
-    `<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>` +
-    `<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="160" w:after="40"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="80"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="${h1HalfPt}"/><w:szCs w:val="${h1HalfPt}"/></w:rPr></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="160" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="${h2HalfPt}"/><w:szCs w:val="${h2HalfPt}"/></w:rPr></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="120" w:after="40"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="${bodyHalfPt}"/><w:szCs w:val="${bodyHalfPt}"/></w:rPr></w:style>` +
     `<w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="60" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>` +
     coverStylesXml('Normal') +
     `</w:styles>`;
@@ -312,12 +594,7 @@ export async function buildStaticRedlineDocx(
   if (hasFootnotes) {
     const fnBodies = diff.footnote_blocks
       .map((block, idx) => {
-        const runs = joinBlockHunks(block.hunks)
-          .map((part) => {
-            const rPr = hunkRunRpr(part.op, false, 18);
-            return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(part.text)}</w:t></w:r>`;
-          })
-          .join('');
+        const runs = renderOoxmlRuns(block.hunks, false, 18, typo.bodyFontFamily);
         return (
           `<w:footnote w:id="${idx + 1}">` +
           `<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>` +
@@ -345,8 +622,6 @@ const PDF_GREEN = rgb(0, 128 / 255, 0); // #008000
 const PDF_BLACK = rgb(0, 0, 0);
 const PDF_MUTED = rgb(0.35, 0.35, 0.35);
 
-const BOX_BLUE = rgb(0x55 / 255, 0x85 / 255, 1); // #5585FF
-const BOX_RED = rgb(1, 0x5a / 255, 0x5c / 255); // #FF5A5C
 const BOX_AMBER = rgb(0xd9 / 255, 0x77 / 255, 0x06 / 255); // #D97706
 
 function opPdfColor(op: DiffHunk['op']): RGB {
@@ -500,8 +775,157 @@ interface PdfTokenPiece {
   text: string;
   op: DiffHunk['op'];
   bold: boolean;
+  italic: boolean;
   size: number;
   width: number;
+}
+
+interface PdfFontSet {
+  regular: PDFFont;
+  bold: PDFFont;
+  italic: PDFFont;
+  boldItalic: PDFFont;
+}
+
+function selectStandardFontQuad(family: string) {
+  if (/sans|arial|calibri|helvetica|arimo|carlito|verdana|tahoma|segoe/i.test(family)) {
+    return {
+      regular: StandardFonts.Helvetica,
+      bold: StandardFonts.HelveticaBold,
+      italic: StandardFonts.HelveticaOblique,
+      boldItalic: StandardFonts.HelveticaBoldOblique,
+    };
+  }
+  if (/mono|courier|consolas/i.test(family)) {
+    return {
+      regular: StandardFonts.Courier,
+      bold: StandardFonts.CourierBold,
+      italic: StandardFonts.CourierOblique,
+      boldItalic: StandardFonts.CourierBoldOblique,
+    };
+  }
+  return {
+    regular: StandardFonts.TimesRoman,
+    bold: StandardFonts.TimesRomanBold,
+    italic: StandardFonts.TimesRomanItalic,
+    boldItalic: StandardFonts.TimesRomanBoldItalic,
+  };
+}
+
+function pickPdfFont(fonts: PdfFontSet, bold: boolean, italic: boolean): PDFFont {
+  if (bold && italic) return fonts.boldItalic;
+  if (bold) return fonts.bold;
+  if (italic) return fonts.italic;
+  return fonts.regular;
+}
+
+function buildWrappedLinesForHunks(
+  hunks: DiffHunk[],
+  fonts: PdfFontSet,
+  baseSize: number,
+  isHeading: boolean,
+  firstLineMaxW: number,
+  restLineMaxW: number,
+): PdfTokenPiece[][] {
+  const pieces: PdfTokenPiece[] = [];
+  const parts = joinBlockHunks(hunks);
+  const hardWrapMax = Math.max(40, Math.min(firstLineMaxW, restLineMaxW));
+
+  const pushChunk = (
+    text: string,
+    op: DiffHunk['op'],
+    bold: boolean,
+    italic: boolean,
+    size: number,
+  ): void => {
+    const clean = sanitizeWinAnsi(text);
+    const font = pickPdfFont(fonts, bold, italic);
+    const segs = clean.split(/(\s+)/).filter((s) => s.length > 0);
+    for (const seg of segs) {
+      if (/^\s+$/.test(seg)) {
+        pieces.push({
+          text: ' ',
+          op: 'equal',
+          bold,
+          italic,
+          size,
+          width: font.widthOfTextAtSize(' ', size),
+        });
+        continue;
+      }
+      const segW = font.widthOfTextAtSize(seg, size);
+      if (segW <= hardWrapMax) {
+        pieces.push({ text: seg, op, bold, italic, size, width: segW });
+      } else {
+        let slice = '';
+        for (const ch of seg) {
+          if (slice.length > 0 && font.widthOfTextAtSize(slice + ch, size) > hardWrapMax) {
+            pieces.push({
+              text: slice,
+              op,
+              bold,
+              italic,
+              size,
+              width: font.widthOfTextAtSize(slice, size),
+            });
+            slice = ch;
+          } else {
+            slice += ch;
+          }
+        }
+        if (slice) {
+          pieces.push({
+            text: slice,
+            op,
+            bold,
+            italic,
+            size,
+            width: font.widthOfTextAtSize(slice, size),
+          });
+        }
+      }
+    }
+  };
+
+  for (const part of parts) {
+    if (part.runs) {
+      for (const r of part.runs) {
+        if (!r.text) continue;
+        const rSize =
+          typeof r.font_size === 'number' && Number.isFinite(r.font_size) && r.font_size > 5
+            ? clampExporterNum(r.font_size, 6, 36, baseSize)
+            : baseSize;
+        pushChunk(r.text, part.op, Boolean(r.bold), Boolean(r.italic), rSize);
+      }
+    } else {
+      pushChunk(part.text, part.op, isHeading, false, baseSize);
+    }
+  }
+
+  const lines: PdfTokenPiece[][] = [];
+  let currentLine: PdfTokenPiece[] = [];
+  let lineW = 0;
+
+  for (const piece of pieces) {
+    if (currentLine.length === 0 && piece.text === ' ') continue;
+    const limitW = lines.length === 0 ? firstLineMaxW : restLineMaxW;
+    if (currentLine.length > 0 && lineW + piece.width > limitW) {
+      while (currentLine.length > 0 && currentLine[currentLine.length - 1]!.text === ' ') {
+        currentLine.pop();
+      }
+      if (currentLine.length > 0) lines.push(currentLine);
+      currentLine = piece.text === ' ' ? [] : [piece];
+      lineW = piece.text === ' ' ? 0 : piece.width;
+    } else {
+      currentLine.push(piece);
+      lineW += piece.width;
+    }
+  }
+  while (currentLine.length > 0 && currentLine[currentLine.length - 1]!.text === ' ') {
+    currentLine.pop();
+  }
+  if (currentLine.length > 0) lines.push(currentLine);
+  return lines;
 }
 
 /**
@@ -514,19 +938,28 @@ export async function buildFlowingRedlinePdf(
   meta: PdfExportMeta,
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  const regular = await doc.embedFont(StandardFonts.TimesRoman);
-  const bold = await doc.embedFont(StandardFonts.TimesRomanBold);
+  const typo = resolveExporterTypo(diff.typography, 'Times New Roman');
+  const quad = selectStandardFontQuad(typo.bodyFontFamily);
+  const fonts: PdfFontSet = {
+    regular: await doc.embedFont(quad.regular),
+    bold: await doc.embedFont(quad.bold),
+    italic: await doc.embedFont(quad.italic),
+    boldItalic: await doc.embedFont(quad.boldItalic),
+  };
   doc.setTitle(sanitizeWinAnsi(`Redline: ${meta.originalName} vs ${meta.modifiedName}`));
 
   const cover = doc.addPage([612, 792]);
-  drawCoverPageContent(cover, regular, bold, diff, meta);
+  drawCoverPageContent(cover, fonts.regular, fonts.bold, diff, meta);
 
-  const pageW = 612;
-  const pageH = 792;
-  const margin = 72;
-  const contentW = pageW - margin * 2;
-  const topY = pageH - margin;
-  const bottomY = margin + 12;
+  const pageW = typo.pageWidthPt;
+  const pageH = typo.pageHeightPt;
+  const marginL = typo.marginLeftPt;
+  const marginR = typo.marginRightPt;
+  const marginT = typo.marginTopPt;
+  const marginB = Math.max(typo.marginBottomPt, 48);
+  const contentW = pageW - marginL - marginR;
+  const topY = pageH - marginT;
+  const bottomY = marginB;
 
   let page = doc.addPage([pageW, pageH]);
   let cursorY = topY;
@@ -536,117 +969,181 @@ export async function buildFlowingRedlinePdf(
     cursorY = topY;
   };
 
-  const renderBlock = (block: RenderedRedlineBlock, fontSize: number, extraGap: number): void => {
-    const isHeading = block.kind === 'Heading';
-    const font = isHeading ? bold : regular;
-    const pieces: PdfTokenPiece[] = [];
-    const parts = joinBlockHunks(block.hunks);
+  const drawPieceLine = (
+    targetPage: PDFPage,
+    line: PdfTokenPiece[],
+    xStart: number,
+    baselineY: number,
+    boxWidth: number,
+    align: TextAlign | undefined,
+  ): void => {
+    const totalW = line.reduce((s, p) => s + p.width, 0);
+    let x = xStart;
+    if (align === 'center') {
+      x = xStart + Math.max(0, (boxWidth - totalW) / 2);
+    } else if (align === 'right') {
+      x = xStart + Math.max(0, boxWidth - totalW);
+    }
+    for (const piece of line) {
+      if (piece.text === ' ') {
+        x += piece.width;
+        continue;
+      }
+      const usedFont = pickPdfFont(fonts, piece.bold, piece.italic);
+      const w = drawStyledPdfRun(targetPage, piece.text, x, baselineY, piece.size, usedFont, piece.op);
+      x += w;
+    }
+  };
 
-    for (const part of parts) {
-      const clean = sanitizeWinAnsi(part.text);
-      const chunks = clean.split(/(\s+)/).filter((s) => s.length > 0);
-      for (const chunk of chunks) {
-        if (/^\s+$/.test(chunk)) {
-          pieces.push({
-            text: ' ',
-            op: 'equal',
-            bold: isHeading,
-            size: fontSize,
-            width: font.widthOfTextAtSize(' ', fontSize),
-          });
-          continue;
-        }
-        const chunkW = font.widthOfTextAtSize(chunk, fontSize);
-        if (chunkW <= contentW) {
-          pieces.push({
-            text: chunk,
-            op: part.op,
-            bold: isHeading,
-            size: fontSize,
-            width: chunkW,
-          });
-        } else {
-          // Break ultra-long unspaced tokens so nothing overflows the right margin.
-          let slice = '';
-          for (const ch of chunk) {
-            if (slice.length > 0 && font.widthOfTextAtSize(slice + ch, fontSize) > contentW) {
-              pieces.push({
-                text: slice,
-                op: part.op,
-                bold: isHeading,
-                size: fontSize,
-                width: font.widthOfTextAtSize(slice, fontSize),
-              });
-              slice = ch;
-            } else {
-              slice += ch;
-            }
-          }
-          if (slice) {
-            pieces.push({
-              text: slice,
-              op: part.op,
-              bold: isHeading,
-              size: fontSize,
-              width: font.widthOfTextAtSize(slice, fontSize),
-            });
-          }
-        }
+  const renderTableRow = (block: RenderedRedlineBlock, fontSize: number): void => {
+    const cells = block.cells && block.cells.length > 0 ? block.cells : [block.hunks];
+    const numCols = Math.max(1, cells.length);
+    const colW = contentW / numCols;
+    const cellPadX = 5;
+    const cellPadY = 4;
+    const innerW = Math.max(36, colW - cellPadX * 2);
+    const lineStep =
+      typeof block.line_height_pt === 'number' && Number.isFinite(block.line_height_pt) && block.line_height_pt > 4
+        ? clampExporterNum(block.line_height_pt, fontSize * 1.15, fontSize * 2.2, fontSize * 1.35)
+        : fontSize * 1.35;
+
+    const wrappedCols = cells.map((cHunks) =>
+      buildWrappedLinesForHunks(cHunks, fonts, fontSize, false, innerW, innerW),
+    );
+    const maxLines = Math.max(1, ...wrappedCols.map((ls) => ls.length));
+    const rowH = maxLines * lineStep + cellPadY * 2;
+
+    if (cursorY - rowH < bottomY && cursorY < topY - 12) {
+      newBodyPage();
+    }
+
+    const rowTop = cursorY;
+    const rowBottom = rowTop - rowH;
+    const borderCol = rgb(0.8, 0.82, 0.85);
+    page.drawRectangle({
+      x: marginL,
+      y: rowBottom,
+      width: contentW,
+      height: rowH,
+      borderColor: borderCol,
+      borderWidth: 0.4,
+    });
+    for (let c = 1; c < numCols; c++) {
+      const cx = marginL + colW * c;
+      page.drawLine({
+        start: { x: cx, y: rowBottom },
+        end: { x: cx, y: rowTop },
+        thickness: 0.4,
+        color: borderCol,
+      });
+    }
+
+    for (let c = 0; c < numCols; c++) {
+      const lines = wrappedCols[c] ?? [];
+      const cx = marginL + colW * c + cellPadX;
+      let cellY = rowTop - cellPadY;
+      for (const line of lines) {
+        if (cellY - fontSize < rowBottom) break;
+        drawPieceLine(page, line, cx, cellY - fontSize, innerW, block.align);
+        cellY -= lineStep;
       }
     }
+    cursorY = rowBottom - 2;
+  };
 
-    if (pieces.length === 0) return;
+  const renderBlock = (
+    block: RenderedRedlineBlock,
+    fallbackSize: number,
+    fallbackGapAfter: number,
+    isFootnote: boolean,
+  ): void => {
+    const isHeading = !isFootnote && block.kind === 'Heading';
+    const fontSize =
+      typeof block.font_size_pt === 'number' &&
+      Number.isFinite(block.font_size_pt) &&
+      block.font_size_pt > 4 &&
+      block.font_size_pt <= 36
+        ? block.font_size_pt
+        : fallbackSize;
 
-    const lines: PdfTokenPiece[][] = [];
-    let currentLine: PdfTokenPiece[] = [];
-    let lineW = 0;
-    for (const piece of pieces) {
-      if (currentLine.length === 0 && piece.text === ' ') continue;
-      if (currentLine.length > 0 && lineW + piece.width > contentW) {
-        while (currentLine.length > 0 && currentLine[currentLine.length - 1]!.text === ' ') {
-          currentLine.pop();
-        }
-        if (currentLine.length > 0) lines.push(currentLine);
-        currentLine = piece.text === ' ' ? [] : [piece];
-        lineW = piece.text === ' ' ? 0 : piece.width;
-      } else {
-        currentLine.push(piece);
-        lineW += piece.width;
-      }
+    if (!isFootnote && block.kind === 'TableRow' && block.cells && block.cells.length > 0) {
+      renderTableRow(block, fontSize);
+      return;
     }
-    while (currentLine.length > 0 && currentLine[currentLine.length - 1]!.text === ' ') {
-      currentLine.pop();
-    }
-    if (currentLine.length > 0) lines.push(currentLine);
 
-    const lineStep = fontSize * 1.38;
+    const leftIndent = !isFootnote
+      ? clampExporterNum(block.indent_left_pt, 0, contentW * 0.55, 0)
+      : 0;
+    const firstIndent = !isFootnote
+      ? clampExporterNum(block.first_line_indent_pt, -leftIndent, contentW * 0.45, 0)
+      : 0;
+    const boxX = marginL + leftIndent;
+    const restMaxW = Math.max(60, contentW - leftIndent);
+    const firstMaxW = Math.max(60, restMaxW - firstIndent);
+
+    const lines = buildWrappedLinesForHunks(
+      block.hunks,
+      fonts,
+      fontSize,
+      isHeading,
+      firstMaxW,
+      restMaxW,
+    );
+    if (lines.length === 0) return;
+
+    const lineStep =
+      typeof block.line_height_pt === 'number' && Number.isFinite(block.line_height_pt) && block.line_height_pt > 4
+        ? clampExporterNum(block.line_height_pt, fontSize * 1.15, fontSize * 2.4, fontSize * 1.35)
+        : fontSize * 1.35;
+
+    const spaceBefore =
+      !isFootnote &&
+      typeof block.space_before_pt === 'number' &&
+      Number.isFinite(block.space_before_pt) &&
+      block.space_before_pt > 0.5
+        ? Math.min(28, block.space_before_pt)
+        : 0;
+    const spaceAfter =
+      !isFootnote &&
+      typeof block.space_after_pt === 'number' &&
+      Number.isFinite(block.space_after_pt) &&
+      block.space_after_pt >= 0
+        ? Math.max(2, Math.min(28, block.space_after_pt))
+        : fallbackGapAfter;
+
+    if (spaceBefore > 0 && cursorY < topY - 4) {
+      cursorY -= spaceBefore;
+    }
     if (isHeading && cursorY - Math.min(2, lines.length) * lineStep < bottomY) {
       newBodyPage();
     }
 
-    for (const line of lines) {
+    const align =
+      block.align === 'center' || block.align === 'right' ? block.align : 'left';
+
+    lines.forEach((line, idx) => {
       if (cursorY - lineStep < bottomY) {
         newBodyPage();
       }
-      let x = margin;
-      for (const piece of line) {
-        if (piece.text === ' ') {
-          x += piece.width;
-          continue;
-        }
-        const usedFont = piece.bold ? bold : regular;
-        const w = drawStyledPdfRun(page, piece.text, x, cursorY - fontSize, fontSize, usedFont, piece.op);
-        x += w;
-      }
+      const lineX = idx === 0 && align === 'left' ? boxX + firstIndent : boxX;
+      const boxWidth = idx === 0 && align === 'left' ? firstMaxW : restMaxW;
+      drawPieceLine(page, line, lineX, cursorY - fontSize, boxWidth, align);
       cursorY -= lineStep;
-    }
-    cursorY -= extraGap;
+    });
+    cursorY -= spaceAfter;
   };
 
   for (const block of diff.body_blocks) {
-    const size = block.kind === 'Heading' ? 12 : 10.5;
-    const gap = block.kind === 'Heading' ? 6 : 7;
-    renderBlock(block, size, gap);
+    const fallbackSize =
+      block.kind === 'Heading'
+        ? block.level === 1
+          ? typo.bodyFontSizePt + 3
+          : block.level === 2
+            ? typo.bodyFontSizePt + 1.5
+            : typo.bodyFontSizePt
+        : typo.bodyFontSizePt;
+    const fallbackGap = block.kind === 'Heading' ? 5 : 6;
+    renderBlock(block, fallbackSize, fallbackGap, false);
   }
 
   if (diff.footnote_blocks.length > 0) {
@@ -656,30 +1153,31 @@ export async function buildFlowingRedlinePdf(
       cursorY -= 6;
     }
     page.drawLine({
-      start: { x: margin, y: cursorY },
-      end: { x: margin + 144, y: cursorY },
+      start: { x: marginL, y: cursorY },
+      end: { x: marginL + 144, y: cursorY },
       thickness: 0.6,
       color: PDF_MUTED,
     });
     cursorY -= 14;
-    page.drawText('Footnotes', { x: margin, y: cursorY - 10, size: 10.5, font: bold, color: PDF_MUTED });
+    page.drawText('Footnotes', { x: marginL, y: cursorY - 10, size: 10.5, font: fonts.bold, color: PDF_MUTED });
     cursorY -= 18;
     for (const block of diff.footnote_blocks) {
-      renderBlock(block, 9, 5);
+      renderBlock(block, 9, 5, true);
     }
   }
 
   // Draw neutral gray page numbers strictly inside the bottom margin (never red/blue/green).
   const totalPages = doc.getPageCount();
+  const pageNumY = Math.max(16, Math.min(34, marginB * 0.45));
   for (let i = 1; i < totalPages; i++) {
     const p = doc.getPage(i);
     const label = `Page ${i + 1} of ${totalPages}`;
-    const labelW = regular.widthOfTextAtSize(label, 8.5);
+    const labelW = fonts.regular.widthOfTextAtSize(label, 8.5);
     p.drawText(label, {
       x: (pageW - labelW) / 2,
-      y: 36,
+      y: pageNumY,
       size: 8.5,
-      font: regular,
+      font: fonts.regular,
       color: PDF_MUTED,
     });
   }
@@ -699,11 +1197,35 @@ function clampRectToPage(
   const maxY = Math.min(media.y + media.height, crop.y + crop.height);
   if (maxX <= minX || maxY <= minY) return null;
 
-  const pageTop = media.y + media.height;
-  const left = media.x + topLeftBox.x;
-  const right = left + Math.max(1, topLeftBox.w);
-  const top = pageTop - topLeftBox.y;
-  const bottom = top - Math.max(1, topLeftBox.h);
+  const angle = ((page.getRotation().angle % 360) + 360) % 360;
+  const bw = Math.max(1, topLeftBox.w);
+  const bh = Math.max(1, topLeftBox.h);
+  let left: number;
+  let right: number;
+  let bottom: number;
+  let top: number;
+
+  if (angle === 90) {
+    left = minX + topLeftBox.y;
+    right = left + bh;
+    bottom = minY + topLeftBox.x;
+    top = bottom + bw;
+  } else if (angle === 180) {
+    right = maxX - topLeftBox.x;
+    left = right - bw;
+    bottom = minY + topLeftBox.y;
+    top = bottom + bh;
+  } else if (angle === 270) {
+    right = maxX - topLeftBox.y;
+    left = right - bh;
+    top = maxY - topLeftBox.x;
+    bottom = top - bw;
+  } else {
+    left = minX + topLeftBox.x;
+    right = left + bw;
+    top = maxY - topLeftBox.y;
+    bottom = top - bh;
+  }
 
   const cx1 = Math.max(minX, Math.min(maxX, Math.min(left, right)));
   const cx2 = Math.max(minX, Math.min(maxX, Math.max(left, right)));
@@ -770,7 +1292,18 @@ export async function buildAnnotatedOriginalPdf(
           ...diff.footnote_blocks.flatMap((b) => b.hunks),
         ];
 
-  const deletedCalloutsByPage = new Map<number, string[]>();
+  const deletedCalloutsByPage = new Map<number, { op: DiffHunk['op']; label: string }[]>();
+
+  const getBounds = (p: PDFPage) => {
+    const media = p.getMediaBox();
+    const crop = p.getCropBox();
+    return {
+      minX: Math.max(media.x, crop.x),
+      minY: Math.max(media.y, crop.y),
+      maxX: Math.min(media.x + media.width, crop.x + crop.width),
+      maxY: Math.min(media.y + media.height, crop.y + crop.height),
+    };
+  };
 
   for (const h of hunksToStamp) {
     if (h.op === 'equal') continue;
@@ -779,7 +1312,8 @@ export async function buildAnnotatedOriginalPdf(
     const boxes = isTargetNative
       ? (targetSide === 'modified' ? h.mod_boxes : h.orig_boxes)
       : (targetSide === 'modified' ? h.orig_boxes : h.mod_boxes);
-    const fill = h.op === 'insert' || h.op === 'move_to' ? BOX_BLUE : BOX_RED;
+    const strokeCol = opPdfColor(h.op);
+    const calloutPages = new Set<number>();
 
     for (const box of boxes) {
       const targetPageNum = resolvePageForBox(box, isTargetNative);
@@ -787,65 +1321,102 @@ export async function buildAnnotatedOriginalPdf(
       const pdfPage = doc.getPage(targetPageNum); // cover sits at index 0
       const rect = clampRectToPage(pdfPage, box);
       if (!rect) continue;
+      const b = getBounds(pdfPage);
+      const x1 = Math.max(b.minX + 0.5, rect.x);
+      const x2 = Math.min(b.maxX - 0.5, rect.x + rect.width);
+      if (x2 <= x1 + 0.5) continue;
 
       if (isTargetNative) {
-        pdfPage.drawRectangle({
-          ...rect,
-          color: fill,
-          opacity: 0.22,
-          borderWidth: 0,
-        });
+        if (h.op === 'insert' || h.op === 'move_to') {
+          const y1 = Math.max(b.minY + 3, Math.min(b.maxY - 1, rect.y - 1.0));
+          const y2 = Math.max(b.minY + 1.2, y1 - 1.5);
+          pdfPage.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y1 }, thickness: 0.75, color: strokeCol });
+          pdfPage.drawLine({ start: { x: x1, y: y2 }, end: { x: x2, y: y2 }, thickness: 0.75, color: strokeCol });
+        } else {
+          const midY = Math.max(b.minY + 2, Math.min(b.maxY - 2, rect.y + rect.height * 0.48));
+          if (h.op === 'move_from') {
+            pdfPage.drawLine({ start: { x: x1, y: midY - 1.0 }, end: { x: x2, y: midY - 1.0 }, thickness: 0.75, color: strokeCol });
+            pdfPage.drawLine({ start: { x: x1, y: midY + 1.0 }, end: { x: x2, y: midY + 1.0 }, thickness: 0.75, color: strokeCol });
+          } else {
+            pdfPage.drawLine({ start: { x: x1, y: midY }, end: { x: x2, y: midY }, thickness: 0.85, color: strokeCol });
+          }
+        }
       } else {
-        pdfPage.drawRectangle({
-          ...rect,
-          color: fill,
-          opacity: 0.14,
-          borderColor: fill,
-          borderWidth: 0.6,
-          borderOpacity: 0.65,
-        });
-        const label = sanitizeWinAnsi(h.text).trim().slice(0, 32);
-        if (label) {
-          const list = deletedCalloutsByPage.get(targetPageNum) ?? [];
-          if (list.length < 4) {
-            list.push(`${h.op === 'delete' || h.op === 'move_from' ? '-' : '+'} ${label}`);
-            deletedCalloutsByPage.set(targetPageNum, list);
+        // Deletion caret anchored on Modified (or insertion marker on Original) + margin strikethrough note
+        const cx = Math.max(b.minX + 3, Math.min(b.maxX - 3, x1));
+        const by = Math.max(b.minY + 2, Math.min(b.maxY - 5, rect.y));
+        const peakY = Math.min(b.maxY - 1.5, by + 3.4);
+        pdfPage.drawLine({ start: { x: cx - 2.2, y: by }, end: { x: cx, y: peakY }, thickness: 0.85, color: strokeCol });
+        pdfPage.drawLine({ start: { x: cx, y: peakY }, end: { x: cx + 2.2, y: by }, thickness: 0.85, color: strokeCol });
+        const topTickY = Math.min(b.maxY - 1, rect.y + Math.min(rect.height, 10));
+        if (topTickY > peakY + 0.5) {
+          pdfPage.drawLine({ start: { x: cx, y: peakY }, end: { x: cx, y: topTickY }, thickness: 0.6, color: strokeCol });
+        }
+        if (!calloutPages.has(targetPageNum)) {
+          const label = sanitizeWinAnsi(h.text).trim().slice(0, 32);
+          if (label) {
+            const list = deletedCalloutsByPage.get(targetPageNum) ?? [];
+            if (list.length < 4) {
+              list.push({ op: h.op, label });
+              deletedCalloutsByPage.set(targetPageNum, list);
+              calloutPages.add(targetPageNum);
+            }
           }
         }
       }
     }
   }
 
-  for (const [targetPageNum, labels] of deletedCalloutsByPage) {
+  for (const [targetPageNum, entries] of deletedCalloutsByPage) {
     const pdfPage = doc.getPage(targetPageNum);
-    const media = pdfPage.getMediaBox();
-    const crop = pdfPage.getCropBox();
-    const minX = Math.max(media.x, crop.x);
-    const minY = Math.max(media.y, crop.y);
-    const maxX = Math.min(media.x + media.width, crop.x + crop.width);
-    const maxY = Math.min(media.y + media.height, crop.y + crop.height);
+    const { minX, minY, maxX, maxY } = getBounds(pdfPage);
     if (maxX - minX < 80 || maxY - minY < 40) continue;
 
-    const noteW = Math.min(130, (maxX - minX) * 0.25);
-    const noteX = maxX - noteW - 6;
+    const noteW = Math.min(132, (maxX - minX) * 0.25);
+    const noteX = Math.max(minX + 4, maxX - noteW - 6);
     let noteY = maxY - 24;
-    for (const text of labels) {
+    for (const entry of entries) {
       if (noteY < minY + 12) break;
+      const col = opPdfColor(entry.op);
+      const isDel = entry.op === 'delete' || entry.op === 'move_from';
+      const prefix = isDel ? '- ' : '+ ';
+      const maxTextW = Math.max(8, noteW - 6);
+      let display = prefix + entry.label;
+      if (regular.widthOfTextAtSize(display, 6.5) > maxTextW) {
+        let raw = entry.label;
+        while (raw.length > 0 && regular.widthOfTextAtSize(`${prefix}${raw.trimEnd()}...`, 6.5) > maxTextW) {
+          raw = raw.slice(0, -1);
+        }
+        const trimmed = raw.trimEnd();
+        display = trimmed.length > 0 ? `${prefix}${trimmed}...` : prefix.trim();
+      }
       pdfPage.drawRectangle({
-        x: noteX - 2,
+        x: Math.max(minX + 1, noteX - 3),
         y: noteY - 2,
-        width: noteW,
+        width: Math.min(noteW, maxX - noteX + 2),
         height: 10,
-        color: BOX_RED,
-        opacity: 0.14,
+        color: rgb(1, 1, 1),
+        opacity: 0.9,
+        borderColor: col,
+        borderWidth: 0.4,
       });
-      pdfPage.drawText(text, {
+      pdfPage.drawText(display, {
         x: noteX,
         y: noteY,
         size: 6.5,
         font: regular,
-        color: PDF_RED,
+        color: col,
       });
+      const textW = Math.min(noteW - 4, regular.widthOfTextAtSize(display, 6.5));
+      if (isDel && textW > 1) {
+        const lineEnd = Math.min(maxX - 1, noteX + textW);
+        pdfPage.drawLine({
+          start: { x: noteX, y: noteY + 2.2 },
+          end: { x: lineEnd, y: noteY + 2.2 },
+          thickness: 0.65,
+          color: col,
+        });
+      }
       noteY -= 12;
     }
   }
@@ -858,11 +1429,9 @@ export async function buildAnnotatedOriginalPdf(
     if (!rect) continue;
     pdfPage.drawRectangle({
       ...rect,
-      color: BOX_AMBER,
-      opacity: 0.16,
       borderColor: BOX_AMBER,
-      borderWidth: 1.5,
-      borderOpacity: 0.9,
+      borderWidth: 1.4,
+      borderOpacity: 0.92,
     });
   }
 

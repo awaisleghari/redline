@@ -1,6 +1,6 @@
 use crate::ir::{
     BlockKind, CanonicalDoc, DiffCounts, DiffHunk, DocKind, IrBlock, IrToken, PageBox, PageMatch,
-    PdfCompareOutput, RenderedRedlineBlock,
+    PdfCompareOutput, RenderedRedlineBlock, StyledRun, TextAlign,
 };
 use similar::{Algorithm, DiffTag, TextDiff};
 use std::collections::{HashMap, HashSet};
@@ -13,6 +13,7 @@ struct FlatToken<'a> {
     block_idx: usize,
     block_kind: BlockKind,
     block_level: Option<u8>,
+    cell_idx: Option<usize>,
 }
 
 fn normalized_key(tok: &IrToken) -> String {
@@ -35,7 +36,7 @@ fn flatten_stream<'a>(blocks: &'a [IrBlock]) -> Vec<FlatToken<'a>> {
         if block.kind == BlockKind::TableRow {
             if let Some(ref cells) = block.cells {
                 if !cells.is_empty() {
-                    for cell in cells {
+                    for (c_idx, cell) in cells.iter().enumerate() {
                         for tok in cell {
                             out.push(FlatToken {
                                 tok,
@@ -43,6 +44,7 @@ fn flatten_stream<'a>(blocks: &'a [IrBlock]) -> Vec<FlatToken<'a>> {
                                 block_idx,
                                 block_kind: block.kind,
                                 block_level: block.level,
+                                cell_idx: Some(c_idx),
                             });
                         }
                     }
@@ -57,21 +59,46 @@ fn flatten_stream<'a>(blocks: &'a [IrBlock]) -> Vec<FlatToken<'a>> {
                 block_idx,
                 block_kind: block.kind,
                 block_level: block.level,
+                cell_idx: None,
             });
         }
     }
     out
 }
 
+fn is_closing_quote_following_key(next_key: Option<&str>) -> bool {
+    matches!(
+        next_key,
+        Some("," | "." | ";" | ":" | ")" | "]" | "}" | "!" | "?" | "means" | "has" | "shall")
+    )
+}
+
 fn join_strings_readable<'a>(strs: impl Iterator<Item = &'a str>) -> String {
+    let items: Vec<&'a str> = strs.collect();
     let mut out = String::new();
     let mut prev_no_space_after = false;
-    for (idx, t) in strs.enumerate() {
-        let no_space_before = matches!(
+    let mut in_double_quote = false;
+    for (idx, &t) in items.iter().enumerate() {
+        let mut no_space_before = matches!(
             t,
-            "." | "," | ";" | ":" | ")" | "]" | "}" | "%" | "!" | "?" | "'"
+            "." | "," | ";" | ":" | ")" | "]" | "}" | "%" | "!" | "?" | "'" | "\u{201D}" | "\u{2019}"
         );
-        let no_space_after = matches!(t, "(" | "[" | "{" | "$" | "£" | "€");
+        let mut no_space_after =
+            matches!(t, "(" | "[" | "{" | "$" | "£" | "€" | "\u{201C}" | "\u{2018}");
+        if t == "\"" {
+            let next_t = items.get(idx + 1).copied();
+            let treat_closing = !prev_no_space_after
+                && (in_double_quote || (idx == 0 && is_closing_quote_following_key(next_t)));
+            if treat_closing {
+                no_space_before = true;
+                no_space_after = false;
+                in_double_quote = false;
+            } else {
+                no_space_before = false;
+                no_space_after = true;
+                in_double_quote = true;
+            }
+        }
         if idx > 0 && !no_space_before && !prev_no_space_after {
             out.push(' ');
         }
@@ -79,6 +106,105 @@ fn join_strings_readable<'a>(strs: impl Iterator<Item = &'a str>) -> String {
         prev_no_space_after = no_space_after;
     }
     out
+}
+
+fn join_slice_with_runs(slice: &[FlatToken<'_>]) -> (String, Vec<StyledRun>) {
+    let mut out = String::new();
+    let mut runs: Vec<StyledRun> = Vec::new();
+    let mut prev_no_space_after = false;
+    let mut in_double_quote = false;
+
+    for (idx, ft) in slice.iter().enumerate() {
+        let t = ft.tok.raw.as_str();
+        let mut no_space_before = matches!(
+            t,
+            "." | "," | ";" | ":" | ")" | "]" | "}" | "%" | "!" | "?" | "'" | "\u{201D}" | "\u{2019}"
+        );
+        let mut no_space_after =
+            matches!(t, "(" | "[" | "{" | "$" | "£" | "€" | "\u{201C}" | "\u{2018}");
+        if t == "\"" {
+            let geom_closing = if idx > 0 {
+                let prev_tok = slice[idx - 1].tok;
+                if !prev_no_space_after
+                    && prev_tok.page > 0
+                    && prev_tok.page == ft.tok.page
+                    && (prev_tok.y - ft.tok.y).abs() <= 4.0
+                    && prev_tok.w > 0.0
+                    && ft.tok.w > 0.0
+                {
+                    let gap = ft.tok.x - (prev_tok.x + prev_tok.w);
+                    Some(gap <= 1.2)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let next_raw = slice.get(idx + 1).map(|n| n.tok.raw.as_str());
+            let treat_closing = match geom_closing {
+                Some(is_close) => is_close,
+                None => {
+                    !prev_no_space_after
+                        && (in_double_quote
+                            || (idx == 0 && is_closing_quote_following_key(next_raw)))
+                }
+            };
+            if treat_closing {
+                no_space_before = true;
+                no_space_after = false;
+                in_double_quote = false;
+            } else {
+                no_space_before = false;
+                no_space_after = true;
+                in_double_quote = true;
+            }
+        }
+        let need_space = idx > 0 && !no_space_before && !prev_no_space_after;
+
+        let font_size = if ft.tok.font_size > 0.0 {
+            Some((ft.tok.font_size * 2.0).round() / 2.0)
+        } else {
+            None
+        };
+        let fam = ft.tok.font_family.clone();
+
+        if need_space {
+            out.push(' ');
+            if let Some(last) = runs.last_mut() {
+                last.text.push(' ');
+            } else {
+                runs.push(StyledRun {
+                    text: " ".to_string(),
+                    bold: ft.tok.bold,
+                    italic: ft.tok.italic,
+                    font_size,
+                    font_family: fam.clone(),
+                });
+            }
+        }
+        out.push_str(t);
+
+        let same_style = runs.last().is_some_and(|last| {
+            last.bold == ft.tok.bold
+                && last.italic == ft.tok.italic
+                && last.font_size == font_size
+                && last.font_family == fam
+        });
+        if same_style {
+            runs.last_mut().unwrap().text.push_str(t);
+        } else {
+            runs.push(StyledRun {
+                text: t.to_string(),
+                bold: ft.tok.bold,
+                italic: ft.tok.italic,
+                font_size,
+                font_family: fam,
+            });
+        }
+        prev_no_space_after = no_space_after;
+    }
+
+    (out, runs)
 }
 
 pub fn compact_boxes<'a>(tokens: impl Iterator<Item = &'a IrToken>) -> Vec<PageBox> {
@@ -412,67 +538,77 @@ fn seg_to_hunk(
         StreamSeg::Equal { orig, mod_ } => {
             let o_slice = &orig_flat[orig.clone()];
             let m_slice = &mod_flat[mod_.clone()];
+            let (text, runs) = join_slice_with_runs(m_slice);
             DiffHunk {
                 op: "equal".to_string(),
                 stream: stream_name.to_string(),
                 move_id: None,
-                text: join_strings_readable(m_slice.iter().map(|ft| ft.tok.raw.as_str())),
+                text,
                 normalized: join_strings_readable(m_slice.iter().map(|ft| ft.key.as_str())),
                 token_count: m_slice.len() as u32,
                 orig_boxes: compact_boxes(o_slice.iter().map(|ft| ft.tok)),
                 mod_boxes: compact_boxes(m_slice.iter().map(|ft| ft.tok)),
+                runs,
             }
         }
         StreamSeg::Delete { orig } => {
             let o_slice = &orig_flat[orig.clone()];
+            let (text, runs) = join_slice_with_runs(o_slice);
             DiffHunk {
                 op: "delete".to_string(),
                 stream: stream_name.to_string(),
                 move_id: None,
-                text: join_strings_readable(o_slice.iter().map(|ft| ft.tok.raw.as_str())),
+                text,
                 normalized: join_strings_readable(o_slice.iter().map(|ft| ft.key.as_str())),
                 token_count: o_slice.len() as u32,
                 orig_boxes: compact_boxes(o_slice.iter().map(|ft| ft.tok)),
                 mod_boxes: Vec::new(),
+                runs,
             }
         }
         StreamSeg::Insert { mod_ } => {
             let m_slice = &mod_flat[mod_.clone()];
+            let (text, runs) = join_slice_with_runs(m_slice);
             DiffHunk {
                 op: "insert".to_string(),
                 stream: stream_name.to_string(),
                 move_id: None,
-                text: join_strings_readable(m_slice.iter().map(|ft| ft.tok.raw.as_str())),
+                text,
                 normalized: join_strings_readable(m_slice.iter().map(|ft| ft.key.as_str())),
                 token_count: m_slice.len() as u32,
                 orig_boxes: Vec::new(),
                 mod_boxes: compact_boxes(m_slice.iter().map(|ft| ft.tok)),
+                runs,
             }
         }
         StreamSeg::MoveFrom { orig, move_id } => {
             let o_slice = &orig_flat[orig.clone()];
+            let (text, runs) = join_slice_with_runs(o_slice);
             DiffHunk {
                 op: "move_from".to_string(),
                 stream: stream_name.to_string(),
                 move_id: Some(*move_id),
-                text: join_strings_readable(o_slice.iter().map(|ft| ft.tok.raw.as_str())),
+                text,
                 normalized: join_strings_readable(o_slice.iter().map(|ft| ft.key.as_str())),
                 token_count: o_slice.len() as u32,
                 orig_boxes: compact_boxes(o_slice.iter().map(|ft| ft.tok)),
                 mod_boxes: Vec::new(),
+                runs,
             }
         }
         StreamSeg::MoveTo { mod_, move_id } => {
             let m_slice = &mod_flat[mod_.clone()];
+            let (text, runs) = join_slice_with_runs(m_slice);
             DiffHunk {
                 op: "move_to".to_string(),
                 stream: stream_name.to_string(),
                 move_id: Some(*move_id),
-                text: join_strings_readable(m_slice.iter().map(|ft| ft.tok.raw.as_str())),
+                text,
                 normalized: join_strings_readable(m_slice.iter().map(|ft| ft.key.as_str())),
                 token_count: m_slice.len() as u32,
                 orig_boxes: Vec::new(),
                 mod_boxes: compact_boxes(m_slice.iter().map(|ft| ft.tok)),
+                runs,
             }
         }
     }
@@ -488,6 +624,8 @@ fn kind_to_string(k: BlockKind) -> String {
 
 fn build_rendered_blocks(
     segs: &[StreamSeg],
+    orig_blocks: &[IrBlock],
+    mod_blocks: &[IrBlock],
     orig_flat: &[FlatToken],
     mod_flat: &[FlatToken],
     stream_name: &str,
@@ -495,12 +633,14 @@ fn build_rendered_blocks(
     enum Atom {
         Mod {
             mod_block_idx: usize,
+            cell_idx: Option<usize>,
             kind: BlockKind,
             level: Option<u8>,
             seg: StreamSeg,
         },
         Orig {
             orig_block_idx: usize,
+            cell_idx: Option<usize>,
             kind: BlockKind,
             level: Option<u8>,
             seg: StreamSeg,
@@ -516,10 +656,14 @@ fn build_rendered_blocks(
                 let mut pos = 0usize;
                 while pos < mod_.len() {
                     let b_idx = mod_flat[mod_.start + pos].block_idx;
+                    let c_idx = mod_flat[mod_.start + pos].cell_idx;
                     let kind = mod_flat[mod_.start + pos].block_kind;
                     let level = mod_flat[mod_.start + pos].block_level;
                     let mut end = pos + 1;
-                    while end < mod_.len() && mod_flat[mod_.start + end].block_idx == b_idx {
+                    while end < mod_.len()
+                        && mod_flat[mod_.start + end].block_idx == b_idx
+                        && mod_flat[mod_.start + end].cell_idx == c_idx
+                    {
                         end += 1;
                     }
                     for k in pos..end {
@@ -528,6 +672,7 @@ fn build_rendered_blocks(
                     }
                     atoms.push(Atom::Mod {
                         mod_block_idx: b_idx,
+                        cell_idx: c_idx,
                         kind,
                         level,
                         seg: StreamSeg::Equal {
@@ -542,14 +687,19 @@ fn build_rendered_blocks(
                 let mut pos = mod_.start;
                 while pos < mod_.end {
                     let b_idx = mod_flat[pos].block_idx;
+                    let c_idx = mod_flat[pos].cell_idx;
                     let kind = mod_flat[pos].block_kind;
                     let level = mod_flat[pos].block_level;
                     let mut end = pos + 1;
-                    while end < mod_.end && mod_flat[end].block_idx == b_idx {
+                    while end < mod_.end
+                        && mod_flat[end].block_idx == b_idx
+                        && mod_flat[end].cell_idx == c_idx
+                    {
                         end += 1;
                     }
                     atoms.push(Atom::Mod {
                         mod_block_idx: b_idx,
+                        cell_idx: c_idx,
                         kind,
                         level,
                         seg: StreamSeg::Insert { mod_: pos..end },
@@ -561,14 +711,19 @@ fn build_rendered_blocks(
                 let mut pos = mod_.start;
                 while pos < mod_.end {
                     let b_idx = mod_flat[pos].block_idx;
+                    let c_idx = mod_flat[pos].cell_idx;
                     let kind = mod_flat[pos].block_kind;
                     let level = mod_flat[pos].block_level;
                     let mut end = pos + 1;
-                    while end < mod_.end && mod_flat[end].block_idx == b_idx {
+                    while end < mod_.end
+                        && mod_flat[end].block_idx == b_idx
+                        && mod_flat[end].cell_idx == c_idx
+                    {
                         end += 1;
                     }
                     atoms.push(Atom::Mod {
                         mod_block_idx: b_idx,
+                        cell_idx: c_idx,
                         kind,
                         level,
                         seg: StreamSeg::MoveTo {
@@ -583,14 +738,19 @@ fn build_rendered_blocks(
                 let mut pos = orig.start;
                 while pos < orig.end {
                     let b_idx = orig_flat[pos].block_idx;
+                    let c_idx = orig_flat[pos].cell_idx;
                     let kind = orig_flat[pos].block_kind;
                     let level = orig_flat[pos].block_level;
                     let mut end = pos + 1;
-                    while end < orig.end && orig_flat[end].block_idx == b_idx {
+                    while end < orig.end
+                        && orig_flat[end].block_idx == b_idx
+                        && orig_flat[end].cell_idx == c_idx
+                    {
                         end += 1;
                     }
                     atoms.push(Atom::Orig {
                         orig_block_idx: b_idx,
+                        cell_idx: c_idx,
                         kind,
                         level,
                         seg: StreamSeg::Delete { orig: pos..end },
@@ -602,14 +762,19 @@ fn build_rendered_blocks(
                 let mut pos = orig.start;
                 while pos < orig.end {
                     let b_idx = orig_flat[pos].block_idx;
+                    let c_idx = orig_flat[pos].cell_idx;
                     let kind = orig_flat[pos].block_kind;
                     let level = orig_flat[pos].block_level;
                     let mut end = pos + 1;
-                    while end < orig.end && orig_flat[end].block_idx == b_idx {
+                    while end < orig.end
+                        && orig_flat[end].block_idx == b_idx
+                        && orig_flat[end].cell_idx == c_idx
+                    {
                         end += 1;
                     }
                     atoms.push(Atom::Orig {
                         orig_block_idx: b_idx,
+                        cell_idx: c_idx,
                         kind,
                         level,
                         seg: StreamSeg::MoveFrom {
@@ -628,16 +793,17 @@ fn build_rendered_blocks(
         source_orig: Option<usize>,
         kind: BlockKind,
         level: Option<u8>,
-        hunks: Vec<DiffHunk>,
+        hunks: Vec<(Option<usize>, DiffHunk)>,
     }
 
     let mut acc: Vec<AccBlock> = Vec::new();
-    let mut pending_for_next_mod: Option<(usize, Vec<DiffHunk>)> = None;
+    let mut pending_for_next_mod: Option<(usize, Vec<(Option<usize>, DiffHunk)>)> = None;
 
     for (idx, atom) in atoms.iter().enumerate() {
         match atom {
             Atom::Mod {
                 mod_block_idx,
+                cell_idx,
                 kind,
                 level,
                 seg,
@@ -650,7 +816,7 @@ fn build_rendered_blocks(
                                 last.hunks.append(&mut pre_hunks);
                             }
                         }
-                        last.hunks.push(hunk);
+                        last.hunks.push((*cell_idx, hunk));
                         continue;
                     }
                 }
@@ -660,7 +826,7 @@ fn build_rendered_blocks(
                         hunks.append(&mut pre_hunks);
                     }
                 }
-                hunks.push(hunk);
+                hunks.push((*cell_idx, hunk));
                 acc.push(AccBlock {
                     source_mod: Some(*mod_block_idx),
                     source_orig: None,
@@ -671,6 +837,7 @@ fn build_rendered_blocks(
             }
             Atom::Orig {
                 orig_block_idx,
+                cell_idx,
                 kind,
                 level,
                 seg,
@@ -684,11 +851,11 @@ fn build_rendered_blocks(
                     .unwrap_or(false);
 
                 if attaches_prev {
-                    acc.last_mut().unwrap().hunks.push(hunk);
+                    acc.last_mut().unwrap().hunks.push((*cell_idx, hunk));
                     continue;
                 }
 
-                // Look ahead for the next Mod atom if all remaining Orig atoms before it belong to the same orig block or attach to that next Mod block
+                // Look ahead for the next Mod atom if it attaches to that next Mod block
                 let next_mod = atoms[idx + 1..].iter().find_map(|a| match a {
                     Atom::Mod { mod_block_idx, .. } => Some(*mod_block_idx),
                     _ => None,
@@ -701,10 +868,10 @@ fn build_rendered_blocks(
                     let nm = next_mod.unwrap();
                     match pending_for_next_mod {
                         Some((p_mod, ref mut list)) if p_mod == nm => {
-                            list.push(hunk);
+                            list.push((*cell_idx, hunk));
                         }
                         _ => {
-                            pending_for_next_mod = Some((nm, vec![hunk]));
+                            pending_for_next_mod = Some((nm, vec![(*cell_idx, hunk)]));
                         }
                     }
                     continue;
@@ -712,7 +879,7 @@ fn build_rendered_blocks(
 
                 if let Some(last) = acc.last_mut() {
                     if last.source_orig == Some(*orig_block_idx) {
-                        last.hunks.push(hunk);
+                        last.hunks.push((*cell_idx, hunk));
                         continue;
                     }
                 }
@@ -721,7 +888,7 @@ fn build_rendered_blocks(
                     source_orig: Some(*orig_block_idx),
                     kind: *kind,
                     level: *level,
-                    hunks: vec![hunk],
+                    hunks: vec![(*cell_idx, hunk)],
                 });
             }
         }
@@ -729,14 +896,281 @@ fn build_rendered_blocks(
 
     acc.into_iter()
         .enumerate()
-        .map(|(id, b)| RenderedRedlineBlock {
-            id: id as u32,
-            kind: kind_to_string(b.kind),
-            level: b.level,
-            stream: stream_name.to_string(),
-            hunks: b.hunks,
+        .map(|(id, b)| {
+            let src = b
+                .source_mod
+                .and_then(|i| mod_blocks.get(i))
+                .or_else(|| b.source_orig.and_then(|i| orig_blocks.get(i)));
+
+            let num_cols = if b.kind == BlockKind::TableRow {
+                src.and_then(|sb| sb.cells.as_ref().map(|c| c.len()))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+
+            let (cells, hunks) = if b.kind == BlockKind::TableRow && num_cols > 0 {
+                let mut cell_hunks: Vec<Vec<DiffHunk>> = vec![Vec::new(); num_cols];
+                for (c_opt, h) in b.hunks {
+                    let c = c_opt.unwrap_or(0).min(num_cols - 1);
+                    cell_hunks[c].push(h);
+                }
+                let flat: Vec<DiffHunk> = cell_hunks.iter().flatten().cloned().collect();
+                (Some(cell_hunks), flat)
+            } else {
+                (None, b.hunks.into_iter().map(|(_, h)| h).collect())
+            };
+
+            RenderedRedlineBlock {
+                id: id as u32,
+                kind: kind_to_string(b.kind),
+                level: b.level,
+                stream: stream_name.to_string(),
+                hunks,
+                cells,
+                align: src.map(|s| s.align).unwrap_or(TextAlign::Left),
+                indent_left_pt: src.map(|s| s.indent_left_pt).unwrap_or(0.0),
+                first_line_indent_pt: src.map(|s| s.first_line_indent_pt).unwrap_or(0.0),
+                space_before_pt: src.map(|s| s.space_before_pt).unwrap_or(0.0),
+                space_after_pt: src.map(|s| s.space_after_pt).unwrap_or(0.0),
+                line_height_pt: src.map(|s| s.line_height_pt).unwrap_or(0.0),
+                font_size_pt: src.and_then(|s| s.font_size_pt),
+            }
         })
         .collect()
+}
+
+fn is_block_boundary(flat: &[FlatToken<'_>], idx: usize) -> bool {
+    idx == 0
+        || idx >= flat.len()
+        || flat[idx - 1].block_idx != flat[idx].block_idx
+        || flat[idx - 1].cell_idx != flat[idx].cell_idx
+}
+
+fn align_segs_to_block_boundaries(
+    mut segs: Vec<StreamSeg>,
+    orig_flat: &[FlatToken<'_>],
+    mod_flat: &[FlatToken<'_>],
+    orig_keys: &[&str],
+    mod_keys: &[&str],
+) -> Vec<StreamSeg> {
+    if segs.len() < 3 {
+        return segs;
+    }
+
+    for i in 1..segs.len() - 1 {
+        enum Kind {
+            Ins {
+                o0: usize,
+                o1: usize,
+                o2: usize,
+                m0: usize,
+                a0: usize,
+                b0: usize,
+                m2: usize,
+            },
+            Del {
+                o0: usize,
+                a0: usize,
+                b0: usize,
+                o2: usize,
+                m0: usize,
+                m1: usize,
+                m2: usize,
+            },
+        }
+        let kind = match (&segs[i - 1], &segs[i], &segs[i + 1]) {
+            (
+                StreamSeg::Equal { orig: o1, mod_: m1 },
+                StreamSeg::Insert { mod_: ins },
+                StreamSeg::Equal { orig: o2, mod_: m2 },
+            ) if !ins.is_empty() && o1.end == o2.start && m1.end == ins.start && ins.end == m2.start => {
+                Some(Kind::Ins {
+                    o0: o1.start,
+                    o1: o1.end,
+                    o2: o2.end,
+                    m0: m1.start,
+                    a0: ins.start,
+                    b0: ins.end,
+                    m2: m2.end,
+                })
+            }
+            (
+                StreamSeg::Equal { orig: o1, mod_: m1 },
+                StreamSeg::Delete { orig: del },
+                StreamSeg::Equal { orig: o2, mod_: m2 },
+            ) if !del.is_empty() && m1.end == m2.start && o1.end == del.start && del.end == o2.start => {
+                Some(Kind::Del {
+                    o0: o1.start,
+                    a0: del.start,
+                    b0: del.end,
+                    o2: o2.end,
+                    m0: m1.start,
+                    m1: m1.end,
+                    m2: m2.end,
+                })
+            }
+            _ => None,
+        };
+
+        let Some(kind) = kind else { continue };
+
+        match kind {
+            Kind::Ins {
+                o0,
+                o1,
+                o2,
+                m0,
+                a0,
+                b0,
+                m2,
+            } => {
+                let score_shift = |s: isize| -> (i32, isize) {
+                    let a = (a0 as isize + s) as usize;
+                    let b = (b0 as isize + s) as usize;
+                    let o = (o1 as isize + s) as usize;
+                    let mut sc = 0i32;
+                    if is_block_boundary(mod_flat, a) {
+                        sc += 4;
+                    }
+                    if is_block_boundary(mod_flat, b) {
+                        sc += 4;
+                    }
+                    if is_block_boundary(orig_flat, o) {
+                        sc += 2;
+                    }
+                    if o == o0 || o == o2 {
+                        sc += 1;
+                    }
+                    (sc, -s.abs())
+                };
+
+                let mut best_s = 0isize;
+                let mut best_key = score_shift(0);
+
+                let prev_len = o1 - o0;
+                for step in 1..=prev_len {
+                    if mod_keys[b0 - step] != mod_keys[a0 - step] {
+                        break;
+                    }
+                    let s = -(step as isize);
+                    let k = score_shift(s);
+                    if k > best_key {
+                        best_key = k;
+                        best_s = s;
+                    }
+                }
+
+                let next_len = o2 - o1;
+                for step in 1..=next_len {
+                    if mod_keys[a0 + step - 1] != mod_keys[b0 + step - 1] {
+                        break;
+                    }
+                    let s = step as isize;
+                    let k = score_shift(s);
+                    if k > best_key {
+                        best_key = k;
+                        best_s = s;
+                    }
+                }
+
+                if best_s != 0 && best_key.0 > score_shift(0).0 {
+                    let a = (a0 as isize + best_s) as usize;
+                    let b = (b0 as isize + best_s) as usize;
+                    let o = (o1 as isize + best_s) as usize;
+                    segs[i - 1] = StreamSeg::Equal {
+                        orig: o0..o,
+                        mod_: m0..a,
+                    };
+                    segs[i] = StreamSeg::Insert { mod_: a..b };
+                    segs[i + 1] = StreamSeg::Equal {
+                        orig: o..o2,
+                        mod_: b..m2,
+                    };
+                }
+            }
+            Kind::Del {
+                o0,
+                a0,
+                b0,
+                o2,
+                m0,
+                m1,
+                m2,
+            } => {
+                let score_shift = |s: isize| -> (i32, isize) {
+                    let a = (a0 as isize + s) as usize;
+                    let b = (b0 as isize + s) as usize;
+                    let m = (m1 as isize + s) as usize;
+                    let mut sc = 0i32;
+                    if is_block_boundary(orig_flat, a) {
+                        sc += 4;
+                    }
+                    if is_block_boundary(orig_flat, b) {
+                        sc += 4;
+                    }
+                    if is_block_boundary(mod_flat, m) {
+                        sc += 2;
+                    }
+                    if m == m0 || m == m2 {
+                        sc += 1;
+                    }
+                    (sc, -s.abs())
+                };
+
+                let mut best_s = 0isize;
+                let mut best_key = score_shift(0);
+
+                let prev_len = m1 - m0;
+                for step in 1..=prev_len {
+                    if orig_keys[b0 - step] != orig_keys[a0 - step] {
+                        break;
+                    }
+                    let s = -(step as isize);
+                    let k = score_shift(s);
+                    if k > best_key {
+                        best_key = k;
+                        best_s = s;
+                    }
+                }
+
+                let next_len = m2 - m1;
+                for step in 1..=next_len {
+                    if orig_keys[a0 + step - 1] != orig_keys[b0 + step - 1] {
+                        break;
+                    }
+                    let s = step as isize;
+                    let k = score_shift(s);
+                    if k > best_key {
+                        best_key = k;
+                        best_s = s;
+                    }
+                }
+
+                if best_s != 0 && best_key.0 > score_shift(0).0 {
+                    let a = (a0 as isize + best_s) as usize;
+                    let b = (b0 as isize + best_s) as usize;
+                    let m = (m1 as isize + best_s) as usize;
+                    segs[i - 1] = StreamSeg::Equal {
+                        orig: o0..a,
+                        mod_: m0..m,
+                    };
+                    segs[i] = StreamSeg::Delete { orig: a..b };
+                    segs[i + 1] = StreamSeg::Equal {
+                        orig: b..o2,
+                        mod_: m..m2,
+                    };
+                }
+            }
+        }
+    }
+
+    segs.retain(|s| match s {
+        StreamSeg::Equal { orig, .. } | StreamSeg::Delete { orig } => !orig.is_empty(),
+        StreamSeg::Insert { mod_ } => !mod_.is_empty(),
+        _ => true,
+    });
+    segs
 }
 
 fn diff_stream(
@@ -787,7 +1221,9 @@ fn diff_stream(
         }
     }
 
-    let (final_segs, moves) = detect_moves(raw_segs, &orig_keys, &mod_keys, next_move_id);
+    let aligned_segs =
+        align_segs_to_block_boundaries(raw_segs, &orig_flat, &mod_flat, &orig_keys, &mod_keys);
+    let (final_segs, moves) = detect_moves(aligned_segs, &orig_keys, &mod_keys, next_move_id);
 
     let mut hunks = Vec::with_capacity(final_segs.len());
     let mut insertions = 0u32;
@@ -803,7 +1239,14 @@ fn diff_stream(
         hunks.push(h);
     }
 
-    let rendered_blocks = build_rendered_blocks(&final_segs, &orig_flat, &mod_flat, stream_name);
+    let rendered_blocks = build_rendered_blocks(
+        &final_segs,
+        orig_blocks,
+        mod_blocks,
+        &orig_flat,
+        &mod_flat,
+        stream_name,
+    );
 
     (
         hunks,
@@ -1102,6 +1545,11 @@ pub fn compare_canonical_docs(orig: &CanonicalDoc, modified: &CanonicalDoc) -> P
 
     let page_map = build_page_map(orig, modified);
 
+    let typography = modified
+        .typography
+        .clone()
+        .or_else(|| orig.typography.clone());
+
     PdfCompareOutput {
         orig_tokens: orig_body_cnt + orig_foot_cnt,
         mod_tokens: mod_body_cnt + mod_foot_cnt,
@@ -1115,13 +1563,14 @@ pub fn compare_canonical_docs(orig: &CanonicalDoc, modified: &CanonicalDoc) -> P
         page_map,
         body_blocks,
         footnote_blocks,
+        typography,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{make_tokens_for_text, BoxRect, TokenSource};
+    use crate::ir::{make_tokens_for_text, make_tokens_for_text_with_font, BoxRect, DocTypography, TokenSource};
 
     fn para_block(id: u32, page: u32, text: &str) -> IrBlock {
         IrBlock {
@@ -1146,6 +1595,13 @@ mod tests {
                 1.0,
             ),
             page,
+            align: TextAlign::Left,
+            indent_left_pt: 0.0,
+            first_line_indent_pt: 0.0,
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            line_height_pt: 0.0,
+            font_size_pt: None,
         }
     }
 
@@ -1169,6 +1625,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 0,
+            typography: None,
         };
         let modified = CanonicalDoc {
             source_kind: DocKind::Pdf,
@@ -1188,6 +1645,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 0,
+            typography: None,
         };
 
         let out = compare_canonical_docs(&orig, &modified);
@@ -1244,6 +1702,13 @@ mod tests {
                         1.0,
                     ),
                     page: 1,
+                    align: TextAlign::Center,
+                    indent_left_pt: 0.0,
+                    first_line_indent_pt: 0.0,
+                    space_before_pt: 0.0,
+                    space_after_pt: 12.0,
+                    line_height_pt: 16.0,
+                    font_size_pt: Some(14.0),
                 },
                 para_block(
                     1,
@@ -1260,6 +1725,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 0,
+            typography: None,
         };
         let modified = CanonicalDoc {
             source_kind: DocKind::Pdf,
@@ -1281,6 +1747,13 @@ mod tests {
                         1.0,
                     ),
                     page: 1,
+                    align: TextAlign::Center,
+                    indent_left_pt: 0.0,
+                    first_line_indent_pt: 0.0,
+                    space_before_pt: 0.0,
+                    space_after_pt: 12.0,
+                    line_height_pt: 16.0,
+                    font_size_pt: Some(14.0),
                 },
                 para_block(
                     1,
@@ -1296,6 +1769,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 0,
+            typography: None,
         };
 
         let out = compare_canonical_docs(&orig, &modified);
@@ -1305,6 +1779,8 @@ mod tests {
         assert_eq!(out.counts.deletions, 7);
         assert_eq!(out.counts.insertions, 0);
         assert_eq!(out.body_blocks[0].kind, "Heading");
+        assert_eq!(out.body_blocks[0].align, TextAlign::Center);
+        assert_eq!(out.body_blocks[0].font_size_pt, Some(14.0));
         assert_eq!(out.body_blocks[0].stream, "body");
         assert!(out
             .body_blocks
@@ -1321,6 +1797,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 0,
+            typography: None,
         };
         assert!(build_page_map(&empty, &empty).is_empty());
 
@@ -1331,6 +1808,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 4,
+            typography: None,
         };
         let pdf_2p = CanonicalDoc {
             source_kind: DocKind::Pdf,
@@ -1342,6 +1820,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 8,
+            typography: None,
         };
         let pm = build_page_map(&docx, &pdf_2p);
         assert_eq!(pm.len(), 2);
@@ -1355,6 +1834,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 4,
+            typography: None,
         };
         let pm_del = build_page_map(&pdf_2p, &pdf_1p);
         assert_eq!(pm_del.len(), 2);
@@ -1371,6 +1851,7 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 0,
+            typography: None,
         };
         let modified = CanonicalDoc {
             source_kind: DocKind::Pdf,
@@ -1379,9 +1860,222 @@ mod tests {
             footnote_blocks: Vec::new(),
             stripped_margins: 0,
             raw_tokens: 0,
+            typography: None,
         };
         let out = compare_canonical_docs(&orig, &modified);
         assert_eq!(out.counts.deletions, 2); // "$" and "."
         assert_eq!(out.counts.insertions, 2); // "£" and ","
+    }
+
+    #[test]
+    fn hunk_runs_preserve_inline_bold_and_concatenate_exactly_to_hunk_text() {
+        let mut toks = make_tokens_for_text_with_font(
+            "this \"",
+            1,
+            None,
+            11.0,
+            false,
+            false,
+            Some("Arial"),
+            TokenSource::NativePdf,
+            1.0,
+        );
+        toks.extend(make_tokens_for_text_with_font(
+            "End User",
+            1,
+            None,
+            11.0,
+            true,
+            false,
+            Some("Arial"),
+            TokenSource::NativePdf,
+            1.0,
+        ));
+        toks.extend(make_tokens_for_text_with_font(
+            "\" means any party.",
+            1,
+            None,
+            11.0,
+            false,
+            false,
+            Some("Arial"),
+            TokenSource::NativePdf,
+            1.0,
+        ));
+        let block = IrBlock {
+            id: 0,
+            kind: BlockKind::Paragraph,
+            level: None,
+            cells: None,
+            tokens: toks,
+            page: 1,
+            align: TextAlign::Left,
+            indent_left_pt: 36.0,
+            first_line_indent_pt: 0.0,
+            space_before_pt: 0.0,
+            space_after_pt: 11.0,
+            line_height_pt: 13.0,
+            font_size_pt: Some(11.0),
+        };
+        let doc = CanonicalDoc {
+            source_kind: DocKind::Pdf,
+            page_count: 1,
+            body_blocks: vec![block],
+            footnote_blocks: Vec::new(),
+            stripped_margins: 0,
+            raw_tokens: 8,
+            typography: Some(DocTypography {
+                body_font_family: "Arial".to_string(),
+                ..DocTypography::default()
+            }),
+        };
+        let out = compare_canonical_docs(&doc, &doc);
+        assert_eq!(out.typography.as_ref().unwrap().body_font_family, "Arial");
+        let hunk = &out.body_blocks[0].hunks[0];
+        let joined: String = hunk.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(joined, hunk.text);
+        assert!(hunk.runs.iter().any(|r| r.bold && r.text.contains("End User")));
+        assert!(hunk.runs.iter().any(|r| !r.bold && r.text.contains("means")));
+    }
+
+    #[test]
+    fn table_row_preserves_multi_column_cells_and_deletions_in_rendered_block() {
+        let make_row = |col2: &str| IrBlock {
+            id: 0,
+            kind: BlockKind::TableRow,
+            level: None,
+            cells: Some(vec![
+                make_tokens_for_text("Term", 1, None, 11.0, true, false, TokenSource::NativePdf, 1.0),
+                make_tokens_for_text(col2, 1, None, 11.0, false, false, TokenSource::NativePdf, 1.0),
+            ]),
+            tokens: make_tokens_for_text(&format!("Term {col2}"), 1, None, 11.0, false, false, TokenSource::NativePdf, 1.0),
+            page: 1,
+            align: TextAlign::Left,
+            indent_left_pt: 0.0,
+            first_line_indent_pt: 0.0,
+            space_before_pt: 0.0,
+            space_after_pt: 6.0,
+            line_height_pt: 14.0,
+            font_size_pt: Some(11.0),
+        };
+        let orig = CanonicalDoc {
+            source_kind: DocKind::Pdf,
+            page_count: 1,
+            body_blocks: vec![make_row("Thirty days.")],
+            footnote_blocks: Vec::new(),
+            stripped_margins: 0,
+            raw_tokens: 4,
+            typography: None,
+        };
+        let modified = CanonicalDoc {
+            source_kind: DocKind::Pdf,
+            page_count: 1,
+            body_blocks: vec![make_row("Fifteen days.")],
+            footnote_blocks: Vec::new(),
+            stripped_margins: 0,
+            raw_tokens: 4,
+            typography: None,
+        };
+        let out = compare_canonical_docs(&orig, &modified);
+        let row = &out.body_blocks[0];
+        let cells = row.cells.as_ref().expect("TableRow must keep multi-column cells");
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0][0].text, "Term");
+        assert!(cells[1].iter().any(|h| h.op == "delete" && h.text == "Thirty"));
+        assert!(cells[1].iter().any(|h| h.op == "insert" && h.text == "Fifteen"));
+        let flat_from_cells: Vec<&DiffHunk> = cells.iter().flatten().collect();
+        assert_eq!(flat_from_cells.len(), row.hunks.len());
+    }
+
+    #[test]
+    fn inserted_quoted_definition_aligns_to_block_boundary_without_stray_quote() {
+        let make_def = |txt: &str| IrBlock {
+            id: 0,
+            kind: BlockKind::Paragraph,
+            level: None,
+            cells: None,
+            tokens: make_tokens_for_text(txt, 1, None, 11.0, false, false, TokenSource::NativePdf, 1.0),
+            page: 1,
+            align: TextAlign::Left,
+            indent_left_pt: 36.0,
+            first_line_indent_pt: 0.0,
+            space_before_pt: 0.0,
+            space_after_pt: 11.0,
+            line_height_pt: 13.0,
+            font_size_pt: Some(11.0),
+        };
+        let orig = CanonicalDoc {
+            source_kind: DocKind::Pdf,
+            page_count: 1,
+            body_blocks: vec![
+                make_def("\"End User\" means any customer."),
+            ],
+            footnote_blocks: Vec::new(),
+            stripped_margins: 0,
+            raw_tokens: 8,
+            typography: None,
+        };
+        let modified = CanonicalDoc {
+            source_kind: DocKind::Pdf,
+            page_count: 1,
+            body_blocks: vec![
+                make_def("\"Contract Year\" means twelve months."),
+                make_def("\"End User\" means any customer."),
+            ],
+            footnote_blocks: Vec::new(),
+            stripped_margins: 0,
+            raw_tokens: 16,
+            typography: None,
+        };
+        let out = compare_canonical_docs(&orig, &modified);
+        assert_eq!(out.body_blocks.len(), 2);
+        assert_eq!(out.body_blocks[0].hunks.len(), 1);
+        assert_eq!(out.body_blocks[0].hunks[0].op, "insert");
+        assert!(out.body_blocks[0].hunks[0].text.starts_with("\"Contract Year\""));
+        assert_eq!(out.body_blocks[1].hunks.len(), 1);
+        assert_eq!(out.body_blocks[1].hunks[0].op, "equal");
+        assert_eq!(out.body_blocks[1].hunks[0].text, "\"End User\" means any customer.");
+    }
+
+    #[test]
+    fn quote_spacing_avoids_interior_spaces_in_runs_and_text() {
+        let block = IrBlock {
+            id: 0,
+            kind: BlockKind::Paragraph,
+            level: None,
+            cells: None,
+            tokens: make_tokens_for_text(
+                "THIS MASTER SERVICES AGREEMENT (this \"Agreement\") and \"End User\" \"Fees\" apply.",
+                1,
+                None,
+                11.0,
+                false,
+                false,
+                TokenSource::NativePdf,
+                1.0,
+            ),
+            page: 1,
+            align: TextAlign::Left,
+            indent_left_pt: 0.0,
+            first_line_indent_pt: 0.0,
+            space_before_pt: 0.0,
+            space_after_pt: 11.0,
+            line_height_pt: 13.0,
+            font_size_pt: Some(11.0),
+        };
+        let doc = CanonicalDoc {
+            source_kind: DocKind::Pdf,
+            page_count: 1,
+            body_blocks: vec![block],
+            footnote_blocks: Vec::new(),
+            stripped_margins: 0,
+            raw_tokens: 20,
+            typography: None,
+        };
+        let out = compare_canonical_docs(&doc, &doc);
+        let text = &out.body_blocks[0].hunks[0].text;
+        assert!(text.contains("(this \"Agreement\")"), "got: {text}");
+        assert!(text.contains("\"End User\""), "got: {text}");
+        assert!(text.contains("\"Fees\""), "got: {text}");
     }
 }
