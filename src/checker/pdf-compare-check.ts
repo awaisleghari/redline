@@ -1064,7 +1064,10 @@ export async function checkAnnotatedOriginalPdf(input: AnnotatedPdfCheckInput): 
         const isHighlightColor =
           isNearColour(s.color, '5585FF', 4) ||
           isNearColour(s.color, 'FF5A5C', 4) ||
-          isNearColour(s.color, 'D97706', 4);
+          isNearColour(s.color, 'D97706', 4) ||
+          isNearColour(s.color, '0000FF', 4) ||
+          isNearColour(s.color, 'FF0000', 4) ||
+          isNearColour(s.color, '008000', 4);
         if (isHighlightColor) stampedBoxes += 1;
         if (isNearColour(s.color, 'D97706', 4)) amberBoxes += 1;
       }

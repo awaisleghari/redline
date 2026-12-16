@@ -364,7 +364,7 @@ function numberChanges(master: HTMLElement): number {
 /** The viewer's own few rules inside the sealed root. They come after the document's, and win where both speak. */
 const VIEW_CSS = `
 :host { all: initial; display: block; contain: layout style; }
-.${ROOT_CLASS} { display: block; position: relative; overflow: clip; contain: layout paint; }
+.${ROOT_CLASS} { display: block; position: relative; overflow: visible; contain: layout style; }
 .page-staging { position: absolute !important; left: -9999px !important; top: 0 !important; visibility: hidden !important; }
 .page-container { display: flex !important; flex-direction: column !important; align-items: center !important; gap: 0 !important; padding: 0 !important; margin: 0 !important; background: transparent !important; min-height: 0 !important; }
 .page-box { flex: none; zoom: var(--rl-zoom, 1); border-radius: 2px; box-shadow: 0 1px 2px rgba(0,0,0,0.3), 0 14px 40px rgba(0,0,0,0.34) !important; }
@@ -512,13 +512,14 @@ export function clear(host: HTMLElement): void {
 /** Where the changes and pages are to be looked for: the sealed root, once there is one. */
 export const contentOf = (host: HTMLElement): ParentNode => host.shadowRoot ?? host;
 
-/** Pages are shown at their real size, and smaller where the viewer is narrower than a page. */
-export function fit(host: HTMLElement): void {
+/** Pages are shown at their real size, scaled by user zoom and shrunk where the viewer is narrower than a page. */
+export function fit(host: HTMLElement, userZoom = 1): void {
   const boxes = pageBoxes(contentOf(host));
   if (!boxes.length || !host.clientWidth) return;
   const now = Number(host.style.getPropertyValue('--rl-zoom')) || 1;
   const widest = Math.max(...boxes.map((box) => box.offsetWidth)) / now;
-  const zoom = Math.min(1, host.clientWidth / widest);
+  const base = Math.min(1, host.clientWidth / widest);
+  const zoom = Math.max(0.4, Math.min(2.5, base * userZoom));
   host.style.setProperty('--rl-zoom', zoom.toFixed(4));
 }
 

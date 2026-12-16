@@ -31,6 +31,58 @@ pub enum BlockKind {
     TableRow,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StyledRun {
+    pub text: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub font_family: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocTypography {
+    pub page_width_pt: f32,
+    pub page_height_pt: f32,
+    pub margin_left_pt: f32,
+    pub margin_right_pt: f32,
+    pub margin_top_pt: f32,
+    pub margin_bottom_pt: f32,
+    pub body_font_family: String,
+    pub body_font_size_pt: f32,
+    pub body_line_height_pt: f32,
+}
+
+impl Default for DocTypography {
+    fn default() -> Self {
+        Self {
+            page_width_pt: 612.0,
+            page_height_pt: 792.0,
+            margin_left_pt: 72.0,
+            margin_right_pt: 72.0,
+            margin_top_pt: 72.0,
+            margin_bottom_pt: 72.0,
+            body_font_family: "Times New Roman".to_string(),
+            body_font_size_pt: 11.0,
+            body_line_height_pt: 14.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IrToken {
     pub raw: String,
@@ -46,6 +98,8 @@ pub struct IrToken {
     pub caps: bool,
     pub source: TokenSource,
     pub confidence: f32,
+    #[serde(default)]
+    pub font_family: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,6 +112,20 @@ pub struct IrBlock {
     pub cells: Option<Vec<Vec<IrToken>>>,
     pub tokens: Vec<IrToken>,
     pub page: u32,
+    #[serde(default)]
+    pub align: TextAlign,
+    #[serde(default)]
+    pub indent_left_pt: f32,
+    #[serde(default)]
+    pub first_line_indent_pt: f32,
+    #[serde(default)]
+    pub space_before_pt: f32,
+    #[serde(default)]
+    pub space_after_pt: f32,
+    #[serde(default)]
+    pub line_height_pt: f32,
+    #[serde(default)]
+    pub font_size_pt: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,6 +136,8 @@ pub struct CanonicalDoc {
     pub footnote_blocks: Vec<IrBlock>,
     pub stripped_margins: u32,
     pub raw_tokens: u32,
+    #[serde(default)]
+    pub typography: Option<DocTypography>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +208,8 @@ pub struct DiffHunk {
     pub token_count: u32,
     pub orig_boxes: Vec<PageBox>,
     pub mod_boxes: Vec<PageBox>,
+    #[serde(default)]
+    pub runs: Vec<StyledRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +229,22 @@ pub struct RenderedRedlineBlock {
     pub level: Option<u8>,
     pub stream: String,
     pub hunks: Vec<DiffHunk>,
+    #[serde(default)]
+    pub cells: Option<Vec<Vec<DiffHunk>>>,
+    #[serde(default)]
+    pub align: TextAlign,
+    #[serde(default)]
+    pub indent_left_pt: f32,
+    #[serde(default)]
+    pub first_line_indent_pt: f32,
+    #[serde(default)]
+    pub space_before_pt: f32,
+    #[serde(default)]
+    pub space_after_pt: f32,
+    #[serde(default)]
+    pub line_height_pt: f32,
+    #[serde(default)]
+    pub font_size_pt: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +257,8 @@ pub struct PdfCompareOutput {
     pub page_map: Vec<PageMatch>,
     pub body_blocks: Vec<RenderedRedlineBlock>,
     pub footnote_blocks: Vec<RenderedRedlineBlock>,
+    #[serde(default)]
+    pub typography: Option<DocTypography>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -388,6 +478,136 @@ pub fn is_all_caps_word(tok: &str) -> bool {
     alpha_count >= 2
 }
 
+fn strip_subset_prefix(raw_font: &str) -> &str {
+    let trimmed = raw_font.trim().trim_start_matches('/');
+    if let Some((prefix, rest)) = trimmed.split_once('+') {
+        if prefix.len() == 6 && prefix.chars().all(|c| c.is_ascii_uppercase()) {
+            return rest;
+        }
+    }
+    trimmed
+}
+
+pub fn font_implies_bold(raw_font: &str) -> bool {
+    let base = strip_subset_prefix(raw_font).to_ascii_lowercase();
+    base.contains("bold")
+        || base.contains("black")
+        || base.contains("heavy")
+        || base.contains("demi")
+        || base.contains("semibold")
+        || base.ends_with("-b")
+        || base.ends_with("-bd")
+        || base.contains("-bd,")
+}
+
+pub fn font_implies_italic(raw_font: &str) -> bool {
+    let base = strip_subset_prefix(raw_font).to_ascii_lowercase();
+    base.contains("italic")
+        || base.contains("oblique")
+        || base.contains("slant")
+        || base.ends_with("-i")
+        || base.ends_with("-o")
+        || base.ends_with("-it")
+}
+
+pub fn normalize_pdf_font_family(raw_font: &str) -> String {
+    let stripped = strip_subset_prefix(raw_font);
+    let compact: String = stripped
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    if compact.is_empty() {
+        return "Times New Roman".to_string();
+    }
+    if compact.contains("arial")
+        || compact.contains("helvetica")
+        || compact.contains("arimo")
+        || compact.contains("liberationsans")
+        || compact.contains("nimbussan")
+    {
+        return "Arial".to_string();
+    }
+    if compact.contains("calibri") || compact.contains("carlito") {
+        return "Calibri".to_string();
+    }
+    if compact.contains("cambria") || compact.contains("caladea") {
+        return "Cambria".to_string();
+    }
+    if compact.contains("timesnewroman")
+        || compact.starts_with("times")
+        || compact.contains("liberationserif")
+        || compact.contains("nimbusrom")
+        || compact.contains("tinos")
+    {
+        return "Times New Roman".to_string();
+    }
+    if compact.contains("georgia") || compact.contains("gelasio") {
+        return "Georgia".to_string();
+    }
+    if compact.contains("garamond") {
+        return "Garamond".to_string();
+    }
+    if compact.contains("palatino") || compact.contains("bookantiqua") {
+        return "Palatino".to_string();
+    }
+    if compact.contains("century") {
+        return "Century Schoolbook".to_string();
+    }
+    if compact.contains("verdana") {
+        return "Verdana".to_string();
+    }
+    if compact.contains("tahoma") {
+        return "Tahoma".to_string();
+    }
+    if compact.contains("segoeui") {
+        return "Segoe UI".to_string();
+    }
+    if compact.contains("trebuchet") {
+        return "Trebuchet MS".to_string();
+    }
+    if compact.contains("aptos") {
+        return "Aptos".to_string();
+    }
+    if compact.contains("bookman") {
+        return "Bookman Old Style".to_string();
+    }
+    if compact.contains("baskerville") {
+        return "Baskerville Old Face".to_string();
+    }
+    if compact.contains("lucidasans") {
+        return "Lucida Sans".to_string();
+    }
+    if compact.contains("gillsans") {
+        return "Gill Sans".to_string();
+    }
+    if compact.contains("courier")
+        || compact.contains("consolas")
+        || compact.contains("liberationmono")
+        || compact.contains("cousine")
+        || compact.contains("mono")
+        || compact.contains("console")
+    {
+        return "Courier New".to_string();
+    }
+    if compact.contains("sans")
+        || compact.contains("gothic")
+        || compact.contains("grotesk")
+        || compact.contains("inter")
+        || compact.contains("roboto")
+        || compact.contains("lato")
+        || compact.contains("avenir")
+        || compact.contains("myriad")
+        || compact.contains("frutiger")
+        || compact.contains("futura")
+        || compact.contains("univers")
+        || compact.contains("proxima")
+    {
+        return "Arial".to_string();
+    }
+    "Times New Roman".to_string()
+}
+
 pub fn make_tokens_for_text(
     text: &str,
     page: u32,
@@ -398,8 +618,24 @@ pub fn make_tokens_for_text(
     source: TokenSource,
     confidence: f32,
 ) -> Vec<IrToken> {
+    make_tokens_for_text_with_font(text, page, bbox, font_size, bold, italic, None, source, confidence)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn make_tokens_for_text_with_font(
+    text: &str,
+    page: u32,
+    bbox: Option<&BoxRect>,
+    font_size: f32,
+    bold: bool,
+    italic: bool,
+    font_family: Option<&str>,
+    source: TokenSource,
+    confidence: f32,
+) -> Vec<IrToken> {
     let cleaned = normalize_token_text(text);
     let total_chars = cleaned.len().max(1) as f32;
+    let fam = font_family.map(|s| s.to_string());
     split_legal_tokens_normalized(&cleaned)
         .into_iter()
         .map(|(s, e, raw)| {
@@ -428,7 +664,29 @@ pub fn make_tokens_for_text(
                 caps,
                 source,
                 confidence,
+                font_family: fam.clone(),
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_pdf_base_fonts_and_bold_italic_flags() {
+        assert_eq!(normalize_pdf_font_family("BCDEEE+ArialMT"), "Arial");
+        assert_eq!(normalize_pdf_font_family("BCDFEE+Arial-BoldMT"), "Arial");
+        assert!(font_implies_bold("BCDFEE+Arial-BoldMT"));
+        assert!(!font_implies_italic("BCDFEE+Arial-BoldMT"));
+        assert_eq!(normalize_pdf_font_family("XYZABC+TimesNewRomanPS-BoldItalicMT"), "Times New Roman");
+        assert!(font_implies_bold("XYZABC+TimesNewRomanPS-BoldItalicMT"));
+        assert!(font_implies_italic("XYZABC+TimesNewRomanPS-BoldItalicMT"));
+        assert_eq!(normalize_pdf_font_family("AAAAAA+Calibri"), "Calibri");
+        assert!(!font_implies_bold("Cambria"));
+        assert!(!font_implies_bold("BookAntiqua"));
+        assert_eq!(normalize_pdf_font_family("Roboto-Regular"), "Arial");
+        assert_eq!(normalize_pdf_font_family("CourierNewPSMT"), "Courier New");
+    }
 }

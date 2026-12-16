@@ -618,4 +618,46 @@ describe('docxToCanonicalIr and PdfCompareClient', () => {
     await expect(msgErrPromise).rejects.toThrow(/unreadable/i);
     await expect(client.analyzePdf(new Uint8Array([3]))).rejects.toThrow('respawn failed');
   });
+
+  it('extracts_typography_page_geometry_alignment_and_indents', async () => {
+    const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="${W_NS}">
+  <w:docDefaults>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+</w:styles>`;
+
+    const documentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="${W_NS}">
+  <w:body>
+    <w:p>
+      <w:pPr><w:jc w:val="center"/></w:pPr>
+      <w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr><w:t>MASTER SERVICES AGREEMENT</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>
+      <w:r><w:t>(a) Indented sub-clause.</w:t></w:r>
+    </w:p>
+    <w:sectPr>
+      <w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+    const bytes = await makeZip({
+      'word/styles.xml': stylesXml,
+      'word/document.xml': documentXml,
+    });
+    const ir = await docxToCanonicalIr(bytes);
+    expect(ir.typography?.body_font_family).toBe('Arial');
+    expect(ir.typography?.body_font_size_pt).toBe(11);
+    expect(ir.typography?.page_width_pt).toBe(612);
+    expect(ir.typography?.margin_left_pt).toBe(72);
+    expect(ir.body_blocks[0]?.align).toBe('center');
+    expect(ir.body_blocks[0]?.font_size_pt).toBe(14);
+    expect(ir.body_blocks[1]?.indent_left_pt).toBe(36);
+    expect(ir.body_blocks[1]?.first_line_indent_pt).toBe(-18);
+  });
 });

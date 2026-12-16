@@ -1,12 +1,14 @@
 use crate::ir::{
-    is_standalone_page_number, make_tokens_for_text, normalize_margin_signature,
-    normalize_token_text, BlockKind, BoxRect, CanonicalDoc, DocKind, IrBlock, IrToken,
-    OcrPageNeed, OcrReason, PageFingerprint, PdfAnalysis, TokenSource,
+    is_standalone_page_number, make_tokens_for_text_with_font, normalize_margin_signature,
+    normalize_pdf_font_family, normalize_token_text, BlockKind, BoxRect, CanonicalDoc, DocKind,
+    DocTypography, IrBlock, IrToken, OcrPageNeed, OcrReason, PageFingerprint, PdfAnalysis,
+    TextAlign, TokenSource,
 };
 use crate::layout_reconstruct::{
     bbox_top_left, dehyphenate_or_space_join, ends_hard_sentence, ends_incomplete_clause,
     extract_borderless_two_col_definition_rows, extract_lower_third_footnote_rules,
-    group_items_into_lines, is_footnote_line, looks_like_clause_or_list_start,
+    group_items_into_lines, is_footnote_line, line_to_span_from_items,
+    looks_like_clause_or_list_start, looks_like_definition_start,
     starts_with_footnote_digit_marker, tokenize_line_spans, LineSpan, VisualLine,
 };
 use lopdf::content::Content;
@@ -1031,6 +1033,7 @@ fn detect_column_gutter(page_items: &[TextItem], indices: &[usize], page_w: f32)
     while x <= max_x {
         let mut left_ys: HashSet<i32> = HashSet::new();
         let mut right_ys: HashSet<i32> = HashSet::new();
+        let mut right_min_x_by_band: HashMap<i32, f32> = HashMap::new();
         let mut crossing = 0usize;
         for &i in indices {
             let it = &page_items[i];
@@ -1044,15 +1047,42 @@ fn detect_column_gutter(page_items: &[TextItem], indices: &[usize], page_w: f32)
                 left_ys.insert(y_band);
             } else if x0 >= x + 7.0 {
                 right_ys.insert(y_band);
+                right_min_x_by_band
+                    .entry(y_band)
+                    .and_modify(|m| *m = m.min(x0))
+                    .or_insert(x0);
             } else {
                 crossing += 1;
             }
         }
-        let overlap_bands = left_ys.intersection(&right_ys).count();
-        if overlap_bands >= 3 && left_ys.len() >= 4 && right_ys.len() >= 4 && crossing <= 2 {
-            let score = (overlap_bands as isize) * 10 - (crossing as isize) * 20;
-            if best.map(|(_, bs)| score > bs).unwrap_or(true) {
-                best = Some((x, score));
+        let overlap_bands: Vec<i32> = left_ys.intersection(&right_ys).copied().collect();
+        let overlap_count = overlap_bands.len();
+        let max_side_bands = left_ys.len().max(right_ys.len());
+        if overlap_count >= 3
+            && left_ys.len() >= 4
+            && right_ys.len() >= 4
+            && crossing <= 2
+            && overlap_count * 10 >= max_side_bands * 3
+        {
+            let right_starts: Vec<f32> = overlap_bands
+                .iter()
+                .filter_map(|b| right_min_x_by_band.get(b).copied())
+                .collect();
+            let aligned_right = right_starts
+                .iter()
+                .map(|&anchor| {
+                    right_starts
+                        .iter()
+                        .filter(|&&rx| (rx - anchor).abs() <= 14.0)
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            if aligned_right >= 3 && aligned_right * 10 >= overlap_count * 7 {
+                let score = (overlap_count as isize) * 10 - (crossing as isize) * 20;
+                if best.map(|(_, bs)| score > bs).unwrap_or(true) {
+                    best = Some((x, score));
+                }
             }
         }
         x += step;
@@ -1255,6 +1285,138 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
         }
     }
 
+    let mut table_page_set: BTreeSet<u32> = BTreeSet::new();
+    let mut multi_column_set: BTreeSet<u32> = BTreeSet::new();
+
+    // Compute document-wide typography (page size, font family, margins, line height) from non-margin digital content.
+    let doc_typography = {
+        let mut size_counts: HashMap<(i32, i32), usize> = HashMap::new();
+        for p in 1..=proc.page_count {
+            if ocr_page_set.contains(&p) || items_by_page.get(&p).is_none() {
+                continue;
+            }
+            if let Some(&(w, h)) = page_sizes.get((p - 1) as usize) {
+                *size_counts
+                    .entry((w.round() as i32, h.round() as i32))
+                    .or_insert(0) += 1;
+            }
+        }
+        let (page_width_pt, page_height_pt) = size_counts
+            .into_iter()
+            .max_by_key(|&(_, cnt)| cnt)
+            .map(|((w, h), _)| ((w as f32).max(200.0), (h as f32).max(200.0)))
+            .unwrap_or_else(|| page_sizes.first().copied().unwrap_or((612.0, 792.0)));
+
+        let mut fam_weights: HashMap<String, usize> = HashMap::new();
+        let mut body_fs_samples: Vec<f32> = Vec::new();
+        let mut left_margin_samples: Vec<f32> = Vec::new();
+        let mut right_margin_samples: Vec<f32> = Vec::new();
+        let mut top_margin_samples: Vec<f32> = Vec::new();
+        let mut bottom_margin_samples: Vec<f32> = Vec::new();
+        let mut line_step_samples: Vec<f32> = Vec::new();
+
+        for p in 1..=proc.page_count {
+            if ocr_page_set.contains(&p) {
+                continue;
+            }
+            let Some(pitems) = items_by_page.get(&p) else {
+                continue;
+            };
+            let (pw, ph) = page_sizes
+                .get((p - 1) as usize)
+                .copied()
+                .unwrap_or((page_width_pt, page_height_pt));
+            let active_idx: Vec<usize> = (0..pitems.len())
+                .filter(|i| !stripped_item_keys.contains(&(p, *i)))
+                .collect();
+            for &i in &active_idx {
+                let it = &pitems[i];
+                let chs = it.text.trim().chars().count();
+                if chs == 0 {
+                    continue;
+                }
+                if it.font_size >= 6.0 && it.font_size <= 36.0 {
+                    let norm_fam = normalize_pdf_font_family(&it.font);
+                    *fam_weights.entry(norm_fam).or_insert(0) += chs;
+                    body_fs_samples.push(it.font_size);
+                }
+            }
+            let plines = group_items_into_lines(pitems, &active_idx, ph);
+            if let Some(first) = plines.first() {
+                if first.y_top >= 18.0 && first.y_top <= 144.0 {
+                    top_margin_samples.push(first.y_top);
+                }
+            }
+            if let Some(last) = plines.last() {
+                if last.y_bottom >= ph * 0.72 {
+                    let bm = (ph - last.y_bottom).max(0.0);
+                    if bm <= 144.0 {
+                        bottom_margin_samples.push(bm);
+                    }
+                }
+            }
+            for l in &plines {
+                let lw = l.x_right - l.x_left;
+                if lw >= pw * 0.25 && l.x_left <= pw * 0.28 {
+                    left_margin_samples.push(l.x_left);
+                }
+                if lw >= pw * 0.35 && l.x_right >= pw * 0.68 {
+                    right_margin_samples.push((pw - l.x_right).max(0.0));
+                }
+            }
+            for win in plines.windows(2) {
+                let gap = win[1].y_top - win[0].y_bottom;
+                let step = win[1].y_top - win[0].y_top;
+                if gap >= -2.0 && gap <= body_font_size * 0.65 && step >= 6.0 && step <= 32.0 {
+                    line_step_samples.push(step);
+                }
+            }
+        }
+
+        let pct = |vals: &mut Vec<f32>, p_frac: f32, fallback: f32| -> f32 {
+            if vals.is_empty() {
+                return fallback;
+            }
+            vals.sort_by(|a, b| a.total_cmp(b));
+            let idx = ((vals.len() - 1) as f32 * p_frac).round() as usize;
+            vals[idx.min(vals.len() - 1)]
+        };
+
+        let body_font_family = fam_weights
+            .into_iter()
+            .max_by_key(|&(_, w)| w)
+            .map(|(f, _)| f)
+            .unwrap_or_else(|| "Times New Roman".to_string());
+        let body_font_size_pt = if !body_fs_samples.is_empty() {
+            let raw = pct(&mut body_fs_samples, 0.5, body_font_size);
+            ((raw * 2.0).round() / 2.0).clamp(7.0, 28.0)
+        } else {
+            body_font_size.clamp(7.0, 28.0)
+        };
+        let margin_left_pt = pct(&mut left_margin_samples, 0.10, 72.0).clamp(36.0, 120.0);
+        let margin_right_pt = pct(&mut right_margin_samples, 0.10, 72.0).clamp(36.0, 120.0);
+        let margin_top_pt = pct(&mut top_margin_samples, 0.50, 72.0).clamp(36.0, 108.0);
+        let margin_bottom_pt = pct(&mut bottom_margin_samples, 0.50, 72.0).clamp(36.0, 108.0);
+        let body_line_height_pt = if !line_step_samples.is_empty() {
+            pct(&mut line_step_samples, 0.50, body_font_size_pt * 1.3)
+                .clamp(body_font_size_pt * 1.12, body_font_size_pt * 1.85)
+        } else {
+            (body_font_size_pt * 1.32).clamp(9.0, 36.0)
+        };
+
+        DocTypography {
+            page_width_pt,
+            page_height_pt,
+            margin_left_pt,
+            margin_right_pt,
+            margin_top_pt,
+            margin_bottom_pt,
+            body_font_family,
+            body_font_size_pt,
+            body_line_height_pt,
+        }
+    };
+
     #[derive(Debug)]
     enum TableCellSource {
         Text { text: String, bbox: Option<BoxRect> },
@@ -1266,18 +1428,26 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
         Para {
             is_footnote: bool,
             is_heading: bool,
+            heading_level: Option<u8>,
             text: String,
             y_top: f32,
+            y_bottom: f32,
             spans: Vec<LineSpan>,
+            align: TextAlign,
+            indent_left_pt: f32,
+            first_line_indent_pt: f32,
+            space_before_pt: f32,
+            space_after_pt: f32,
+            line_height_pt: f32,
+            font_size_pt: Option<f32>,
         },
         Table {
             rows: Vec<Vec<TableCellSource>>,
             y_top: f32,
+            y_bottom: f32,
         },
     }
 
-    let mut table_page_set: BTreeSet<u32> = BTreeSet::new();
-    let mut multi_column_set: BTreeSet<u32> = proc.layout.pages_with_columns.iter().copied().collect();
     let mut page_elements: BTreeMap<u32, Vec<PageElement>> = BTreeMap::new();
 
     for p in 1..=proc.page_count {
@@ -1299,7 +1469,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
             active_indices.iter().map(|&i| pitems[i].clone()).collect();
 
         let mut consumed_active: HashSet<usize> = HashSet::new();
-        let mut tables_on_page: Vec<(f32, Table)> = Vec::new();
+        let mut tables_on_page: Vec<(f32, f32, Table)> = Vec::new();
 
         // 1. Structure tree tables
         if !lopdf_scan.struct_tables.is_empty() {
@@ -1314,7 +1484,16 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                         .filter_map(|&i| active_items.get(i))
                         .map(|it| bbox_top_left(it, page_h).y)
                         .fold(page_h, f32::min);
-                    tables_on_page.push((y_top, t));
+                    let y_bottom = t
+                        .item_indices
+                        .iter()
+                        .filter_map(|&i| active_items.get(i))
+                        .map(|it| {
+                            let b = bbox_top_left(it, page_h);
+                            b.y + b.h
+                        })
+                        .fold(y_top, f32::max);
+                    tables_on_page.push((y_top, y_bottom, t));
                 }
             }
         }
@@ -1334,7 +1513,16 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                             .filter_map(|&i| active_items.get(i))
                             .map(|it| bbox_top_left(it, page_h).y)
                             .fold(page_h, f32::min);
-                        tables_on_page.push((y_top, t));
+                        let y_bottom = t
+                            .item_indices
+                            .iter()
+                            .filter_map(|&i| active_items.get(i))
+                            .map(|it| {
+                                let b = bbox_top_left(it, page_h);
+                                b.y + b.h
+                            })
+                            .fold(y_top, f32::max);
+                        tables_on_page.push((y_top, y_bottom, t));
                     }
                 }
             }
@@ -1358,7 +1546,16 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                                 .filter_map(|&i| active_items.get(i))
                                 .map(|it| bbox_top_left(it, page_h).y)
                                 .fold(page_h, f32::min);
-                            tables_on_page.push((y_top, t));
+                            let y_bottom = t
+                                .item_indices
+                                .iter()
+                                .filter_map(|&i| active_items.get(i))
+                                .map(|it| {
+                                    let b = bbox_top_left(it, page_h);
+                                    b.y + b.h
+                                })
+                                .fold(y_top, f32::max);
+                            tables_on_page.push((y_top, y_bottom, t));
                         }
                     }
                 }
@@ -1373,7 +1570,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
             if rem_map.len() >= 6 {
                 let rem_items: Vec<TextItem> =
                     rem_map.iter().map(|&i| active_items[i].clone()).collect();
-                for mut t in detect_tables(&rem_items, body_font_size, false) {
+                for mut t in detect_tables(&rem_items, doc_typography.body_font_size_pt, false) {
                     if table_has_content(&t) {
                         t.item_indices = t.item_indices.into_iter().map(|ri| rem_map[ri]).collect();
                         if t.item_indices.iter().all(|i| !consumed_active.contains(i)) {
@@ -1386,7 +1583,16 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                                 .filter_map(|&i| active_items.get(i))
                                 .map(|it| bbox_top_left(it, page_h).y)
                                 .fold(page_h, f32::min);
-                            tables_on_page.push((y_top, t));
+                            let y_bottom = t
+                                .item_indices
+                                .iter()
+                                .filter_map(|&i| active_items.get(i))
+                                .map(|it| {
+                                    let b = bbox_top_left(it, page_h);
+                                    b.y + b.h
+                                })
+                                .fold(y_top, f32::max);
+                            tables_on_page.push((y_top, y_bottom, t));
                         }
                     }
                 }
@@ -1432,7 +1638,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
         };
 
         let page_els = page_elements.entry(p).or_default();
-        for (tbl_y, t) in tables_on_page {
+        for (tbl_y, tbl_yb, t) in tables_on_page {
             let table_box = t
                 .item_indices
                 .iter()
@@ -1462,9 +1668,19 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                     .collect();
                 rows.push(ir_row);
             }
-            page_els.push(PageElement::Table { rows, y_top: tbl_y });
+            page_els.push(PageElement::Table {
+                rows,
+                y_top: tbl_y,
+                y_bottom: tbl_yb,
+            });
         }
         for btbl in borderless_defs {
+            let mut yb = btbl.y_top;
+            for r in &btbl.rows {
+                for s in r.left_lines.iter().chain(r.right_lines.iter()) {
+                    yb = yb.max(s.bbox.y + s.bbox.h);
+                }
+            }
             let rows = btbl
                 .rows
                 .into_iter()
@@ -1478,14 +1694,16 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
             page_els.push(PageElement::Table {
                 rows,
                 y_top: btbl.y_top,
+                y_bottom: yb,
             });
         }
 
         let geom_ref = lopdf_scan.page_geoms.get(&p);
         let geom_lines: &[PdfLine] = geom_ref.map(|g| g.lines.as_slice()).unwrap_or(&[]);
         let geom_rects: &[PdfRect] = geom_ref.map(|g| g.rects.as_slice()).unwrap_or(&[]);
+        let body_fs = doc_typography.body_font_size_pt;
 
-        for stream in streams {
+        for (stream_idx, stream) in streams.into_iter().enumerate() {
             let lines = group_items_into_lines(&active_items, &stream, page_h);
             if lines.is_empty() {
                 continue;
@@ -1502,26 +1720,165 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                 is_multi_col.is_some(),
             );
 
+            let ref_left = if stream_idx == 0 {
+                doc_typography.margin_left_pt
+            } else {
+                stream_min_l
+            };
+            let ref_right_edge = if is_multi_col.is_some() && stream_idx == 0 {
+                stream_max_r
+            } else {
+                page_w - doc_typography.margin_right_pt
+            };
+            let ref_avail_w = (ref_right_edge - ref_left).max(120.0);
+            let ref_center = (ref_left + ref_right_edge) * 0.5;
+            let fill_threshold = (ref_right_edge - 75.0)
+                .min(stream_max_r - 75.0)
+                .max(stream_min_l + 150.0);
+
+            // Dynamic median intra-paragraph vertical gap on this stream
+            let mut tight_gaps: Vec<f32> = Vec::new();
+            let mut wider_gaps: Vec<f32> = Vec::new();
+            for win in lines.windows(2) {
+                let gap = win[1].y_top - win[0].y_bottom;
+                if gap >= -2.0 && gap <= body_fs * 0.65 {
+                    tight_gaps.push(gap.max(0.0));
+                } else if gap > body_fs * 0.65
+                    && gap <= body_fs * 1.35
+                    && win[0].x_right >= fill_threshold
+                {
+                    wider_gaps.push(gap);
+                }
+            }
+            let chosen_gaps = if !tight_gaps.is_empty() {
+                &mut tight_gaps
+            } else {
+                &mut wider_gaps
+            };
+            let median_intra_gap = if chosen_gaps.is_empty() {
+                (body_fs * 0.25).clamp(1.5, 5.0)
+            } else {
+                chosen_gaps.sort_by(|a, b| a.total_cmp(b));
+                chosen_gaps[chosen_gaps.len() / 2]
+            };
+            let para_break_gap = median_intra_gap + (body_fs * 0.35).max(3.0);
+
+            let is_line_centered = |l: &VisualLine| -> bool {
+                let w = l.x_right - l.x_left;
+                let mid = (l.x_left + l.x_right) * 0.5;
+                w < ref_avail_w * 0.85
+                    && l.x_left > ref_left + 16.0
+                    && ((mid - ref_center).abs() <= 14.0 || (mid - page_w * 0.5).abs() <= 14.0)
+            };
+
             struct CurPara {
-                line: VisualLine,
+                last_line: VisualLine,
+                y_top: f32,
+                y_bottom: f32,
+                text: String,
                 is_footnote: bool,
                 is_heading: bool,
+                heading_level: Option<u8>,
+                is_centered: bool,
+                first_line_fs: f32,
+                line_xs: Vec<(f32, f32)>,
+                line_steps: Vec<f32>,
                 spans: Vec<LineSpan>,
             }
 
-            let line_to_span = |l: &VisualLine| LineSpan {
-                text: l.text.clone(),
-                bbox: l.bbox,
-                font_size: l.avg_font_size,
-                bold: l.all_bold,
-                italic: l.all_italic,
-                confidence: 1.0,
+            let finalize_cur = |finished: CurPara| -> PageElement {
+                let centered = finished.line_xs.iter().all(|&(xl, xr)| {
+                    let w = xr - xl;
+                    let mid = (xl + xr) * 0.5;
+                    w < ref_avail_w * 0.85
+                        && xl > ref_left + 16.0
+                        && ((mid - ref_center).abs() <= 14.0
+                            || (mid - page_w * 0.5).abs() <= 14.0)
+                });
+                let right_aligned = !centered
+                    && finished.line_xs.iter().all(|&(xl, xr)| {
+                        (xr - xl) < ref_avail_w * 0.72
+                            && xl > ref_left + 40.0
+                            && (ref_right_edge - xr).abs() <= 8.0
+                    });
+                let max_line_w = finished
+                    .line_xs
+                    .iter()
+                    .map(|&(xl, xr)| xr - xl)
+                    .fold(0.0f32, f32::max);
+                let justified = !centered
+                    && !right_aligned
+                    && finished.line_xs.len() >= 2
+                    && max_line_w > ref_avail_w * 0.65
+                    && finished.line_xs[..finished.line_xs.len() - 1]
+                        .iter()
+                        .all(|&(_, xr)| xr >= ref_right_edge - 8.0);
+
+                let align = if centered {
+                    TextAlign::Center
+                } else if right_aligned {
+                    TextAlign::Right
+                } else if justified {
+                    TextAlign::Justify
+                } else {
+                    TextAlign::Left
+                };
+
+                let (indent_left_pt, first_line_indent_pt) =
+                    if centered || right_aligned || finished.line_xs.is_empty() {
+                        (0.0, 0.0)
+                    } else if finished.line_xs.len() == 1 {
+                        (
+                            ((finished.line_xs[0].0 - ref_left).max(0.0)).min(page_w * 0.65),
+                            0.0,
+                        )
+                    } else {
+                        let cont_x = finished.line_xs[1..]
+                            .iter()
+                            .map(|&(xl, _)| xl)
+                            .fold(f32::MAX, f32::min);
+                        let il = ((cont_x - ref_left).max(0.0)).min(page_w * 0.65);
+                        let diff = finished.line_xs[0].0 - cont_x;
+                        let fl = if diff.abs() < 4.0 {
+                            0.0
+                        } else {
+                            diff.clamp(-72.0, 72.0)
+                        };
+                        (il, fl)
+                    };
+
+                let fs_pt = ((finished.first_line_fs * 2.0).round() / 2.0).clamp(6.0, 48.0);
+                let mut steps = finished.line_steps;
+                let line_height_pt = if !steps.is_empty() {
+                    steps.sort_by(|a, b| a.total_cmp(b));
+                    steps[steps.len() / 2].clamp(fs_pt * 1.12, fs_pt * 1.85)
+                } else {
+                    let ratio = (doc_typography.body_line_height_pt / body_fs).clamp(1.12, 1.85);
+                    (fs_pt * ratio).clamp(fs_pt * 1.12, fs_pt * 1.85)
+                };
+
+                PageElement::Para {
+                    is_footnote: finished.is_footnote,
+                    is_heading: finished.is_heading,
+                    heading_level: finished.heading_level,
+                    text: finished.text,
+                    y_top: finished.y_top,
+                    y_bottom: finished.y_bottom,
+                    spans: finished.spans,
+                    align,
+                    indent_left_pt,
+                    first_line_indent_pt,
+                    space_before_pt: 0.0,
+                    space_after_pt: (line_height_pt * 0.55).clamp(4.0, 12.0),
+                    line_height_pt,
+                    font_size_pt: Some(fs_pt),
+                }
             };
 
             let mut cur: Option<CurPara> = None;
             let mut in_footnote_zone = false;
             let mut prev_foot_bottom = 0.0f32;
-            let mut prev_foot_fs = body_font_size;
+            let mut prev_foot_fs = body_fs;
 
             for line in lines {
                 let is_footnote = is_footnote_line(
@@ -1529,7 +1886,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                     line.avg_font_size,
                     line.has_superscript_start,
                     &line.text,
-                    body_font_size,
+                    body_fs,
                     page_h,
                     &foot_rules,
                     in_footnote_zone,
@@ -1544,68 +1901,92 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                     in_footnote_zone = false;
                 }
 
-                let is_heading = !is_footnote
-                    && ((line.avg_font_size >= body_font_size + 1.5 && line.text.len() < 140)
-                        || (line.all_bold
-                            && line.text.len() < 90
-                            && !line.text.trim_end().ends_with('.')));
+                let trimmed_end = line.text.trim_end();
+                let ends_sentence_punct = matches!(
+                    trimmed_end.chars().last(),
+                    Some('.' | ';' | ',')
+                );
+                let cur_centered = is_line_centered(&line);
+                let (is_heading, heading_level) = if is_footnote {
+                    (false, None)
+                } else if line.avg_font_size >= body_fs + 1.5 && line.text.len() < 160 {
+                    let lvl = if line.avg_font_size >= body_fs + 3.0 {
+                        1
+                    } else {
+                        2
+                    };
+                    (true, Some(lvl))
+                } else if line.all_bold && line.text.len() < 90 && !ends_sentence_punct {
+                    (true, Some(3))
+                } else {
+                    (false, None)
+                };
 
                 let should_merge = if let Some(ref prev) = cur {
-                    let vertical_gap = line.y_top - prev.line.y_bottom;
-                    let line_close = vertical_gap <= prev.line.avg_font_size * 1.45;
+                    let vertical_gap = line.y_top - prev.last_line.y_bottom;
+                    let line_close = vertical_gap <= para_break_gap;
                     let same_footnote = prev.is_footnote == is_footnote;
                     let new_foot_marker =
                         is_footnote && starts_with_footnote_digit_marker(&line.text);
-                    let not_new_clause =
-                        !looks_like_clause_or_list_start(&line.text) && !new_foot_marker;
-                    let prev_fills =
-                        prev.line.x_right >= (stream_max_r - 75.0).max(stream_min_l + 150.0);
+                    let not_new_clause = !looks_like_clause_or_list_start(&line.text)
+                        && !looks_like_definition_start(&line.text)
+                        && !new_foot_marker;
+                    let prev_fills = prev.last_line.x_right >= fill_threshold;
+                    let outdented = line.x_left < prev.last_line.x_left - 18.0;
                     line_close
                         && !prev.is_heading
                         && !is_heading
+                        && !prev.is_centered
+                        && !cur_centered
                         && same_footnote
                         && not_new_clause
-                        && (prev_fills || ends_incomplete_clause(&prev.line.text))
+                        && !outdented
+                        && (prev_fills || ends_incomplete_clause(&prev.last_line.text))
                 } else {
                     false
                 };
 
+                let span = line_to_span_from_items(&line, &active_items, page_h);
+
                 if should_merge {
                     if let Some(ref mut prev) = cur {
-                        prev.spans.push(line_to_span(&line));
-                        prev.line.text = dehyphenate_or_space_join(&prev.line.text, &line.text);
-                        prev.line.y_bottom = prev.line.y_bottom.max(line.y_bottom);
-                        prev.line.x_left = prev.line.x_left.min(line.x_left);
-                        prev.line.x_right = prev.line.x_right.max(line.x_right);
-                        prev.line.items.extend(line.items);
+                        let step = line.y_top - prev.last_line.y_top;
+                        if step > 4.0 && step < 48.0 {
+                            prev.line_steps.push(step);
+                        }
+                        prev.spans.push(span);
+                        prev.text = dehyphenate_or_space_join(&prev.text, &line.text);
+                        prev.y_bottom = prev.y_bottom.max(line.y_bottom);
+                        prev.line_xs.push((line.x_left, line.x_right));
+                        prev.last_line = line;
                     }
                 } else {
                     if let Some(finished) = cur.take() {
-                        page_els.push(PageElement::Para {
-                            is_footnote: finished.is_footnote,
-                            is_heading: finished.is_heading,
-                            text: finished.line.text,
-                            y_top: finished.line.y_top,
-                            spans: finished.spans,
-                        });
+                        page_els.push(finalize_cur(finished));
                     }
-                    let first_span = line_to_span(&line);
+                    let y_top = line.y_top;
+                    let y_bottom = line.y_bottom;
+                    let text = line.text.clone();
+                    let first_line_fs = line.avg_font_size;
+                    let lx = (line.x_left, line.x_right);
                     cur = Some(CurPara {
-                        line,
+                        last_line: line,
+                        y_top,
+                        y_bottom,
+                        text,
                         is_footnote,
                         is_heading,
-                        spans: vec![first_span],
+                        heading_level,
+                        is_centered: cur_centered,
+                        first_line_fs,
+                        line_xs: vec![lx],
+                        line_steps: Vec::new(),
+                        spans: vec![span],
                     });
                 }
             }
             if let Some(finished) = cur.take() {
-                page_els.push(PageElement::Para {
-                    is_footnote: finished.is_footnote,
-                    is_heading: finished.is_heading,
-                    text: finished.line.text,
-                    y_top: finished.line.y_top,
-                    spans: finished.spans,
-                });
+                page_els.push(finalize_cur(finished));
             }
         }
 
@@ -1621,6 +2002,33 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                 };
                 ya.total_cmp(&yb)
             });
+
+            // Measure inter-paragraph spacing on single-column page cleanly into space_after_pt
+            for idx in 0..page_els.len().saturating_sub(1) {
+                let (cur_yb, cur_fn, cur_lh) = match &page_els[idx] {
+                    PageElement::Para {
+                        y_bottom,
+                        is_footnote,
+                        line_height_pt,
+                        ..
+                    } => (*y_bottom, *is_footnote, *line_height_pt),
+                    PageElement::Table { y_bottom, .. } => {
+                        (*y_bottom, false, doc_typography.body_line_height_pt)
+                    }
+                };
+                let (nxt_yt, nxt_fn) = match &page_els[idx + 1] {
+                    PageElement::Para {
+                        y_top, is_footnote, ..
+                    } => (*y_top, *is_footnote),
+                    PageElement::Table { y_top, .. } => (*y_top, false),
+                };
+                if cur_fn == nxt_fn && nxt_yt >= cur_yb {
+                    let gap = (nxt_yt - cur_yb).clamp(2.0, 24.0);
+                    if let PageElement::Para { space_after_pt, .. } = &mut page_els[idx] {
+                        *space_after_pt = gap.max((cur_lh * 0.25).min(6.0));
+                    }
+                }
+            }
         }
     }
 
@@ -1634,9 +2042,18 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                 PageElement::Para {
                     is_footnote,
                     is_heading,
+                    heading_level,
                     text,
                     y_top: _,
+                    y_bottom: _,
                     spans,
+                    align,
+                    indent_left_pt,
+                    first_line_indent_pt,
+                    space_before_pt,
+                    space_after_pt,
+                    line_height_pt,
+                    font_size_pt,
                 } => {
                     if is_footnote {
                         let id = footnote_blocks.len() as u32;
@@ -1648,15 +2065,27 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                             cells: None,
                             tokens,
                             page: p,
+                            align,
+                            indent_left_pt,
+                            first_line_indent_pt,
+                            space_before_pt,
+                            space_after_pt,
+                            line_height_pt,
+                            font_size_pt,
                         });
                         continue;
                     }
 
                     // Cross-page body paragraph continuation
                     let mut joined_prev = false;
-                    if !is_heading && !looks_like_clause_or_list_start(&text) {
+                    if !is_heading
+                        && !looks_like_clause_or_list_start(&text)
+                        && !looks_like_definition_start(&text)
+                    {
                         if let Some(prev_block) = body_blocks.last_mut() {
                             if prev_block.kind == BlockKind::Paragraph
+                                && prev_block.align == align
+                                && (prev_block.indent_left_pt - indent_left_pt).abs() <= 40.0
                                 && last_body_para_end_page == Some(p.saturating_sub(1))
                             {
                                 let prev_text: String = prev_block
@@ -1669,6 +2098,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                                     let extra =
                                         tokenize_line_spans(&spans, p, TokenSource::NativePdf);
                                     prev_block.tokens.extend(extra);
+                                    prev_block.space_after_pt = space_after_pt;
                                     last_body_para_end_page = Some(p);
                                     joined_prev = true;
                                 }
@@ -1680,7 +2110,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                         let id = body_blocks.len() as u32;
                         let tokens = tokenize_line_spans(&spans, p, TokenSource::NativePdf);
                         let (kind, level) = if is_heading {
-                            (BlockKind::Heading, Some(1))
+                            (BlockKind::Heading, heading_level.or(Some(3)))
                         } else {
                             (BlockKind::Paragraph, None)
                         };
@@ -1691,27 +2121,41 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                             cells: None,
                             tokens,
                             page: p,
+                            align,
+                            indent_left_pt,
+                            first_line_indent_pt,
+                            space_before_pt,
+                            space_after_pt,
+                            line_height_pt,
+                            font_size_pt,
                         });
                         last_body_para_end_page = Some(p);
                     }
                 }
-                PageElement::Table { rows, y_top: _ } => {
+                PageElement::Table {
+                    rows,
+                    y_top: _,
+                    y_bottom: _,
+                } => {
                     for row in rows {
                         let id = body_blocks.len() as u32;
                         let mut cells: Vec<Vec<IrToken>> = Vec::with_capacity(row.len());
                         let mut row_tokens: Vec<IrToken> = Vec::new();
                         for cell_src in row {
                             let ctoks = match cell_src {
-                                TableCellSource::Text { text, bbox } => make_tokens_for_text(
-                                    &text,
-                                    p,
-                                    bbox.as_ref(),
-                                    body_font_size,
-                                    false,
-                                    false,
-                                    TokenSource::NativePdf,
-                                    1.0,
-                                ),
+                                TableCellSource::Text { text, bbox } => {
+                                    make_tokens_for_text_with_font(
+                                        &text,
+                                        p,
+                                        bbox.as_ref(),
+                                        doc_typography.body_font_size_pt,
+                                        false,
+                                        false,
+                                        Some(&doc_typography.body_font_family),
+                                        TokenSource::NativePdf,
+                                        1.0,
+                                    )
+                                }
                                 TableCellSource::Spans(cell_spans) => {
                                     tokenize_line_spans(&cell_spans, p, TokenSource::NativePdf)
                                 }
@@ -1726,6 +2170,13 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
                             cells: Some(cells),
                             tokens: row_tokens,
                             page: p,
+                            align: TextAlign::Left,
+                            indent_left_pt: 0.0,
+                            first_line_indent_pt: 0.0,
+                            space_before_pt: 0.0,
+                            space_after_pt: 6.0,
+                            line_height_pt: doc_typography.body_line_height_pt,
+                            font_size_pt: Some(doc_typography.body_font_size_pt),
                         });
                     }
                     last_body_para_end_page = None;
@@ -1748,6 +2199,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
             footnote_blocks,
             stripped_margins,
             raw_tokens,
+            typography: Some(doc_typography),
         },
         pages_needing_ocr,
         visual_fingerprints: lopdf_scan.visual_fingerprints,

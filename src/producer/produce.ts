@@ -12,6 +12,7 @@ import { dropUnusedHeadersAndFooters } from './drop-unused-headers';
 import { labelAuthors } from './label-authors';
 import { repairNotes } from './repair-notes';
 import { restorePictures } from './restore-pictures';
+import { splitMixedFieldRunsInFiles } from './split-field-runs';
 import { unwrapRowControlsInFiles } from './unwrap-row-controls';
 import { repairParagraphProperties } from './repair-paragraphs';
 import { realignRows } from './realign-rows';
@@ -25,12 +26,14 @@ export async function produceTrackedChanges(original: Uint8Array, modified: Uint
   // The engine loses a document-wide "keep white space" setting; write it onto each piece of text first (explicit-spaces.ts).
   // Tracked changes already in an upload count as accepted (accept-changes.ts).
   // ...and table rows wrapped in content controls are unwrapped, which the engine cannot handle (unwrap-row-controls.ts).
+  // ...and single runs mixing field markers (fldChar/instrText) with text are split per child element (split-field-runs.ts).
   // ...and internal reference names of the form the engine itself writes are replaced, or the engine's own collide with them (fresh-relationship-ids.ts).
   const prepare = async (upload: Uint8Array): Promise<{ bytes: Uint8Array; files: Map<string, Uint8Array> }> => {
     const files = await unzip(upload);
     let changed = false;
     if (acceptTrackedChangesInFiles(files)) changed = true;
     if (unwrapRowControlsInFiles(files)) changed = true;
+    if (splitMixedFieldRunsInFiles(files)) changed = true;
     if (makeSpacesExplicitInFiles(files)) changed = true;
     if (freshRelationshipIdsInFiles(files)) changed = true;
     return { bytes: changed ? await zip(files) : upload, files };

@@ -2,50 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { beforeAll, describe, expect, it } from 'vitest';
+import type { PdfAnalysis, PdfCompareOutput } from '../../src/producer/pdf-protocol';
 import initWasm, { analyze_pdf, compare_docs } from '../../src/producer/pdf-wasm/pdf_compare_wasm.js';
-
-interface IrBlock {
-  id: number;
-  kind: 'Heading' | 'Paragraph' | 'TableRow';
-  level?: number | null;
-  cells?: unknown[][] | null;
-  tokens: { raw: string; norm: string; page: number; source: string }[];
-  page: number;
-}
-
-interface PdfAnalysis {
-  doc: {
-    source_kind: string;
-    page_count: number;
-    body_blocks: IrBlock[];
-    footnote_blocks: IrBlock[];
-    stripped_margins: number;
-    raw_tokens: number;
-  };
-  pages_needing_ocr: { page: number; reasons: string[] }[];
-}
-
-interface DiffHunk {
-  op: 'equal' | 'insert' | 'delete' | 'move_from' | 'move_to';
-  stream: 'body' | 'footnote';
-  move_id?: number | null;
-  text: string;
-  normalized: string;
-  token_count: number;
-  orig_boxes: { page: number; x: number; y: number; w: number; h: number }[];
-  mod_boxes: { page: number; x: number; y: number; w: number; h: number }[];
-}
-
-interface PdfCompareOutput {
-  orig_tokens: number;
-  mod_tokens: number;
-  body_hunks: DiffHunk[];
-  footnote_hunks: DiffHunk[];
-  counts: { insertions: number; deletions: number; moves: number };
-  page_map: { orig_page?: number | null; mod_page?: number | null; kind: string }[];
-  body_blocks: { id: number; kind: string; stream: string; hunks: DiffHunk[] }[];
-  footnote_blocks: { id: number; kind: string; stream: string; hunks: DiffHunk[] }[];
-}
 
 beforeAll(async () => {
   const wasmPath = join(process.cwd(), 'public', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm');
@@ -255,5 +213,15 @@ describe('redline-pdf-core WASM roundtrip', () => {
       { orig_page: 2, mod_page: 3, kind: 'matched' },
       { orig_page: 3, mod_page: 4, kind: 'matched' },
     ]);
+
+    expect(orig.doc.typography?.body_font_family).toBeTruthy();
+    expect(cmp.typography?.body_font_size_pt).toBeGreaterThan(6);
+    for (const blk of cmp.body_blocks) {
+      for (const h of blk.hunks) {
+        if (h.runs && h.runs.length > 0) {
+          expect(h.runs.map((r) => r.text).join('')).toBe(h.text);
+        }
+      }
+    }
   });
 });

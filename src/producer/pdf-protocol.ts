@@ -11,6 +11,28 @@ export type OcrReason = 'scanned' | 'low_text' | 'invisible_text_layer';
 
 export type BlockKind = 'Heading' | 'Paragraph' | 'TableRow';
 
+export type TextAlign = 'left' | 'center' | 'right' | 'justify';
+
+export interface StyledRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  font_size?: number | null;
+  font_family?: string | null;
+}
+
+export interface DocTypography {
+  page_width_pt: number;
+  page_height_pt: number;
+  margin_left_pt: number;
+  margin_right_pt: number;
+  margin_top_pt: number;
+  margin_bottom_pt: number;
+  body_font_family: string;
+  body_font_size_pt: number;
+  body_line_height_pt: number;
+}
+
 export interface IrToken {
   raw: string;
   norm: string;
@@ -25,6 +47,7 @@ export interface IrToken {
   caps: boolean;
   source: TokenSource;
   confidence: number;
+  font_family?: string | null;
 }
 
 export interface IrBlock {
@@ -34,6 +57,13 @@ export interface IrBlock {
   cells?: IrToken[][] | null;
   tokens: IrToken[];
   page: number;
+  align?: TextAlign;
+  indent_left_pt?: number;
+  first_line_indent_pt?: number;
+  space_before_pt?: number;
+  space_after_pt?: number;
+  line_height_pt?: number;
+  font_size_pt?: number | null;
 }
 
 export interface CanonicalDoc {
@@ -43,6 +73,7 @@ export interface CanonicalDoc {
   footnote_blocks: IrBlock[];
   stripped_margins: number;
   raw_tokens: number;
+  typography?: DocTypography | null;
 }
 
 export interface OcrPageNeed {
@@ -104,6 +135,7 @@ export interface DiffHunk {
   token_count: number;
   orig_boxes: PageBox[];
   mod_boxes: PageBox[];
+  runs?: StyledRun[];
 }
 
 export interface PageMatch {
@@ -118,6 +150,14 @@ export interface RenderedRedlineBlock {
   level?: number | null;
   stream: 'body' | 'footnote';
   hunks: DiffHunk[];
+  cells?: DiffHunk[][] | null;
+  align?: TextAlign;
+  indent_left_pt?: number;
+  first_line_indent_pt?: number;
+  space_before_pt?: number;
+  space_after_pt?: number;
+  line_height_pt?: number;
+  font_size_pt?: number | null;
 }
 
 export interface PdfCompareOutput {
@@ -129,6 +169,7 @@ export interface PdfCompareOutput {
   page_map: PageMatch[];
   body_blocks: RenderedRedlineBlock[];
   footnote_blocks: RenderedRedlineBlock[];
+  typography?: DocTypography | null;
 }
 
 /** Forward type for PR C/D visual pixel-diff overlays and Annotated Original PDF boxes. */
