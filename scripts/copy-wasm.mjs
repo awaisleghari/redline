@@ -1,7 +1,8 @@
-// Copies the docxodus WebAssembly runtime into public/wasm/_framework/ AND
+// Copies the docxodus WebAssembly runtime into public/wasm/_framework/,
 // copies ONLY the single-binary SIMD threaded ONNX Runtime Web WASM runtime
-// (ort-wasm-simd-threaded.wasm + .mjs) into public/ocr-wasm/. Both directories
-// are git-ignored and reproducible from node_modules.
+// (ort-wasm-simd-threaded.wasm + .mjs) into public/ocr-wasm/, AND stages the
+// tracked Rust PDF core WASM binary (src/producer/pdf-wasm/) into public/pdf-wasm/.
+// All three directories under public/ are git-ignored and reproducible on build.
 //
 // IMPORTANT: Forbidden variants (.jsep.wasm ~29 MB, .asyncify.wasm ~28 MB) are
 // NEVER copied because Cloudflare Workers caps every static asset below 25 MiB.
@@ -41,3 +42,14 @@ for (const name of ortAllowedFiles) {
   cpSync(join(ortDist, name), join(ocrTarget, name));
 }
 console.log('copy-wasm: ORT SIMD WASM runtime copied to public/ocr-wasm (excluding >25 MiB jsep/asyncify variants)');
+
+const pdfWasmSource = join(root, 'src', 'producer', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm');
+const pdfWasmTarget = join(root, 'public', 'pdf-wasm');
+if (!existsSync(pdfWasmSource)) {
+  console.error(`copy-wasm: ${pdfWasmSource} not found. Run "npm run build:pdf-wasm" first.`);
+  process.exit(1);
+}
+rmSync(pdfWasmTarget, { recursive: true, force: true });
+mkdirSync(pdfWasmTarget, { recursive: true });
+cpSync(pdfWasmSource, join(pdfWasmTarget, 'pdf_compare_wasm_bg.wasm'));
+console.log('copy-wasm: Rust PDF core WASM copied to public/pdf-wasm');

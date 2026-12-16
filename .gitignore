@@ -28,7 +28,8 @@ __pycache__/
 # Rust build artifacts inside crates/
 crates/**/target/
 
-# Staged browser OCR models, ONNX WASM runtime, and local model download cache
+# Staged Rust PDF core WASM (copied from src/producer/pdf-wasm/), browser OCR models, ONNX WASM runtime, and cache
+public/pdf-wasm/
 public/ocr-models/
 public/ocr-wasm/
 .cache/

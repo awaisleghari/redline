@@ -33,7 +33,7 @@ import initWasm, { analyze_pdf, compare_docs } from '../../src/producer/pdf-wasm
 import type { PdfAnalysis, PdfCompareOutput, VisualDiffBox } from '../../src/producer/pdf-protocol';
 
 beforeAll(async () => {
-  const wasmBytes = readFileSync(join(process.cwd(), 'public', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm'));
+  const wasmBytes = readFileSync(join(process.cwd(), 'src', 'producer', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm'));
   await initWasm({ module_or_path: wasmBytes });
 });
 

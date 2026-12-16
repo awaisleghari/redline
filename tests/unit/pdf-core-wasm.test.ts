@@ -6,7 +6,7 @@ import type { PdfAnalysis, PdfCompareOutput } from '../../src/producer/pdf-proto
 import initWasm, { analyze_pdf, compare_docs } from '../../src/producer/pdf-wasm/pdf_compare_wasm.js';
 
 beforeAll(async () => {
-  const wasmPath = join(process.cwd(), 'public', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm');
+  const wasmPath = join(process.cwd(), 'src', 'producer', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm');
   const wasmBytes = readFileSync(wasmPath);
   await initWasm({ module_or_path: wasmBytes });
 });

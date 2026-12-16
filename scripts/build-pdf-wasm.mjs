@@ -18,7 +18,7 @@ const wasmTargetPath = join(
   'redline_pdf_core.wasm',
 );
 const jsOutDir = join(root, 'src', 'producer', 'pdf-wasm');
-const wasmOutDir = join(root, 'public', 'pdf-wasm');
+const wasmPublicDir = join(root, 'public', 'pdf-wasm');
 
 execFileSync(
   'cargo',
@@ -71,14 +71,15 @@ try {
   }
 
   mkdirSync(jsOutDir, { recursive: true });
-  mkdirSync(wasmOutDir, { recursive: true });
+  mkdirSync(wasmPublicDir, { recursive: true });
 
   writeFileSync(join(jsOutDir, 'pdf_compare_wasm.js'), jsSource, 'utf8');
   copyFileSync(builtDts, join(jsOutDir, 'pdf_compare_wasm.d.ts'));
-  copyFileSync(builtWasm, join(wasmOutDir, 'pdf_compare_wasm_bg.wasm'));
+  copyFileSync(builtWasm, join(jsOutDir, 'pdf_compare_wasm_bg.wasm'));
+  copyFileSync(builtWasm, join(wasmPublicDir, 'pdf_compare_wasm_bg.wasm'));
 
   console.log(
-    `build-pdf-wasm: wrote public/pdf-wasm/pdf_compare_wasm_bg.wasm (${wasmSize} B, ${(wasmSize / (1024 * 1024)).toFixed(2)} MiB) and src/producer/pdf-wasm/`,
+    `build-pdf-wasm: wrote src/producer/pdf-wasm/ (${wasmSize} B, ${(wasmSize / (1024 * 1024)).toFixed(2)} MiB) and staged public/pdf-wasm/`,
   );
 } finally {
   rmSync(tempDir, { recursive: true, force: true });

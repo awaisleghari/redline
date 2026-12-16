@@ -19,7 +19,7 @@ const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const MC_NS = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 
 beforeAll(async () => {
-  const wasmPath = join(process.cwd(), 'public', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm');
+  const wasmPath = join(process.cwd(), 'src', 'producer', 'pdf-wasm', 'pdf_compare_wasm_bg.wasm');
   const wasmBytes = readFileSync(wasmPath);
   await initWasm({ module_or_path: wasmBytes });
 });
