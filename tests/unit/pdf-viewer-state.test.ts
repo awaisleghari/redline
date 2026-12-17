@@ -51,8 +51,8 @@ describe('Dual Viewer state, LRU cache & visual-diff navigation (PR D Task 11)',
     expect(evicted).toEqual([2]);
   });
 
-  it('defaultVisualDiffEnabled_defaults_On_when_pdf_pdf_has_visual_diffs_else_Off', () => {
-    expect(defaultVisualDiffEnabled('pdf-pdf', 2)).toBe(true);
+  it('defaultVisualDiffEnabled_always_returns_false_after_visual_diff_ui_removal', () => {
+    expect(defaultVisualDiffEnabled('pdf-pdf', 2)).toBe(false);
     expect(defaultVisualDiffEnabled('pdf-pdf', 0)).toBe(false);
     expect(defaultVisualDiffEnabled('word-pdf', 2)).toBe(false);
     expect(defaultVisualDiffEnabled('docx-docx', 2)).toBe(false);
@@ -84,34 +84,51 @@ describe('Dual Viewer state, LRU cache & visual-diff navigation (PR D Task 11)',
     expect(withVisualOff.stops).toEqual([]);
   });
 
-  it('resolvePhase1Banner_returns_tailored_nudge_messages_or_undefined', () => {
+  it('resolvePhase1Banner_returns_ocr_nudge_messages_only_when_ocrPageCount_is_positive', () => {
     expect(resolvePhase1Banner({ textChanges: 0, visualCount: 2, ocrPageCount: 1 })).toContain(
-      'No text wording changed, but 2 non-text visual differences',
-    );
-    expect(resolvePhase1Banner({ textChanges: 4, visualCount: 1, ocrPageCount: 2 })).toContain(
-      'This comparison included scanned pages and 1 non-text visual difference',
+      '1 scanned page was read with offline OCR',
     );
     expect(resolvePhase1Banner({ textChanges: 4, visualCount: 0, ocrPageCount: 3 })).toContain(
       '3 scanned pages were read with offline OCR',
     );
-    expect(resolvePhase1Banner({ textChanges: 4, visualCount: 2, ocrPageCount: 0 })).toContain(
-      '2 non-text visual changes',
+    expect(resolvePhase1Banner({ textChanges: 0, visualCount: 0, ocrPageCount: 3 })).toContain(
+      '3 scanned pages were read with offline OCR',
     );
+    expect(resolvePhase1Banner({ textChanges: 4, visualCount: 2, ocrPageCount: 0 })).toBeUndefined();
+    expect(resolvePhase1Banner({ textChanges: 0, visualCount: 2, ocrPageCount: 0 })).toBeUndefined();
     expect(resolvePhase1Banner({ textChanges: 4, visualCount: 0, ocrPageCount: 0 })).toBeUndefined();
   });
 
-  it('resolvePhase1ExportAvailability_disables_changed_pages_on_0_text_changes_and_keeps_annotated_enabled', () => {
-    const visualOnly = resolvePhase1ExportAvailability({
-      hasChanges: false,
-      visualCount: 1,
+  it('resolvePhase1ExportAvailability_gates_annotated_to_OCR_PDFs_and_disables_changed_pages_on_0_changes', () => {
+    const digital = resolvePhase1ExportAvailability({
+      hasChanges: true,
+      visualCount: 0,
+      hasOcr: false,
       hasStaticDocx: true,
       hasFlowingPdf: true,
     });
-    expect(visualOnly['pdf']).toEqual({ enabled: true });
-    expect(visualOnly['static']).toEqual({ enabled: true });
-    expect(visualOnly['pdf-annotated']).toEqual({ enabled: true });
-    expect(visualOnly['pdf-changed'].enabled).toBe(false);
-    expect(visualOnly['pdf-changed'].reason).toContain('Use Annotated Original PDF');
+    expect(digital['pdf']).toEqual({ enabled: true });
+    expect(digital['static']).toEqual({ enabled: true });
+    expect(digital['pdf-changed']).toEqual({ enabled: true });
+    expect(digital['pdf-annotated']).toEqual({
+      enabled: false,
+      reason: 'Only used for scanned/OCR PDFs',
+    });
+
+    const ocrNoChanges = resolvePhase1ExportAvailability({
+      hasChanges: false,
+      visualCount: 1,
+      hasOcr: true,
+      hasStaticDocx: true,
+      hasFlowingPdf: true,
+    });
+    expect(ocrNoChanges['pdf']).toEqual({ enabled: true });
+    expect(ocrNoChanges['static']).toEqual({ enabled: true });
+    expect(ocrNoChanges['pdf-annotated']).toEqual({ enabled: true });
+    expect(ocrNoChanges['pdf-changed']).toEqual({
+      enabled: false,
+      reason: 'Not offered: the redline has no changes',
+    });
 
     const cb = vi.fn();
     cb();

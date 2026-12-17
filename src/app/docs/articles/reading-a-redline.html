@@ -30,9 +30,9 @@ icon: eye
 <p>If your computer does not have a font the document uses, <code>redline</code> fetches an open look-alike with the same letter widths from its own site, so lines and pages still break where they should. Only the font file is fetched. Nothing about your document is sent.</p>
 
 <h2 id="rd-pdf">PDF and Word-to-PDF views</h2>
-<p>When comparing PDFs or a Word draft against a PDF, the workspace opens on the clean <b>flowing redline</b> first and adds a second view toggle right beside it:</p>
+<p>When comparing PDFs or a Word draft against a PDF, the workspace opens cleanly in the <b>flowing redline</b> view. If either uploaded PDF contained scanned image pages processed with offline OCR, a view switch also lets you inspect the scanned pages directly:</p>
 <ul>
-  <li><b>flowing redline</b> lays out the compared body and footnote text in clean, readable legal pages. Click any highlighted change in the flowing view and press <b>Inspect on Original Page</b> to jump straight to that exact page in the original PDF.</li>
-  <li><b>original pages</b> renders your actual uploaded PDF pages inside the browser: side-by-side spreads for PDF-to-PDF (with red deletions, blue insertions, and amber <b>visual diff</b> highlights for wet-ink signatures, stamps, redactions, or graphics), or annotated PDF pages paired with a Word-side change strip for Word-to-PDF.</li>
-  <li>When scanned pages ran through offline OCR or non-text visual changes were found, a banner at the top of the flowing view lets you jump straight into <b>original pages</b> with one click. Even if zero words changed (for example, a wet-ink signature added to a page), toggling <b>visual diff on</b> lets the change arrows step right onto that page.</li>
+  <li><b>flowing redline</b> lays out the compared body and footnote text in clean, readable legal pages. On scanned PDF comparisons, click any highlighted change in the flowing view and press <b>Inspect on Original Page</b> to jump straight to that exact page in the scanned PDF.</li>
+  <li><b>original pages</b> appears for scanned/OCR PDF comparisons and defaults to showing the modified PDF pages (with an optional <b>side by side</b> layout toggle for PDF-to-PDF), marking insertions with blue double-underlines, deletions with red strikethroughs/carets, and moves in green without cluttering side comment strips or non-text visual overlays.</li>
+  <li>When scanned pages ran through offline OCR, a banner at the top of the flowing view lets you jump straight into <b>original pages</b> with one click to verify wording, numbers, or signatures directly on the scan.</li>
 </ul>

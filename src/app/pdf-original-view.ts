@@ -1,15 +1,12 @@
 /**
- * Phase 1 Original Pages Dual Interactive Viewer + Unified Visual Diff Navigation.
+ * Phase 1 Original Pages Dual Interactive Viewer (shown for scanned / OCR PDF comparisons).
  *
- * Renders actual uploaded PDF pages incrementally via PDF.js (`pdfjs-dist`) inside an
+ * Renders uploaded PDF pages incrementally via PDF.js (`pdfjs-dist`) inside an
  * IntersectionObserver + `MAX_CACHED_CANVASES = 12` LRU cache, drawing percentage-locked
- * insertion (`#5585FF`), deletion (`#FF5A5C`), and toggleable Visual Pixel Diff (`#D97706`)
- * overlays, aligned page-by-page (`PageMatch[]`) or paired with a Word-side Change Strip in
- * Word-to-PDF comparisons.
+ * insertion double-underlines, deletion strikethroughs/carets, aligned page-by-page (`PageMatch[]`).
  */
 import type {
   PageBox,
-  PageMatch,
   PdfCompareOutput,
   VisualDiffBox,
 } from '../producer/pdf-protocol';
@@ -52,8 +49,8 @@ export interface OriginalPagesViewConfig {
   originalPdf?: Uint8Array;
   modifiedPdf?: Uint8Array;
   diff: PdfCompareOutput;
-  visualBoxes: VisualDiffBox[];
-  visualDiffOn: boolean;
+  visualBoxes?: VisualDiffBox[];
+  visualDiffOn?: boolean;
   pagesShown: 'all' | 'changed';
   layout?: OriginalLayout;
   zoom?: number;
@@ -67,23 +64,10 @@ interface OverlaySpec {
     | 'rl-hl-del'
     | 'rl-hl-mvf'
     | 'rl-hl-del-caret'
-    | 'rl-hl-mvf-caret'
-    | 'rl-hl-vis';
+    | 'rl-hl-mvf-caret';
   rect: { x: number; y: number; w: number; h: number };
   stopId?: number;
-}
-
-interface WordStripEntry {
-  kind: 'ins' | 'del' | 'mvf' | 'mvt';
-  text: string;
-  stopId?: number;
-}
-
-interface DelRailEntry {
-  stopId: number;
-  op: 'delete' | 'move_from';
-  text: string;
-  yPt: number;
+  title?: string;
 }
 
 interface CachedCanvasEntry {
@@ -106,7 +90,6 @@ export class OriginalPagesView {
   private plan: OriginalViewPlan;
   private pageSizesOrig = new Map<number, [number, number]>();
   private pageSizesMod = new Map<number, [number, number]>();
-  private visualDiffOn: boolean;
   private pagesShown: 'all' | 'changed';
   private layout: OriginalLayout;
   private zoom: number;
@@ -117,7 +100,6 @@ export class OriginalPagesView {
 
   constructor(cfg: OriginalPagesViewConfig) {
     this.cfg = cfg;
-    this.visualDiffOn = cfg.visualDiffOn;
     this.pagesShown = cfg.pagesShown;
     this.layout = cfg.layout ?? 'single';
     this.zoom = Math.max(0.5, Math.min(2.0, cfg.zoom ?? 1));
@@ -130,7 +112,7 @@ export class OriginalPagesView {
       entry.holder.dataset.rendered = '';
     });
 
-    this.plan = buildOriginalViewPlan(cfg.diff, cfg.visualBoxes, cfg.pairKind, this.visualDiffOn);
+    this.plan = buildOriginalViewPlan(cfg.diff, [], cfg.pairKind, false);
     this.observer =
       typeof IntersectionObserver !== 'undefined'
         ? new IntersectionObserver(
@@ -364,9 +346,8 @@ export class OriginalPagesView {
     side: 'orig' | 'mod',
     pageNum: number,
     singlePageWithCarets = false,
-  ): { overlays: OverlaySpec[]; railEntries: DelRailEntry[] } {
+  ): OverlaySpec[] {
     const overlays: OverlaySpec[] = [];
-    const railEntries: DelRailEntry[] = [];
     const stopsForPair = this.plan.stops.filter((s) => s.pairIndex === pairIdx);
 
     for (const item of collectAnchoredHunks(this.cfg.diff, this.cfg.pairKind)) {
@@ -382,19 +363,13 @@ export class OriginalPagesView {
           }
         } else if ((h.op === 'delete' || h.op === 'move_from') && matchedStop) {
           const anchor = this.resolveDeletionAnchor(item.hunkIndex, pageNum, h);
+          const snippet = h.text.trim().slice(0, 140);
           overlays.push({
             cls: h.op === 'move_from' ? 'rl-hl-mvf-caret' : 'rl-hl-del-caret',
             rect: anchor,
             stopId: matchedStop.id,
+            title: snippet ? `${h.op === 'move_from' ? 'Moved' : 'Deleted'}: ${snippet}` : undefined,
           });
-          if (h.text.trim()) {
-            railEntries.push({
-              stopId: matchedStop.id,
-              op: h.op,
-              text: h.text.trim(),
-              yPt: anchor.y,
-            });
-          }
         }
         continue;
       }
@@ -414,79 +389,7 @@ export class OriginalPagesView {
       }
     }
 
-    if (this.cfg.pairKind === 'pdf-pdf' && this.visualDiffOn) {
-      for (let visualIndex = 0; visualIndex < this.cfg.visualBoxes.length; visualIndex++) {
-        const vb = this.cfg.visualBoxes[visualIndex]!;
-        const vbPage = side === 'orig' ? vb.orig_page : vb.mod_page;
-        if (vbPage !== pageNum) continue;
-        const matchedStop = stopsForPair.find((s) => s.visualIndex === visualIndex);
-        overlays.push({ cls: 'rl-hl-vis', rect: vb.bbox, stopId: matchedStop?.id });
-      }
-    }
-
-    return { overlays, railEntries };
-  }
-
-  private collectWordStripEntries(pm: PageMatch, pairIdx: number): WordStripEntry[] {
-    if (this.cfg.pairKind !== 'word-pdf') return [];
-    const stopsForPair = this.plan.stops.filter((s) => s.pairIndex === pairIdx);
-    const entries: WordStripEntry[] = [];
-    for (const item of collectAnchoredHunks(this.cfg.diff, 'word-pdf')) {
-      const origMatch = pm.orig_page && item.origPage === pm.orig_page;
-      const modMatch = pm.mod_page && item.modPage === pm.mod_page;
-      if (!origMatch && !modMatch) continue;
-      const h = item.hunk;
-      const kind =
-        h.op === 'insert'
-          ? 'ins'
-          : h.op === 'delete'
-            ? 'del'
-            : h.op === 'move_from'
-              ? 'mvf'
-              : 'mvt';
-      const st = stopsForPair.find((s) => s.hunkIndex === item.hunkIndex);
-      entries.push({ kind, text: h.text, stopId: st?.id });
-    }
-    return entries;
-  }
-
-  private buildDeletionRail(railEntries: DelRailEntry[]): HTMLElement | null {
-    if (railEntries.length === 0) return null;
-    const aside = document.createElement('aside');
-    aside.className = 'rl-del-rail';
-    aside.setAttribute('aria-label', 'Removed text on this page');
-
-    const head = document.createElement('div');
-    head.className = 'rl-del-rail-head';
-    head.textContent = `Removed from original (${railEntries.length})`;
-    aside.append(head);
-
-    const sorted = [...railEntries].sort((a, b) => a.yPt - b.yPt);
-    for (const entry of sorted) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'rl-del-rail-item';
-      btn.dataset.railStop = String(entry.stopId);
-      btn.title = entry.text;
-
-      const badge = document.createElement('span');
-      badge.className = 'rl-del-rail-badge';
-      badge.textContent = entry.op === 'move_from' ? 'Moved' : 'Deleted';
-
-      const snippet = document.createElement('span');
-      snippet.className = `rl-del-rail-text rl-del-rail-text-${entry.op === 'move_from' ? 'mvf' : 'del'}`;
-      snippet.textContent =
-        entry.text.length > 180 ? `${entry.text.slice(0, 177)}…` : entry.text;
-
-      btn.append(badge, snippet);
-      btn.addEventListener('click', () => {
-        this.focusStop(entry.stopId, false);
-        this.cfg.onActiveStopChange?.(entry.stopId);
-      });
-      aside.append(btn);
-    }
-
-    return aside;
+    return overlays;
   }
 
   private createPageTile(
@@ -496,7 +399,7 @@ export class OriginalPagesView {
     missingCopy: string,
     singlePageWithCarets = false,
     captionSuffix = '',
-  ): { tile: HTMLElement; rail: HTMLElement | null } {
+  ): HTMLElement {
     const tile = document.createElement('div');
     tile.className = 'rl-pdf-tile';
 
@@ -514,7 +417,7 @@ export class OriginalPagesView {
       blank.className = 'rl-pdf-placeholder';
       blank.textContent = missingCopy;
       tile.append(blank);
-      return { tile, rail: null };
+      return tile;
     }
 
     const sizeMap = side === 'orig' ? this.pageSizesOrig : this.pageSizesMod;
@@ -530,7 +433,7 @@ export class OriginalPagesView {
 
     const overlayLayer = document.createElement('div');
     overlayLayer.className = 'rl-pdf-overlays';
-    const { overlays, railEntries } = this.collectOverlaysForSide(
+    const overlays = this.collectOverlaysForSide(
       pairIdx,
       side,
       pageNum,
@@ -540,6 +443,7 @@ export class OriginalPagesView {
       const box = document.createElement('div');
       box.className = `rl-hl ${ov.cls}`;
       if (ov.stopId) box.dataset.origStop = String(ov.stopId);
+      if (ov.title) box.title = ov.title;
       box.dataset.xPt = String(ov.rect.x);
       box.dataset.yPt = String(ov.rect.y);
       box.dataset.wPt = String(ov.rect.w);
@@ -556,10 +460,7 @@ export class OriginalPagesView {
     this.applyTilePageSize(pageBox, wPt, hPt);
     tile.append(pageBox);
     this.observer?.observe(pageBox);
-    return {
-      tile,
-      rail: singlePageWithCarets ? this.buildDeletionRail(railEntries) : null,
-    };
+    return tile;
   }
 
   private buildDom(): void {
@@ -581,63 +482,28 @@ export class OriginalPagesView {
         if (this.layout === 'dual') {
           row.classList.add('rl-pdf-spread-dual');
           row.append(
-            this.createPageTile(pairIdx, 'orig', pm.orig_page, 'Page inserted here — not in original').tile,
+            this.createPageTile(pairIdx, 'orig', pm.orig_page, 'Page inserted here — not in original'),
           );
           row.append(
-            this.createPageTile(pairIdx, 'mod', pm.mod_page, 'Page removed from modified').tile,
+            this.createPageTile(pairIdx, 'mod', pm.mod_page, 'Page removed from modified'),
           );
         } else {
           row.classList.add('rl-pdf-spread-single');
           if (pm.mod_page) {
-            const { tile, rail } = this.createPageTile(pairIdx, 'mod', pm.mod_page, '', true);
-            row.append(tile);
-            if (rail) {
-              row.classList.add('has-del-rail');
-              row.append(rail);
-            }
+            row.append(this.createPageTile(pairIdx, 'mod', pm.mod_page, '', true));
           } else {
             row.append(
-              this.createPageTile(pairIdx, 'orig', pm.orig_page, 'No page preview available', false, ' (removed)').tile,
+              this.createPageTile(pairIdx, 'orig', pm.orig_page, 'No page preview available', false, ' (removed)'),
             );
           }
         }
       } else {
-        row.classList.add('rl-pdf-spread-dual');
+        row.classList.add('rl-pdf-spread-single');
         const pdfSide: 'orig' | 'mod' = this.cfg.targetSide === 'modified' ? 'mod' : 'orig';
         const pdfPage = pdfSide === 'mod' ? pm.mod_page : pm.orig_page;
         row.append(
-          this.createPageTile(pairIdx, pdfSide, pdfPage, 'No corresponding PDF page').tile,
+          this.createPageTile(pairIdx, pdfSide, pdfPage, 'No corresponding PDF page', pdfSide === 'mod'),
         );
-
-        const strip = document.createElement('div');
-        strip.className = 'rl-word-strip';
-        const stripTitle = document.createElement('div');
-        stripTitle.className = 'rl-pdf-caption';
-        stripTitle.textContent = 'Word version changes';
-        strip.append(stripTitle);
-
-        const items = this.collectWordStripEntries(pm, pairIdx);
-        if (items.length === 0) {
-          const none = document.createElement('p');
-          none.className = 'rl-word-strip-empty';
-          none.textContent = 'No edits anchored on this page.';
-          strip.append(none);
-        } else {
-          for (const it of items) {
-            const card = document.createElement('div');
-            card.className = `rl-word-card rl-word-card-${it.kind}`;
-            if (it.stopId) {
-              card.dataset.origStop = String(it.stopId);
-              card.addEventListener('click', () => {
-                this.focusStop(it.stopId!, false);
-                this.cfg.onActiveStopChange?.(it.stopId!);
-              });
-            }
-            card.textContent = `${it.kind === 'ins' || it.kind === 'mvt' ? '+ ' : '− '}${it.text}`;
-            strip.append(card);
-          }
-        }
-        row.append(strip);
       }
 
       this.rowElements.push(row);
@@ -721,51 +587,10 @@ export class OriginalPagesView {
     ]);
   }
 
-  getFirstVisualStop(): { stopId: number; pageNum?: number } | undefined {
-    const vis = this.plan.stops.find((s) => s.kind === 'visual');
-    if (!vis) return undefined;
-    return { stopId: vis.id, pageNum: vis.modPage ?? vis.origPage };
-  }
-
-  getVisualPages(): number[] {
-    const pages = new Set<number>();
-    for (const vb of this.cfg.visualBoxes) {
-      const p = this.layout === 'single' ? (vb.mod_page ?? vb.orig_page) : (vb.orig_page ?? vb.mod_page);
-      if (p && Number.isFinite(p)) pages.add(Math.trunc(p));
-    }
-    return [...pages].sort((a, b) => a - b);
-  }
-
-  isStopInViewport(stopNum: number): boolean {
-    const targets = Array.from(
-      this.cfg.host.querySelectorAll<HTMLElement>(`[data-orig-stop="${stopNum}"]`),
-    ).filter((el) => !el.closest('[hidden]'));
-    if (targets.length === 0) return false;
-    const sr = this.cfg.scrollContainer.getBoundingClientRect();
-    const topBound = sr.height > 0 ? sr.top : 0;
-    const bottomBound = sr.height > 0 ? sr.bottom : window.innerHeight;
-    return targets.some((el) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && r.bottom >= topBound && r.top <= bottomBound;
-    });
-  }
-
   setPagesShown(which: 'all' | 'changed'): void {
     if (this.pagesShown === which) return;
     this.pagesShown = which;
     this.applyPagesFilter();
-  }
-
-  setVisualDiffOn(on: boolean): void {
-    if (this.visualDiffOn === on) return;
-    this.visualDiffOn = on;
-    this.plan = buildOriginalViewPlan(this.cfg.diff, this.cfg.visualBoxes, this.cfg.pairKind, on);
-    this.buildDom();
-    this.applyPagesFilter();
-    this.activeStop = Math.min(this.activeStop, this.plan.stops.length);
-    if (this.activeStop > 0) {
-      this.focusStop(this.activeStop, false);
-    }
   }
 
   getStopsCount(): number {
@@ -781,21 +606,12 @@ export class OriginalPagesView {
     for (const old of Array.from(this.cfg.host.querySelectorAll('.rl-cur'))) {
       old.classList.remove('rl-cur');
     }
-    for (const old of Array.from(this.cfg.host.querySelectorAll('.rl-cur-rail'))) {
-      old.classList.remove('rl-cur-rail');
-    }
     const targets = Array.from(
       this.cfg.host.querySelectorAll<HTMLElement>(`[data-orig-stop="${stopNum}"]`),
     ).filter((el) => !el.closest('[hidden]'));
 
     for (const el of targets) {
       el.classList.add('rl-cur');
-    }
-
-    for (const railEl of Array.from(
-      this.cfg.host.querySelectorAll<HTMLElement>(`[data-rail-stop="${stopNum}"]`),
-    ).filter((el) => !el.closest('[hidden]'))) {
-      railEl.classList.add('rl-cur-rail');
     }
 
     const stop = this.plan.stops[stopNum - 1];

@@ -577,7 +577,7 @@ function buildCoverBox(diff: PdfCompareOutput, meta: PdfExportMeta, visualCount?
 
   const verify = document.createElement('div');
   verify.className = 'rl-cover-verify';
-  verify.textContent = 'Verification: Character & Visual Coverage Verified (Layout Reconstructed)';
+  verify.textContent = 'Verification: Character Coverage Verified (Layout Reconstructed)';
   box.append(verify);
 
   const legH = document.createElement('h2');

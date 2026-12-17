@@ -19,7 +19,6 @@ export type CheckId =
   | 'pdf-cmp-mod-coverage'
   | 'pdf-cmp-ocr-coverage'
   | 'pdf-cmp-consistency'
-  | 'pdf-cmp-visual'
   | 'pdf-cmp-boxes';
 
 export type OutputKind =
@@ -30,14 +29,13 @@ export type OutputKind =
   | 'pdf-compare'
   | 'annotated-original-pdf';
 
-export const PDF_COMPARE_TIER = 'Verified Character & Visual Coverage (Layout Reconstructed)';
+export const PDF_COMPARE_TIER = 'Verified Character Coverage (Layout Reconstructed)';
 
 export const PDF_COMPARE_CHECKS: readonly CheckId[] = [
   'pdf-cmp-orig-coverage',
   'pdf-cmp-mod-coverage',
   'pdf-cmp-ocr-coverage',
   'pdf-cmp-consistency',
-  'pdf-cmp-visual',
 ];
 
 /** The checks run on each kind of output, in the order they are reported. */
@@ -113,7 +111,6 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   'pdf-cmp-mod-coverage': 'All readable text from the modified document was accounted for',
   'pdf-cmp-ocr-coverage': 'Every scanned or hidden-layer page was scanned by offline OCR',
   'pdf-cmp-consistency': 'Cover-page counts and exported files match the displayed redline',
-  'pdf-cmp-visual': 'Every page with differing non-text graphics was checked visually',
   'pdf-cmp-boxes': 'Every page highlight box stays inside its page and matches its word',
 };
 

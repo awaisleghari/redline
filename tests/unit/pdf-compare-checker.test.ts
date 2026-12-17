@@ -387,11 +387,10 @@ describe('Independent Phase 1 Checker & Sabotage Suite (PR C Task 7)', () => {
     expect(repD.checks.find((c) => c.id === 'pdf-cmp-consistency')?.passed).toBe(false);
   });
 
-  it('Sabotage 6: fails pdf-cmp-visual when a graphics-differing page pair is omitted from visualAudit', async () => {
+  it('allows PDF pairs with differing non-text graphics to pass all 4 PDF_COMPARE_CHECKS with visualAudit: []', async () => {
     const f = await buildGreenPdfFixture(true);
 
-    // Pass without (2, 2) in visualAudit -> MUST FAIL
-    const missingVisual = await checkPdfCompare({
+    const report = await checkPdfCompare({
       original: f.origPdf,
       modified: f.modPdf,
       originalKind: 'pdf',
@@ -404,24 +403,8 @@ describe('Independent Phase 1 Checker & Sabotage Suite (PR C Task 7)', () => {
       ocrAudit: f.ocrAudit,
       visualAudit: [],
     });
-    expect(missingVisual.passed).toBe(false);
-    expect(missingVisual.checks.find((c) => c.id === 'pdf-cmp-visual')?.passed).toBe(false);
-
-    // Include (2, 2) in visualAudit -> PASSES
-    const presentVisual = await checkPdfCompare({
-      original: f.origPdf,
-      modified: f.modPdf,
-      originalKind: 'pdf',
-      modifiedKind: 'pdf',
-      originalName: META.originalName,
-      modifiedName: META.modifiedName,
-      comparedAt: META.comparedAt,
-      flowingPdf: f.flowingPdf,
-      staticDocx: f.staticDocx,
-      ocrAudit: f.ocrAudit,
-      visualAudit: f.visualAudit,
-    });
-    expect(presentVisual.passed).toBe(true);
+    expect(report.passed).toBe(true);
+    expect(report.checks.map((c) => c.id)).toEqual([...PDF_COMPARE_CHECKS]);
   });
 
   it('Sabotage 7: fails pdf-cmp-boxes when Annotated Original PDF truncates a page or stamps out-of-bounds rectangles', async () => {

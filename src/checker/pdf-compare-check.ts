@@ -8,7 +8,7 @@
 import { leftoverTrackedChanges } from './detail-checks';
 import { STANDARD_COLOURS, type StaticKind } from './formatting';
 import { DocxPackage, PackageError } from './package';
-import { PdfError, readPdf, type PdfChar, type PdfReading, type PdfShape } from './pdf';
+import { PdfError, readPdf, type PdfChar, type PdfReading } from './pdf';
 import {
   CHECK_TITLES,
   PDF_COMPARE_CHECKS,
@@ -599,23 +599,6 @@ function findRequiredOcrPages(reading: PdfReading): number[] {
   return required;
 }
 
-function pageNonTextGraphicSignature(shapes: PdfShape[], page: number): string {
-  const relevant = shapes
-    .filter((s) => {
-      if (s.page !== page) return false;
-      if (s.kind === 'picture' || s.kind === 'shading') return true;
-      if (![s.x1, s.y1, s.x2, s.y2].every(Number.isFinite)) return true;
-      // Ignore thin horizontal typography underlines/table rules (`<= 3 pt` tall)
-      return !(s.x2 - s.x1 > 3 && s.y2 - s.y1 <= 3);
-    })
-    .map(
-      (s) =>
-        `${s.kind}:${s.color}:${Math.round(s.x1)}:${Math.round(s.y1)}:${Math.round(s.x2)}:${Math.round(s.y2)}`,
-    )
-    .sort();
-  return relevant.join('|');
-}
-
 function parseCoverCountsFromLines(lines: string[]): { insertions?: number; deletions?: number; moves?: number } {
   const joined = lines.join('\n');
   const insMatch = /Insertions:\s*(\d+)/.exec(joined);
@@ -802,7 +785,7 @@ export async function checkPdfCompare(input: PdfCompareCheckInput): Promise<Chec
         return fail('pdf-cmp-consistency', { message: leftover[0]! });
       }
 
-      const PHASE1_COVER_PHRASE = 'Character & Visual Coverage Verified (Layout Reconstructed)';
+      const PHASE1_COVER_PHRASE = 'Character Coverage Verified (Layout Reconstructed)';
       const coverLines = staticModView.cover;
       const coverJoined = coverLines.join('\n');
       if (coverLines.length === 0) {
@@ -922,57 +905,11 @@ export async function checkPdfCompare(input: PdfCompareCheckInput): Promise<Chec
     }
   };
 
-  // 5. Visual pixel diff coverage check (PDF↔PDF only)
-  const checkVisualCoverage = (): CheckResult => {
-    if (input.originalKind !== 'pdf' || input.modifiedKind !== 'pdf' || !origPdfReading || !modPdfReading) {
-      return pass('pdf-cmp-visual', 'Not applicable for Word-vs-PDF comparison.');
-    }
-    try {
-      const pairsToCheck: { origPage: number; modPage: number }[] = input.pagePairs
-        ? input.pagePairs
-            .filter((p) => p.kind === 'matched' && p.origPage && p.modPage)
-            .map((p) => ({ origPage: p.origPage!, modPage: p.modPage! }))
-        : Array.from(
-            { length: Math.min(origPdfReading.pages, modPdfReading.pages) },
-            (_, idx) => ({ origPage: idx + 1, modPage: idx + 1 }),
-          );
-
-      const auditedKeys = new Set(
-        input.visualAudit
-          .filter((a) => a.origPage && a.modPage)
-          .map((a) => `${a.origPage}:${a.modPage}`),
-      );
-
-      const missed: string[] = [];
-      for (const pair of pairsToCheck) {
-        const sigA = pageNonTextGraphicSignature(origPdfReading.shapes, pair.origPage);
-        const sigB = pageNonTextGraphicSignature(modPdfReading.shapes, pair.modPage);
-        if (sigA !== sigB && !auditedKeys.has(`${pair.origPage}:${pair.modPage}`)) {
-          missed.push(`(${pair.origPage} vs ${pair.modPage})`);
-        }
-      }
-      if (missed.length > 0) {
-        return fail('pdf-cmp-visual', {
-          message: `Page pair(s) with differing non-text graphics were not inspected visually: ${missed.join(', ')}.`,
-          expected: 'All graphics-differing page pairs covered by visual pixel diff',
-          found: `Missing: ${missed.join(', ')}`,
-        });
-      }
-      return pass(
-        'pdf-cmp-visual',
-        `All matched page pairs with differing non-text graphics (${pairsToCheck.length} checked) were covered.`,
-      );
-    } catch (error) {
-      return fail('pdf-cmp-visual', { message: describeError(error) });
-    }
-  };
-
   const results: CheckResult[] = [
     origCoverage,
     modCoverage,
     checkOcrCoverage(),
     checkConsistency(),
-    checkVisualCoverage(),
   ];
 
   return {
@@ -1002,7 +939,7 @@ export async function checkAnnotatedOriginalPdf(input: AnnotatedPdfCheckInput): 
       };
     }
 
-    const PHASE1_COVER_PHRASE = 'Character & Visual Coverage Verified (Layout Reconstructed)';
+    const PHASE1_COVER_PHRASE = 'Character Coverage Verified (Layout Reconstructed)';
     const coverCompact = annotated.chars
       .filter((c) => c.page === 1)
       .map((c) => c.c)
