@@ -2,6 +2,9 @@
 import { startContainer, stopContainer } from '../pdf/container';
 
 export default async function globalSetup(): Promise<() => void> {
+  if (process.env.REDLINE_SKIP_CONTAINER === '1') {
+    return () => {};
+  }
   await startContainer();
   return () => stopContainer();
 }

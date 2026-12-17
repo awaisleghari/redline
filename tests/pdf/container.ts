@@ -26,14 +26,18 @@ function docker(args: string[], allowFailure = false): string {
  * Start the OnlyOffice PDF converter container (redline-pdf).
  */
 export async function startContainer(): Promise<void> {
-  // Docker Hub sometimes refuses the base-image lookup for a moment ("429 Too Many Requests"); try again before giving up.
-  for (let attempt = 1; ; attempt++) {
-    try {
-      docker(['build', '-q', '-t', 'redline-pdf', join(root, 'pdf-container')]);
-      break;
-    } catch (error) {
-      if (attempt === 5 || !/429|Too Many Requests/.test(String(error))) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 30_000));
+  if (process.env.REDLINE_USE_PREBUILT_IMAGE === '1') {
+    docker(['image', 'inspect', 'redline-pdf']);
+  } else {
+    // Docker Hub sometimes refuses the base-image lookup for a moment ("429 Too Many Requests"); try again before giving up.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        docker(['build', '-q', '-t', 'redline-pdf', join(root, 'pdf-container')]);
+        break;
+      } catch (error) {
+        if (attempt === 5 || !/429|Too Many Requests/.test(String(error))) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 30_000));
+      }
     }
   }
   docker(['rm', '-f', CONTAINER_NAME], true);

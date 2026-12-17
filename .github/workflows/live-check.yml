@@ -1,0 +1,40 @@
+name: Live Site Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Deployed site URL to verify
+        required: true
+        default: https://useredline.dev
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  live-check:
+    name: Verify Live Deployment
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: .cache/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Run live health and converter verification
+        env:
+          TARGET_URL: ${{ inputs.url }}
+        run: npm run test:live -- "$TARGET_URL"
