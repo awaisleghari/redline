@@ -63,7 +63,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: native-ci-v7
+          key: native-ci-v8
           cache-on-failure: false
       - name: Start native tests and Clippy before Node and .NET setup
         shell: bash
@@ -148,7 +148,7 @@ jobs:
           test -f "$RUNNER_TEMP/native.passed"
 
   wasm:
-    name: Rebuild and verify shipped WASM
+    name: Rust WASM release check and shipped engine verification
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -159,7 +159,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wasm-ci-v7
+          key: wasm-ci-v8
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -170,6 +170,7 @@ jobs:
           # Never compare a leftover checkout against itself if generation becomes a no-op.
           rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
           PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
+      - run: cargo check --locked --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml
       - name: Require byte-identical tracked outputs
         run: |
           for file in pdf_compare_wasm.js pdf_compare_wasm.d.ts pdf_compare_wasm_bg.wasm; do
@@ -184,7 +185,7 @@ jobs:
           retention-days: 1
 
   integration:
-    name: ${{ matrix.suite }} · ${{ matrix.shard }}${{ matrix.wasm_check && ' + WASM release check' || '' }}
+    name: ${{ matrix.suite }} · ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -201,21 +202,10 @@ jobs:
             shard: 1/2
           - suite: PDF
             shard: 2/2
-            wasm_check: true
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - *node
       - *modules
-
-      # Use the shard without image export for the independent target check.
-      - if: matrix.wasm_check
-        run: bash .github/scripts/setup-rust.sh wasm
-      - if: matrix.wasm_check
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: crates/redline-pdf-core
-          key: target-ci-v7
-          cache-on-failure: false
 
       # Include file modes, deletions and the entire Docker build context.
       - id: image
@@ -284,19 +274,7 @@ jobs:
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
-          WASM_CHECK: ${{ matrix.wasm_check }}
-        shell: bash
-        run: |
-          if [[ "$WASM_CHECK" == true ]]; then
-            CARGO_BUILD_JOBS=2 cargo check --locked --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml &
-            check_pid=$!
-          fi
-          status=0
-          npm run test:pdf -- --shard="$SHARD" || status=1
-          if [[ "$WASM_CHECK" == true ]]; then
-            wait "$check_pid" || { echo "::error::WASM release check failed"; status=1; }
-          fi
-          exit "$status"
+        run: npm run test:pdf -- --shard="$SHARD"
 
       - name: Run all discovered Playwright tests across shards
         if: matrix.suite != 'PDF'

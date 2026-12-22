@@ -69,10 +69,9 @@ vision = []
 
 [lib]
 name = "pdf_inspector"
-crate-type = [
-    "lib",
-    "cdylib",
-]
+# Redline links this crate as a Rust library. The standalone foreign
+# library would otherwise be linked as well on every clean build.
+crate-type = ["lib"]
 path = "src/lib.rs"
 
 [[bin]]
