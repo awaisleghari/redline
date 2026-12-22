@@ -62,7 +62,16 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - name: Check for a preinstalled .NET 10 SDK
+        id: sdk
+        shell: bash
+        run: |
+          if version=$(dotnet --version) && [[ "$version" =~ ^10\.0\.[0-9]+$ ]]; then
+            echo "Using .NET SDK $version"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.sdk.outputs.ready != 'true'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
 
@@ -95,7 +104,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: native-ci-v4
+          key: native-ci-v5
           cache-on-failure: false
       - name: Run native tests, Worker tests, schema validation and lint
         shell: bash
@@ -148,7 +157,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wasm-ci-v4
+          key: wasm-ci-v5
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
