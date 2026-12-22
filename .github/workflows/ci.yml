@@ -1,5 +1,9 @@
 name: CI
 
+# One controlled full run without any repository cache reads or writes.
+env:
+  BENCHMARK_COLD: 'true'
+
 on:
   pull_request:
     branches: [main]
@@ -31,12 +35,14 @@ jobs:
       - &modules
         id: modules
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: env.BENCHMARK_COLD != 'true'
         with:
           path: node_modules
           key: modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: env.BENCHMARK_COLD != 'true'
         with:
           path: .cache/ocr-models
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
@@ -58,7 +64,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
@@ -66,6 +72,7 @@ jobs:
 
       - name: Cache NuGet packages
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: env.BENCHMARK_COLD != 'true'
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
@@ -100,6 +107,7 @@ jobs:
           toolchain: 1.100.1
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.BENCHMARK_COLD != 'true'
         with:
           workspaces: crates/redline-pdf-core
           key: wasm-release
@@ -140,6 +148,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.BENCHMARK_COLD != 'true'
         with:
           workspaces: crates/redline-pdf-core
           key: tests-clippy-wasm-check
@@ -160,6 +169,7 @@ jobs:
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: env.BENCHMARK_COLD != 'true'
         with:
           path: .cache/ocr-models
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
@@ -196,6 +206,7 @@ jobs:
         if: matrix.suite != 'browser'
         run: echo "key=converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: env.BENCHMARK_COLD != 'true'
         id: converter
         if: matrix.suite != 'browser'
         with:
@@ -203,12 +214,12 @@ jobs:
           key: ${{ steps.image.outputs.key }}
 
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite != 'PDF'
+        if: env.BENCHMARK_COLD != 'true' && matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite != 'PDF'
+        if: env.BENCHMARK_COLD != 'true' && matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
           key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -239,16 +250,16 @@ jobs:
           fi
           wait "$image_pid"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
+        if: env.BENCHMARK_COLD != 'true' && matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
         with:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
 
       - name: Export converter on cache miss
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: env.BENCHMARK_COLD != 'true' && matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
         run: docker save -o /tmp/redline-pdf.tar redline-pdf
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: env.BENCHMARK_COLD != 'true' && matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
         with:
           path: /tmp/redline-pdf.tar
           key: ${{ steps.image.outputs.key }}
