@@ -1,4 +1,5 @@
 /** Messages exchanged between the page and the Producer's Web Worker. */
+import type { ScrubDocxReport } from './scrub-docx';
 
 export interface CompareRequest {
   type: 'compare';
@@ -46,7 +47,21 @@ export interface PrintCopyRequest {
   docx: ArrayBuffer;
 }
 
-export type ProducerRequest = CompareRequest | StaticRequest | RenderRequest | ChangedPagesRequest | InspectUploadRequest | PrintCopyRequest;
+export interface ScrubDocxRequest {
+  type: 'scrub-docx';
+  id: number;
+  docx: ArrayBuffer;
+  removeHiddenText?: boolean;
+}
+
+export type ProducerRequest =
+  | CompareRequest
+  | StaticRequest
+  | RenderRequest
+  | ChangedPagesRequest
+  | InspectUploadRequest
+  | PrintCopyRequest
+  | ScrubDocxRequest;
 
 export type ProducerResponse =
   | { type: 'compared'; id: number; trackedChanges: ArrayBuffer; engineMs: number }
@@ -55,6 +70,7 @@ export type ProducerResponse =
   | { type: 'changed-pages-made'; id: number; pdf: ArrayBuffer; kept: number[]; total: number }
   | { type: 'upload-inspected'; id: number; valid: boolean; hasTrackedChanges: boolean; mainTextBytes: number }
   | { type: 'print-copy-made'; id: number; docx: ArrayBuffer }
+  | { type: 'docx-scrubbed'; id: number; docx: ArrayBuffer; report: ScrubDocxReport }
   | { type: 'failed'; id: number; message: string };
 
 /** Author name given to the engine; each kind of change is then relabelled (see label-authors.ts). */

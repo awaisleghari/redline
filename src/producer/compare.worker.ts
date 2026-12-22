@@ -82,6 +82,12 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
       const docx = copy.slice().buffer;
       response = { type: 'print-copy-made', id: request.id, docx };
       transfer = [docx];
+    } else if (request.type === 'scrub-docx') {
+      const { scrubDocx } = await import('./scrub-docx');
+      const scrubbed = await scrubDocx(new Uint8Array(request.docx), { removeHiddenText: request.removeHiddenText });
+      const docx = scrubbed.docx.slice().buffer;
+      response = { type: 'docx-scrubbed', id: request.id, docx, report: scrubbed.report };
+      transfer = [docx];
     } else {
       return;
     }
