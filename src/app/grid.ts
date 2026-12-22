@@ -161,16 +161,19 @@ export function startGrid(cv: HTMLCanvasElement, invert: boolean): GridHandle {
     draw(now);
   };
 
-  resize();
+  // Assigning canvas dimensions clears the bitmap. Repaint in the same
+  // callback so neither first layout nor a resize can present an empty frame.
+  const resizeAndPaint = (): void => {
+    resize();
+    if (reduce) still();
+    else draw(performance.now());
+  };
+  resizeAndPaint();
   if (window.ResizeObserver) {
-    h.ro = new ResizeObserver(() => {
-      resize();
-      if (reduce) still();
-    });
+    h.ro = new ResizeObserver(resizeAndPaint);
     h.ro.observe(cv);
   }
-  if (reduce) still();
-  else h.raf = requestAnimationFrame(tick);
+  if (!reduce) h.raf = requestAnimationFrame(tick);
   return h;
 }
 
