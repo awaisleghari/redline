@@ -58,7 +58,7 @@ function renderRunXml(text: string, rPrInner: string): string {
   return parts
     .map((part, idx) => {
       const br = idx > 0 ? '<w:br/>' : '';
-      return `${br}<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(part)}</w:t></w:r>`;
+      return `<w:r>${rPr}${br}<w:t xml:space="preserve">${escapeXml(part)}</w:t></w:r>`;
     })
     .join('');
 }
