@@ -35,6 +35,7 @@ const REQUIRED_CHECKS = ['issues-list-structure', 'issues-list-fidelity'] as con
 
 function hasAllRequiredPasses(report: CheckReport): boolean {
   if (report.output !== 'issues-list' || !report.passed) return false;
+  if (report.checks.length !== REQUIRED_CHECKS.length || !report.checks.every((c) => c.passed)) return false;
   return REQUIRED_CHECKS.every((id) => report.checks.some((c) => c.id === id && c.passed));
 }
 

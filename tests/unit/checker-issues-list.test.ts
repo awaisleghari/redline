@@ -270,4 +270,244 @@ describe('checkIssuesList (Independent Checker gate)', () => {
     expect(blocked.docx).toBeUndefined();
     expect(blocked.csv).toBeUndefined();
   });
+
+  it('catches hallucinated text wrapped inside w:hyperlink in column 3', async () => {
+    const pair = await makeRealWordPair();
+    const insightsDoc = await fromStaticRedlineDocx(pair.staticDocx, {
+      meta: { originalName: pair.originalName, modifiedName: pair.modifiedName, comparedAt: pair.comparedAt },
+    });
+    const cleanDocx = await buildIssuesListDocx(
+      buildIssuesList(insightsDoc, analyzeLegalInsights(insightsDoc), { filter: 'material', meta: insightsDoc.meta }),
+    );
+    const z = await JSZip.loadAsync(cleanDocx);
+    const xml = await z.file('word/document.xml')!.async('string');
+    const injected = xml.replace(
+      '$500,000</w:t></w:r>',
+      '$500,000</w:t></w:r><w:hyperlink><w:r><w:t>$999,999 HALLUCINATED</w:t></w:r></w:hyperlink>',
+    );
+    expect(injected).not.toBe(xml);
+    z.file('word/document.xml', injected);
+    const check = await checkIssuesList({
+      staticRedlineDocx: pair.staticDocx,
+      originalName: pair.originalName,
+      modifiedName: pair.modifiedName,
+      issuesListDocx: await z.generateAsync({ type: 'uint8array' }),
+    });
+    expect(check.passed).toBe(false);
+    expect(check.checks.find((c) => c.id === 'issues-list-fidelity')?.passed).toBe(false);
+  });
+
+  it('catches an extra fabricated table appended to w:body', async () => {
+    const pair = await makeRealWordPair();
+    const insightsDoc = await fromStaticRedlineDocx(pair.staticDocx, {
+      meta: { originalName: pair.originalName, modifiedName: pair.modifiedName, comparedAt: pair.comparedAt },
+    });
+    const cleanDocx = await buildIssuesListDocx(
+      buildIssuesList(insightsDoc, analyzeLegalInsights(insightsDoc), { filter: 'material', meta: insightsDoc.meta }),
+    );
+    const z = await JSZip.loadAsync(cleanDocx);
+    const xml = await z.file('word/document.xml')!.async('string');
+    z.file('word/document.xml', xml.replace('</w:body>', '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Extra</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body>'));
+    const check = await checkIssuesList({
+      staticRedlineDocx: pair.staticDocx,
+      originalName: pair.originalName,
+      modifiedName: pair.modifiedName,
+      issuesListDocx: await z.generateAsync({ type: 'uint8array' }),
+    });
+    expect(check.passed).toBe(false);
+    expect(check.checks.find((c) => c.id === 'issues-list-structure')?.passed).toBe(false);
+  });
+
+  it('catches currency symbol and sign tampering ($500,000 -> €500,000 / -500,000)', async () => {
+    const pair = await makeRealWordPair();
+    const insightsDoc = await fromStaticRedlineDocx(pair.staticDocx, {
+      meta: { originalName: pair.originalName, modifiedName: pair.modifiedName, comparedAt: pair.comparedAt },
+    });
+    const cleanCsv = new TextDecoder().decode(
+      buildIssuesListCsvBytes(
+        buildIssuesList(insightsDoc, analyzeLegalInsights(insightsDoc), { filter: 'material', meta: insightsDoc.meta }),
+      ),
+    );
+    for (const replacement of ['€500,000', '500,000%', "'-500,000"]) {
+      const check = await checkIssuesList({
+        staticRedlineDocx: pair.staticDocx,
+        originalName: pair.originalName,
+        modifiedName: pair.modifiedName,
+        issuesListCsv: new TextEncoder().encode(cleanCsv.replace('$500,000', replacement)),
+      });
+      expect(check.passed).toBe(false);
+      expect(check.checks.find((c) => c.id === 'issues-list-fidelity')?.passed).toBe(false);
+    }
+  });
+
+  it('fails closed on blank filenames, swapped cover filenames, and deleted table', async () => {
+    const pair = await makeRealWordPair();
+    const insightsDoc = await fromStaticRedlineDocx(pair.staticDocx, {
+      meta: { originalName: pair.originalName, modifiedName: pair.modifiedName, comparedAt: pair.comparedAt },
+    });
+    const cleanDocx = await buildIssuesListDocx(
+      buildIssuesList(insightsDoc, analyzeLegalInsights(insightsDoc), { filter: 'material', meta: insightsDoc.meta }),
+    );
+
+    const blankNames = await checkIssuesList({
+      staticRedlineDocx: pair.staticDocx,
+      originalName: '',
+      modifiedName: '  ',
+      issuesListDocx: cleanDocx,
+    });
+    expect(blankNames.passed).toBe(false);
+
+    const swappedNames = await checkIssuesList({
+      staticRedlineDocx: pair.staticDocx,
+      originalName: pair.modifiedName,
+      modifiedName: pair.originalName,
+      issuesListDocx: cleanDocx,
+    });
+    expect(swappedNames.passed).toBe(false);
+
+    const z = await JSZip.loadAsync(cleanDocx);
+    const xml = await z.file('word/document.xml')!.async('string');
+    const withoutTbl = xml.replace(/<w:tbl>[\s\S]*<\/w:tbl>/, '');
+    z.file('word/document.xml', withoutTbl);
+    const deletedTbl = await checkIssuesList({
+      staticRedlineDocx: pair.staticDocx,
+      originalName: pair.originalName,
+      modifiedName: pair.modifiedName,
+      issuesListDocx: await z.generateAsync({ type: 'uint8array' }),
+    });
+    expect(deletedTbl.passed).toBe(false);
+  });
+
+  it('handles soft hyphens and zero-width characters consistently between Producer and Checker', async () => {
+    const build = async (isMod: boolean): Promise<Uint8Array> => {
+      const doc = new Document({
+        sections: [
+          {
+            children: [
+              new Paragraph({
+                children: [
+                  new TextRun(
+                    isMod
+                      ? 'The termin\u00ADation notice takes effect within 15 con\u200Btract days.'
+                      : 'The termin\u00ADation notice takes effect within 30 con\u200Btract days.',
+                  ),
+                ],
+              }),
+            ],
+          },
+        ],
+      });
+      return new Uint8Array(await Packer.toBuffer(doc));
+    };
+    const orig = await build(false);
+    const mod = await build(true);
+    const tracked = await compareDocuments(orig, mod, { authorName: REVISION_AUTHOR });
+    const { docx: staticDocx } = await makeStaticRedline(tracked, orig, {
+      originalName: 'zh1.docx',
+      modifiedName: 'zh2.docx',
+      comparedAt: '22 Dec 2026',
+    });
+    const insightsDoc = await fromStaticRedlineDocx(staticDocx, {
+      meta: { originalName: 'zh1.docx', modifiedName: 'zh2.docx', comparedAt: '22 Dec 2026' },
+    });
+    const summary = buildIssuesList(insightsDoc, analyzeLegalInsights(insightsDoc), { filter: 'all', meta: insightsDoc.meta });
+    const check = await checkIssuesList({
+      staticRedlineDocx: staticDocx,
+      originalName: 'zh1.docx',
+      modifiedName: 'zh2.docx',
+      issuesListDocx: await buildIssuesListDocx(summary),
+      issuesListCsv: buildIssuesListCsvBytes(summary),
+    });
+    expect(check.passed).toBe(true);
+  });
+
+  it('rejects un-neutralized CSV formulas, trailing chars after closing quotes, and extra checks in runIssuesListExport', async () => {
+    const pair = await makeRealWordPair();
+    const insightsDoc = await fromStaticRedlineDocx(pair.staticDocx, {
+      meta: { originalName: pair.originalName, modifiedName: pair.modifiedName, comparedAt: pair.comparedAt },
+    });
+    const summary = buildIssuesList(insightsDoc, analyzeLegalInsights(insightsDoc), { filter: 'material', meta: insightsDoc.meta });
+    const cleanCsv = new TextDecoder().decode(buildIssuesListCsvBytes(summary));
+
+    const withFormula = cleanCsv.replace('Dollar Figure; Deadline / Time,', 'Dollar Figure; Deadline / Time,=1+1');
+    expect(withFormula).not.toBe(cleanCsv);
+    const formulaCheck = await checkIssuesList({
+      staticRedlineDocx: pair.staticDocx,
+      originalName: pair.originalName,
+      modifiedName: pair.modifiedName,
+      issuesListCsv: new TextEncoder().encode(withFormula),
+    });
+    expect(formulaCheck.passed).toBe(false);
+
+    const withTrailingQuote = cleanCsv.replace('Item #,', '"Item #"EXTRA,');
+    const quoteCheck = await checkIssuesList({
+      staticRedlineDocx: pair.staticDocx,
+      originalName: pair.originalName,
+      modifiedName: pair.modifiedName,
+      issuesListCsv: new TextEncoder().encode(withTrailingQuote),
+    });
+    expect(quoteCheck.passed).toBe(false);
+
+    const extraCheckBlocked = await runIssuesListExport(
+      {
+        staticRedlineDocx: pair.staticDocx,
+        originalName: pair.originalName,
+        modifiedName: pair.modifiedName,
+        format: 'csv',
+        summary,
+      },
+      {
+        buildDocx: buildIssuesListDocx,
+        buildCsv: buildIssuesListCsvBytes,
+        checkIssuesList: async () => ({
+          output: 'issues-list',
+          passed: true,
+          checks: [
+            { id: 'issues-list-structure', title: 's', passed: true },
+            { id: 'issues-list-fidelity', title: 'f', passed: true },
+            { id: 'issues-list-fidelity', title: 'dup', passed: false },
+          ],
+        }),
+      },
+    );
+    expect(extraCheckBlocked.csv).toBeUndefined();
+  });
+
+  it('passes a genuine 0-row material Issues List export on a punctuation-only redline', async () => {
+    const build = async (isMod: boolean): Promise<Uint8Array> => {
+      const doc = new Document({
+        sections: [
+          {
+            children: [
+              new Paragraph({
+                children: [new TextRun(isMod ? 'Notices shall be sent by email; promptly.' : 'Notices shall be sent by email, promptly.')],
+              }),
+            ],
+          },
+        ],
+      });
+      return new Uint8Array(await Packer.toBuffer(doc));
+    };
+    const orig = await build(false);
+    const mod = await build(true);
+    const tracked = await compareDocuments(orig, mod, { authorName: REVISION_AUTHOR });
+    const { docx: staticDocx } = await makeStaticRedline(tracked, orig, {
+      originalName: 'p1.docx',
+      modifiedName: 'p2.docx',
+      comparedAt: '22 Dec 2026',
+    });
+    const insightsDoc = await fromStaticRedlineDocx(staticDocx, {
+      meta: { originalName: 'p1.docx', modifiedName: 'p2.docx', comparedAt: '22 Dec 2026' },
+    });
+    const summary = buildIssuesList(insightsDoc, analyzeLegalInsights(insightsDoc), { filter: 'material', meta: insightsDoc.meta });
+    expect(summary.rows).toHaveLength(0);
+    const check = await checkIssuesList({
+      staticRedlineDocx: staticDocx,
+      originalName: 'p1.docx',
+      modifiedName: 'p2.docx',
+      issuesListDocx: await buildIssuesListDocx(summary),
+      issuesListCsv: buildIssuesListCsvBytes(summary),
+    });
+    expect(check.passed).toBe(true);
+  });
 });

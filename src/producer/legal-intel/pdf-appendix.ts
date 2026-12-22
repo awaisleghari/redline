@@ -20,6 +20,22 @@ const COLOR_RULE = rgb(0.82, 0.84, 0.87);
 const COLOR_ERR = rgb(0.8, 0.12, 0.12);
 const COLOR_WARN = rgb(0.7, 0.44, 0.02);
 
+function splitOversizedToken(token: string, font: PDFFont, size: number, maxWidth: number): string[] {
+  const chunks: string[] = [];
+  let cur = '';
+  for (const ch of token) {
+    const candidate = cur + ch;
+    if (cur && font.widthOfTextAtSize(candidate, size) > maxWidth) {
+      chunks.push(cur);
+      cur = ch;
+    } else {
+      cur = candidate;
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
 function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
   const clean = sanitizeWinAnsi(text).replace(/\s+/g, ' ').trim();
   if (!clean) return [];
@@ -31,8 +47,17 @@ function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): 
     if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
       cur = candidate;
     } else {
-      if (cur) lines.push(cur);
-      cur = w;
+      if (cur) {
+        lines.push(cur);
+        cur = '';
+      }
+      if (font.widthOfTextAtSize(w, size) > maxWidth) {
+        const parts = splitOversizedToken(w, font, size, maxWidth);
+        for (let i = 0; i < parts.length - 1; i++) lines.push(parts[i]!);
+        cur = parts[parts.length - 1] ?? '';
+      } else {
+        cur = w;
+      }
     }
   }
   if (cur) lines.push(cur);
@@ -63,7 +88,7 @@ export async function appendInsightsAppendixToPdf(
   };
 
   const drawHeading = (text: string): void => {
-    ensureRoom(36);
+    ensureRoom(52);
     y -= 10;
     page.drawText(sanitizeWinAnsi(text), { x: MARGIN, y, size: 12, font: bold, color: COLOR_TEXT });
     y -= 6;

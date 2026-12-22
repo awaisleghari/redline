@@ -17,10 +17,12 @@ export const ISSUES_LIST_CSV_HEADERS = [
   'Status / Client Notes',
 ] as const;
 
-const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+const FORMULA_CELL_START_RE = /^(?:[\s\u00A0]*[=+\-@]|[\t\r])/;
+const FORMULA_LINE_START_RE = /(\r?\n)([\s\u00A0]*[=+\-@])/g;
 
 function neutralizeFormula(value: string): string {
-  return FORMULA_PREFIX_RE.test(value) ? `'${value}` : value;
+  const startSafe = FORMULA_CELL_START_RE.test(value) ? `'${value}` : value;
+  return startSafe.replace(FORMULA_LINE_START_RE, "$1'$2");
 }
 
 function escapeCsvCell(value: string, safeText = true): string {

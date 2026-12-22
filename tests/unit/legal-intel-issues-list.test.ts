@@ -252,4 +252,124 @@ describe('appendInsightsAppendixToPdf', () => {
     const reloaded = await PDFDocument.load(mergedBytes);
     expect(reloaded.getPageCount()).toBe(2);
   });
+
+  it('wraps long unbroken filenames/identifiers inside the page margins', async () => {
+    const basePdf = await PDFDocument.create();
+    basePdf.addPage([612, 792]);
+    const baseBytes = await basePdf.save();
+
+    const longName = `VERY_LONG_UNBROKEN_${'SEGMENT_'.repeat(30)}END.docx`;
+    const doc: LegalInsightsDoc = {
+      meta: { originalName: longName, modifiedName: 'modified.docx' },
+      blocks: [
+        {
+          index: 0,
+          kind: 'paragraph',
+          page: 1,
+          spans: [
+            { op: 'delete', text: 'Amount $100', stopId: 1 },
+            { op: 'insert', text: 'Amount $200', stopId: 2 },
+          ],
+        },
+      ],
+    };
+    const mergedBytes = await appendInsightsAppendixToPdf(baseBytes, analyzeLegalInsights(doc), doc.meta);
+    const reloaded = await PDFDocument.load(mergedBytes);
+    expect(reloaded.getPageCount()).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('Issues List review regressions', () => {
+  it('keeps operator and currency edits in material mode and skips normalized-identical typography edits', () => {
+    const doc: LegalInsightsDoc = {
+      meta: { originalName: 'a.docx', modifiedName: 'b.docx' },
+      blocks: [
+        { index: 0, kind: 'heading', page: 1, spans: [{ op: 'equal', text: '1. Thresholds' }] },
+        {
+          index: 1,
+          kind: 'paragraph',
+          page: 1,
+          spans: [
+            { op: 'equal', text: 'ratio ' },
+            { op: 'delete', text: '>=', stopId: 1 },
+            { op: 'insert', text: '<=', stopId: 2 },
+            { op: 'equal', text: ' 2' },
+          ],
+        },
+        { index: 2, kind: 'heading', page: 2, spans: [{ op: 'equal', text: '2. Margin' }] },
+        {
+          index: 3,
+          kind: 'paragraph',
+          page: 2,
+          spans: [
+            { op: 'equal', text: 'margin ' },
+            { op: 'delete', text: '+5', stopId: 3 },
+            { op: 'insert', text: '-5', stopId: 4 },
+          ],
+        },
+        { index: 4, kind: 'heading', page: 3, spans: [{ op: 'equal', text: '3. Typography Only' }] },
+        {
+          index: 5,
+          kind: 'paragraph',
+          page: 3,
+          spans: [
+            { op: 'equal', text: 'term ' },
+            { op: 'delete', text: '\u201Calpha\u201D', stopId: 5 },
+            { op: 'insert', text: '"alpha"', stopId: 6 },
+          ],
+        },
+      ],
+    };
+    const report = analyzeLegalInsights(doc);
+    const material = buildIssuesList(doc, report, { filter: 'material', meta: doc.meta });
+    expect(material.rows.some((r) => r.clauseLabel.includes('Thresholds'))).toBe(true);
+    expect(material.rows.some((r) => r.clauseLabel.includes('Margin'))).toBe(true);
+    expect(material.rows.some((r) => r.clauseLabel.includes('Typography Only'))).toBe(false);
+
+    const all = buildIssuesList(doc, report, { filter: 'all', meta: doc.meta });
+    expect(all.rows.some((r) => r.clauseLabel.includes('Typography Only'))).toBe(false);
+  });
+
+  it('neutralizes embedded line-start formulas and whitespace-prefixed formulas in CSV', () => {
+    const doc: LegalInsightsDoc = {
+      meta: { originalName: 'a.docx', modifiedName: 'b.docx' },
+      blocks: [
+        {
+          index: 0,
+          kind: 'paragraph',
+          page: 1,
+          spans: [
+            { op: 'delete', text: '=1+1', stopId: 1 },
+            { op: 'insert', text: 'line1\n=CMD("x")', stopId: 2 },
+          ],
+        },
+      ],
+    };
+    const csv = buildIssuesListCsv(buildIssuesList(doc, analyzeLegalInsights(doc), { filter: 'all', meta: doc.meta }));
+    expect(csv).toContain(`line1\n'=CMD(""x"")`);
+    expect(csv).toContain(`,'=1+1,`);
+  });
+
+  it('normalizes CRLF inside DOCX spans and distinguishes move_from/move_to in footer legend', async () => {
+    const doc: LegalInsightsDoc = {
+      meta: { originalName: 'a.docx', modifiedName: 'b.docx' },
+      blocks: [
+        {
+          index: 0,
+          kind: 'paragraph',
+          page: 1,
+          spans: [
+            { op: 'delete', text: 'old\r\nline', stopId: 1 },
+            { op: 'insert', text: 'new\rline', stopId: 2 },
+          ],
+        },
+      ],
+    };
+    const bytes = await buildIssuesListDocx(buildIssuesList(doc, analyzeLegalInsights(doc), { filter: 'all', meta: doc.meta }));
+    const zip = await JSZip.loadAsync(bytes);
+    const xml = await zip.file('word/document.xml')!.async('string');
+    expect(xml).not.toContain('\r');
+    expect(xml).toContain('green double strikethrough');
+    expect(xml).toContain('green double underline');
+  });
 });

@@ -13,13 +13,13 @@
 
 Associates currently spend 1–2 hours copy-pasting material redlines into a Word or Excel "Issues List" table for partner/client review. PR 2 automates that entirely in the browser using PR 1's deterministic `LegalInsightsReport`:
 
-1. **Clause-Level Issues List (`issues-list.ts`):** Groups consecutive changed blocks inside the same clause into one clean row (instead of 20 micro-rows), tags each row using PR 1's findings (`Dollar Figure`, `Percentage / bps`, `Deadline / Time`, `Date`, `Ratio / Multiplier`, `Defined Term`, `Defined-Term Ripple`, `Broken Cross-Ref`, `Shifted Cross-Ref`, `Substantive Edit`, `Punctuation / Spacing`), and lets users choose **`All changes`** or **`Material changes only`** (skipping punctuation, spacing, and capitalization-only noise).
+1. **Clause-Level Issues List (`issues-list.ts`):** Groups changed blocks sharing the same `clauseLabel` into one clean row (joining multiple blocks with `\n`, even across intervening unchanged paragraphs), tags each row using PR 1's findings (`Dollar Figure`, `Percentage / bps`, `Deadline / Time`, `Date`, `Ratio / Multiplier`, `Defined Term`, `Defined-Term Ripple`, `Broken Cross-Ref`, `Shifted Cross-Ref`, `Substantive Edit`, `Punctuation / Spacing`), and lets users choose **`All changes`** or **`Material changes only`** (skipping punctuation, spacing, and capitalization-only noise while keeping currency, math/comparison operator, and sign edits).
 2. **Landscape Word Issues List (`issues-list-docx.ts`):** Clean, print-ready landscape `.docx` (`15840×12240` twips) with cover header, repeating 5-column header row (`Item # | Clause & Page | Summary of Change (Redlined) | Category Tags | Client / Counsel Response`), and Litera colors (zero `<w:ins>`/`<w:del>`). Schema-validated by Microsoft's Open XML SDK in `npm run test:schema`.
-3. **Spreadsheet Issues List (`issues-list-csv.ts`):** UTF-8 BOM RFC-4180 `.csv` ready for Excel & Google Sheets (`Item #,Clause,Page,Original,Modified,Category Tags,Status / Client Notes`) with OWASP formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`).
+3. **Spreadsheet Issues List (`issues-list-csv.ts`):** UTF-8 BOM RFC-4180 `.csv` ready for Excel & Google Sheets (`Item #,Clause,Page,Original,Modified,Category Tags,Status / Client Notes`) with OWASP formula-injection neutralization (leading whitespace/`=`, `+`, `-`, `@`, `\t`, `\r`, and embedded line-start formulas).
 4. **Optional PDF Partner Summary Appendix (`pdf-appendix.ts`):** Opt-in helper `appendInsightsAppendixToPdf(pdfBytes, report, meta)` that appends a clean Legal Insights summary after the last page of any PDF redline without altering existing pages.
 5. **Independent Checker Gate (`src/checker/issues-list-check.ts`):** Fails closed. Independently reads the exported `.docx`/`.csv` AND the checked static redline `.docx` (zero Producer imports) to prove:
-   - `issues-list-structure`: valid OOXML structure, zero tracked changes, cover names the right files, valid 5-column `.docx` header / 7-column `.csv` header.
-   - `issues-list-fidelity`: every word/number in each row's original side exists in the comparison's original text, every word/number in each row's modified side exists in the modified text (zero invented wording), every row represents a real change, and `.docx`/`.csv` row counts match when both are checked together.
+   - `issues-list-structure`: valid OOXML structure, zero tracked changes, zero hidden runs (`w:vanish`), no extra or nested `<w:tbl>`, cover strictly names `Original:` and `Modified:` before the table, valid 5-column `.docx` header / strict RFC-4180 7-column `.csv` header, empty response/notes columns, and zero un-neutralized CSV formula prefixes.
+   - `issues-list-fidelity`: every word, number, currency symbol, percentage, and comparison operator in each row's original side exists in the redline's original token set, every token in each row's modified side exists in the modified token set (note: verified globally across the document's original/modified token sets; per-clause provenance matching is a future hardening step), every row represents a real change, missing tables are rejected unless a verified 0-item empty state is shown, and `.docx`/`.csv` row counts match when both are checked together.
 
 ---
 
@@ -35,6 +35,7 @@ This PR makes **zero edits** to `app.html`, `src/app/styles/workspace.css`, `src
 
 ```ts
 import {
+  ISSUES_LIST_CSV_HEADERS,
   buildIssuesList,
   buildIssuesListDocx,
   buildIssuesListCsv,
@@ -56,7 +57,7 @@ import { runIssuesListExport } from './app/issues-list-flow';
 
 ```ts
 const summary = buildIssuesList(insightsDoc, report, {
-  filter: selectedFilter, // 'all' | 'material' (default 'material' or 'all' — recommend 'material' toggleable to 'all')
+  filter: selectedFilter, // 'all' | 'material' (`buildIssuesList` defaults to 'all'; UI may default to 'material' with a toggle to 'all')
   meta: {
     originalName: details.originalName,
     modifiedName: details.modifiedName,

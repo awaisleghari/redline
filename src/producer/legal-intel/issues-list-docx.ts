@@ -53,12 +53,17 @@ const HEADER_TITLES = [
 ] as const;
 
 function renderRunXml(text: string, rPrInner: string): string {
-  const parts = text.split('\n');
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const parts = normalized.split('\n');
   const rPr = `<w:rPr>${rPrInner}</w:rPr>`;
   return parts
     .map((part, idx) => {
       const br = idx > 0 ? '<w:br/>' : '';
-      return `<w:r>${rPr}${br}<w:t xml:space="preserve">${escapeXml(part)}</w:t></w:r>`;
+      const segments = part.split('\t');
+      const inner = segments
+        .map((seg, sIdx) => `${sIdx > 0 ? '<w:tab/>' : ''}<w:t xml:space="preserve">${escapeXml(seg)}</w:t>`)
+        .join('');
+      return `<w:r>${rPr}${br}${inner}</w:r>`;
     })
     .join('');
 }
@@ -230,7 +235,7 @@ export async function buildIssuesListDocx(summary: IssuesListSummary): Promise<U
       : `<w:tbl>${tblPr}${tblGrid}${headerRow}${summary.rows.map(rowXml).join('')}</w:tbl>`;
 
   const footerNote = simplePara(
-    'Generated locally in your browser by Redline. No AI was used. Legend: blue double underline = inserted, red strikethrough = deleted, green = moved.',
+    'Generated locally in your browser by Redline. No AI was used. Legend: blue double underline = inserted, red strikethrough = deleted, green double strikethrough = moved from, green double underline = moved to.',
     { sizeHalfPt: 16, color: '6B7280', italic: true, before: 140, after: 0 },
   );
 

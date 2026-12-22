@@ -4,8 +4,9 @@
  * Re-reads the verified static redline DOCX and the exported Issues List
  * artifacts from raw bytes with zero imports from `src/producer/` or
  * `src/app/`. Fails closed on any missing input, malformed archive/CSV,
- * leftover tracked changes, invented tokens, identical non-change rows, or
- * row-count mismatch between DOCX and CSV.
+ * leftover tracked changes, invented tokens/symbols, identical non-change
+ * rows, formula-injection payloads, hidden runs, extra/nested/missing tables,
+ * or row-count mismatch between DOCX and CSV.
  */
 import { NS } from '../common/namespaces';
 import { DELETED_LEGEND, INSERTED_LEGEND, leftoverTrackedChanges } from './detail-checks';
@@ -36,7 +37,12 @@ const CSV_HEADERS = [
   'Status / Client Notes',
 ] as const;
 
-const FORMULA_UNESCAPE_RE = /^'([=+\-@\t\r])/;
+const EMPTY_STATE_NOTICE = 'No changes matched this Issues List filter.';
+const EMPTY_SCOPE_RE = /^Scope: .*\(0 (?:items?|of )/;
+const FORMULA_CELL_START_RE = /^(?:[\s\u00A0]*[=+\-@]|[\t\r])/;
+const FORMULA_LINE_START_RE = /(?:\r?\n)[\s\u00A0]*[=+\-@]/;
+const FORMULA_UNESCAPE_START_RE = /^'((?:[\s\u00A0]*[=+\-@]|[\t\r]))/;
+const FORMULA_UNESCAPE_LINE_RE = /(\r?\n)'([\s\u00A0]*[=+\-@])/g;
 
 export interface IssuesListCheckInput {
   /** Verified static redline Word file bytes. */
@@ -57,18 +63,35 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function coloursFromLegend(reading: StoryReading): ChangeColours {
-  const legendHas = (line: string): boolean =>
-    reading.stories.some((story) => story.key === 'body' && story.paragraphs.slice(0, 30).includes(line));
-  return {
-    inserted: legendHas(INSERTED_LEGEND.alternative) ? INSERTED_COLOUR.alternative : INSERTED_COLOUR.standard,
-    deleted: legendHas(DELETED_LEGEND.alternative) ? DELETED_COLOUR.alternative : DELETED_COLOUR.standard,
-  };
+/**
+ * Inspect only the first 30 body paragraphs of the static redline XML to detect
+ * alternative insertion/deletion colours without running a third `readStories`.
+ */
+function coloursFromLegendXml(pkg: DocxPackage): ChangeColours {
+  try {
+    const doc = pkg.xml('word/document.xml');
+    const body = child(doc, W, 'body');
+    if (!body) return STANDARD_COLOURS;
+    const lines: string[] = [];
+    for (const node of body.children) {
+      if (is(node, W, 'p')) {
+        lines.push(collectParagraphText(node));
+        if (lines.length >= 30) break;
+      }
+    }
+    return {
+      inserted: lines.includes(INSERTED_LEGEND.alternative) ? INSERTED_COLOUR.alternative : INSERTED_COLOUR.standard,
+      deleted: lines.includes(DELETED_LEGEND.alternative) ? DELETED_COLOUR.alternative : DELETED_COLOUR.standard,
+    };
+  } catch {
+    return STANDARD_COLOURS;
+  }
 }
 
 function normalizeText(text: string): string {
   return text
     .normalize('NFKC')
+    .replace(/[\u00AD\u200B\u200C\u200D\uFEFF]/g, '')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u2010\u2011\u2013\u2014\u2212]/g, '-')
     .replace(/\u00a0/g, ' ')
@@ -76,7 +99,7 @@ function normalizeText(text: string): string {
 }
 
 function tokenize(text: string): string[] {
-  const matches = normalizeText(text).match(/\p{N}+(?:[.,]\p{N}+)*|[\p{L}\p{N}]+/gu);
+  const matches = normalizeText(text).match(/(?:[\p{Sc}+-])?\p{N}+(?:[.,]\p{N}+)*(?:[%‰])?|[<>≤≥≠=]+|[\p{Sc}%‰]|[\p{L}\p{N}]+/gu);
   return matches ?? [];
 }
 
@@ -130,13 +153,13 @@ function collectElementText(el: XmlElement): string {
   return parts.join('\n');
 }
 
-function resolveRunKind(rPr: XmlElement | undefined, pStyle: string | undefined, styles: Styles): StaticKind | undefined {
-  const direct = staticKindOf(rPr, STANDARD_COLOURS);
-  if (direct) return direct;
+function resolveRunKind(rPr: XmlElement | undefined, pStyle: string | undefined, styles: Styles): { kind?: StaticKind; hidden: boolean } {
   const look = styles.effectiveLook(rPr, pStyle);
-  if (look.color === DELETED_COLOUR.standard && look.strike) return 'deleted';
-  if (look.color === INSERTED_COLOUR.standard && look.doubleUnderline) return 'inserted';
-  return undefined;
+  const direct = staticKindOf(rPr, STANDARD_COLOURS);
+  if (direct) return { kind: direct, hidden: look.hidden };
+  if (look.color === DELETED_COLOUR.standard && look.strike) return { kind: 'deleted', hidden: look.hidden };
+  if (look.color === INSERTED_COLOUR.standard && look.doubleUnderline) return { kind: 'inserted', hidden: look.hidden };
+  return { kind: undefined, hidden: look.hidden };
 }
 
 interface ParsedDocxRow {
@@ -145,42 +168,81 @@ interface ParsedDocxRow {
   modSide: string;
 }
 
-function extractSummaryCellSides(cell: XmlElement, styles: Styles): { origSide: string; modSide: string } {
+function extractSummaryCellSides(cell: XmlElement, styles: Styles): { origSide: string; modSide: string; error?: string } {
   const origParts: string[] = [];
   const modParts: string[] = [];
+  let paraCount = 0;
 
-  const paras = cell.children.filter((c) => is(c, W, 'p'));
-  paras.forEach((p, pIdx) => {
-    if (pIdx > 0) {
-      origParts.push('\n');
-      modParts.push('\n');
-    }
-    const pPr = child(p, W, 'pPr');
-    const pStyleEl = pPr && child(pPr, W, 'pStyle');
-    const pStyle = pStyleEl ? attribute(pStyleEl, W, 'val') : undefined;
-
-    for (const c of p.children) {
-      if (!is(c, W, 'r')) continue;
-      const rPr = child(c, W, 'rPr');
-      const kind = resolveRunKind(rPr, pStyle, styles);
-      const text = collectParagraphText(c);
-      if (!text) continue;
-      if (kind === 'deleted' || kind === 'movedFrom') {
-        origParts.push(text);
-      } else if (kind === 'inserted' || kind === 'movedTo') {
-        modParts.push(text);
-      } else {
-        origParts.push(text);
-        modParts.push(text);
+  const walkRuns = (container: XmlElement, pStyle: string | undefined): string | undefined => {
+    for (const c of container.children) {
+      if (is(c, W, 'tbl')) {
+        return 'Nested tables are not allowed inside Issues List cells.';
       }
+      if (is(c, W, 'r')) {
+        const rPr = child(c, W, 'rPr');
+        const { kind, hidden } = resolveRunKind(rPr, pStyle, styles);
+        const text = collectParagraphText(c);
+        if (!text) continue;
+        if (hidden) {
+          return 'Hidden text (w:vanish) is not allowed inside Issues List cells.';
+        }
+        if (kind === 'deleted' || kind === 'movedFrom') {
+          origParts.push(text);
+        } else if (kind === 'inserted' || kind === 'movedTo') {
+          modParts.push(text);
+        } else {
+          origParts.push(text);
+          modParts.push(text);
+        }
+        continue;
+      }
+      if (is(c, W, 'pPr') || is(c, W, 'rPr')) continue;
+      const err = walkRuns(c, pStyle);
+      if (err) return err;
     }
-  });
+    return undefined;
+  };
 
-  return { origSide: origParts.join(''), modSide: modParts.join('') };
+  const walkParagraphs = (container: XmlElement): string | undefined => {
+    for (const node of container.children) {
+      if (is(node, W, 'tbl')) {
+        return 'Nested tables are not allowed inside Issues List cells.';
+      }
+      if (is(node, W, 'p')) {
+        if (paraCount > 0) {
+          origParts.push('\n');
+          modParts.push('\n');
+        }
+        paraCount++;
+        const pPr = child(node, W, 'pPr');
+        const pStyleEl = pPr && child(pPr, W, 'pStyle');
+        const pStyle = pStyleEl ? attribute(pStyleEl, W, 'val') : undefined;
+        const err = walkRuns(node, pStyle);
+        if (err) return err;
+        continue;
+      }
+      if (is(node, W, 'tcPr')) continue;
+      const err = walkParagraphs(node);
+      if (err) return err;
+    }
+    return undefined;
+  };
+
+  const error = walkParagraphs(cell);
+  return { origSide: origParts.join(''), modSide: modParts.join(''), error };
+}
+
+function hasNestedTable(el: XmlElement): boolean {
+  for (const c of el.children) {
+    if (is(c, W, 'tbl') || hasNestedTable(c)) return true;
+  }
+  return false;
 }
 
 interface ParsedDocx {
-  bodyText: string;
+  coverLines: string[];
+  bodyLines: string[];
+  tableCount: number;
   tablePresent: boolean;
   headerCells: string[];
   rows: ParsedDocxRow[];
@@ -193,15 +255,42 @@ function parseIssuesListDocx(pkg: DocxPackage): ParsedDocx {
   if (!body) throw new Error('The Issues List Word file has no document body.');
 
   const styles = new Styles(pkg, 'word/document.xml');
-  const bodyText = collectElementText(body);
-  const tbl = child(body, W, 'tbl');
-  if (!tbl) {
-    return { bodyText, tablePresent: false, headerCells: [], rows: [] };
+  const tables = body.children.filter((c) => is(c, W, 'tbl'));
+  const coverLines: string[] = [];
+  const bodyLines: string[] = [];
+  let seenTable = false;
+
+  for (const c of body.children) {
+    if (is(c, W, 'tbl')) {
+      seenTable = true;
+      continue;
+    }
+    if (is(c, W, 'p')) {
+      const line = collectParagraphText(c);
+      bodyLines.push(line);
+      if (!seenTable) coverLines.push(line);
+    }
   }
 
+  if (tables.length === 0) {
+    return { coverLines, bodyLines, tableCount: 0, tablePresent: false, headerCells: [], rows: [] };
+  }
+  if (tables.length > 1) {
+    return {
+      coverLines,
+      bodyLines,
+      tableCount: tables.length,
+      tablePresent: true,
+      headerCells: [],
+      rows: [],
+      malformedRow: `Unexpected extra table(s) in Issues List body (found ${tables.length}, expected 1).`,
+    };
+  }
+
+  const tbl = tables[0]!;
   const trs = tbl.children.filter((c) => is(c, W, 'tr'));
   if (trs.length === 0) {
-    return { bodyText, tablePresent: true, headerCells: [], rows: [] };
+    return { coverLines, bodyLines, tableCount: 1, tablePresent: true, headerCells: [], rows: [] };
   }
 
   const headerTcs = trs[0]!.children.filter((c) => is(c, W, 'tc'));
@@ -212,18 +301,55 @@ function parseIssuesListDocx(pkg: DocxPackage): ParsedDocx {
     const tcs = trs[i]!.children.filter((c) => is(c, W, 'tc'));
     if (tcs.length !== DOCX_HEADERS.length) {
       return {
-        bodyText,
+        coverLines,
+        bodyLines,
+        tableCount: 1,
         tablePresent: true,
         headerCells,
         rows,
         malformedRow: `Row ${i} has ${tcs.length} columns instead of ${DOCX_HEADERS.length}.`,
       };
     }
-    const { origSide, modSide } = extractSummaryCellSides(tcs[2]!, styles);
+    for (let col = 0; col < tcs.length; col++) {
+      if (hasNestedTable(tcs[col]!)) {
+        return {
+          coverLines,
+          bodyLines,
+          tableCount: 1,
+          tablePresent: true,
+          headerCells,
+          rows,
+          malformedRow: `Row ${i}, column ${col + 1} contains a disallowed nested table.`,
+        };
+      }
+    }
+    if (collectElementText(tcs[4]!).trim() !== '') {
+      return {
+        coverLines,
+        bodyLines,
+        tableCount: 1,
+        tablePresent: true,
+        headerCells,
+        rows,
+        malformedRow: `Row ${i} column 5 ("Client / Counsel Response") must be empty in generated exports.`,
+      };
+    }
+    const { origSide, modSide, error } = extractSummaryCellSides(tcs[2]!, styles);
+    if (error) {
+      return {
+        coverLines,
+        bodyLines,
+        tableCount: 1,
+        tablePresent: true,
+        headerCells,
+        rows,
+        malformedRow: `Row ${i}: ${error}`,
+      };
+    }
     rows.push({ rowNumber: i, origSide, modSide });
   }
 
-  return { bodyText, tablePresent: true, headerCells, rows };
+  return { coverLines, bodyLines, tableCount: 1, tablePresent: true, headerCells, rows };
 }
 
 /** Strict RFC-4180 CSV parser (handles quoted cells, escaped quotes, embedded CR/LF). */
@@ -235,6 +361,7 @@ function parseCsvRfc4180(raw: string): string[][] {
   let row: string[] = [];
   let cell = '';
   let inQuotes = false;
+  let justClosedQuote = false;
   let i = 0;
 
   while (i < text.length) {
@@ -246,6 +373,7 @@ function parseCsvRfc4180(raw: string): string[][] {
           i += 2;
         } else {
           inQuotes = false;
+          justClosedQuote = true;
           i++;
         }
       } else {
@@ -255,25 +383,33 @@ function parseCsvRfc4180(raw: string): string[][] {
       continue;
     }
 
+    if (justClosedQuote && ch !== ',' && ch !== '\r' && ch !== '\n') {
+      throw new Error('Unexpected character after closing quote in CSV field.');
+    }
+
     if (ch === '"') {
       if (cell.length > 0) throw new Error('Unexpected quote inside unquoted CSV field.');
       inQuotes = true;
+      justClosedQuote = false;
       i++;
     } else if (ch === ',') {
       row.push(cell);
       cell = '';
+      justClosedQuote = false;
       i++;
     } else if (ch === '\r') {
       row.push(cell);
       rows.push(row);
       row = [];
       cell = '';
+      justClosedQuote = false;
       i += text[i + 1] === '\n' ? 2 : 1;
     } else if (ch === '\n') {
       row.push(cell);
       rows.push(row);
       row = [];
       cell = '';
+      justClosedQuote = false;
       i++;
     } else {
       cell += ch;
@@ -289,8 +425,12 @@ function parseCsvRfc4180(raw: string): string[][] {
   return rows;
 }
 
+function hasUnneutralizedFormula(value: string): boolean {
+  return FORMULA_CELL_START_RE.test(value) || FORMULA_LINE_START_RE.test(value);
+}
+
 function unescapeFormulaPrefix(value: string): string {
-  return value.replace(FORMULA_UNESCAPE_RE, '$1');
+  return value.replace(FORMULA_UNESCAPE_START_RE, '$1').replace(FORMULA_UNESCAPE_LINE_RE, '$1$2');
 }
 
 function findMissingToken(text: string, allowed: Set<string>): string | undefined {
@@ -325,8 +465,7 @@ export async function checkIssuesList(input: IssuesListCheckInput): Promise<Chec
   let originalTokens: Set<string>;
   let modifiedTokens: Set<string>;
   try {
-    const standard = readStories(redlinePkg, 'all', 'static');
-    const colours = coloursFromLegend(standard);
+    const colours = coloursFromLegendXml(redlinePkg);
     const rejected = readStories(redlinePkg, 'rejected', 'static', colours);
     const accepted = readStories(redlinePkg, 'accepted', 'static', colours);
     originalTokens = collectTokens(rejected, true);
@@ -355,18 +494,28 @@ export async function checkIssuesList(input: IssuesListCheckInput): Promise<Chec
             message: tracked[0]! + (tracked.length > 1 ? ` (and ${tracked.length - 1} more)` : ''),
           });
         }
-        parsedDocx = parseIssuesListDocx(docxPkg);
-        if (input.originalName && !parsedDocx.bodyText.includes(input.originalName)) {
+        if (!input.originalName.trim() || !input.modifiedName.trim()) {
           return fail('issues-list-structure', {
-            message: 'The Issues List header does not name the original document.',
-            expected: input.originalName,
+            message: 'Both original and modified document names must be provided to verify the Issues List header.',
           });
         }
-        if (input.modifiedName && !parsedDocx.bodyText.includes(input.modifiedName)) {
+        parsedDocx = parseIssuesListDocx(docxPkg);
+        const expectedOriginal = `Original: ${input.originalName}`;
+        const expectedModified = `Modified: ${input.modifiedName}`;
+        if (!parsedDocx.coverLines.includes(expectedOriginal)) {
           return fail('issues-list-structure', {
-            message: 'The Issues List header does not name the modified document.',
-            expected: input.modifiedName,
+            message: 'The Issues List cover header does not name the original document.',
+            expected: expectedOriginal,
           });
+        }
+        if (!parsedDocx.coverLines.includes(expectedModified)) {
+          return fail('issues-list-structure', {
+            message: 'The Issues List cover header does not name the modified document.',
+            expected: expectedModified,
+          });
+        }
+        if (parsedDocx.malformedRow) {
+          return fail('issues-list-structure', { message: parsedDocx.malformedRow });
         }
         if (parsedDocx.tablePresent) {
           if (
@@ -379,8 +528,18 @@ export async function checkIssuesList(input: IssuesListCheckInput): Promise<Chec
               found: parsedDocx.headerCells.join(' | '),
             });
           }
-          if (parsedDocx.malformedRow) {
-            return fail('issues-list-structure', { message: parsedDocx.malformedRow });
+          if (parsedDocx.rows.length === 0) {
+            return fail('issues-list-structure', {
+              message: 'The Issues List Word table contains a header row with zero data rows.',
+            });
+          }
+        } else {
+          const hasEmptyNotice = parsedDocx.bodyLines.includes(EMPTY_STATE_NOTICE);
+          const hasZeroScope = parsedDocx.coverLines.some((line) => EMPTY_SCOPE_RE.test(line));
+          if (!hasEmptyNotice || !hasZeroScope) {
+            return fail('issues-list-structure', {
+              message: 'The Issues List Word file is missing its table without a valid zero-item empty state.',
+            });
           }
         }
       }
@@ -401,9 +560,22 @@ export async function checkIssuesList(input: IssuesListCheckInput): Promise<Chec
           });
         }
         for (let r = 1; r < csvRows.length; r++) {
-          if (csvRows[r]!.length !== CSV_HEADERS.length) {
+          const cols = csvRows[r]!;
+          if (cols.length !== CSV_HEADERS.length) {
             return fail('issues-list-structure', {
-              message: `CSV row ${r} has ${csvRows[r]!.length} columns instead of ${CSV_HEADERS.length}.`,
+              message: `CSV row ${r} has ${cols.length} columns instead of ${CSV_HEADERS.length}.`,
+            });
+          }
+          for (let c = 1; c < CSV_HEADERS.length; c++) {
+            if (hasUnneutralizedFormula(cols[c]!)) {
+              return fail('issues-list-structure', {
+                message: `CSV row ${r}, column ${c + 1} contains an un-neutralized spreadsheet formula prefix.`,
+              });
+            }
+          }
+          if (cols[6]!.trim() !== '') {
+            return fail('issues-list-structure', {
+              message: `CSV row ${r} column 7 ("Status / Client Notes") must be empty in generated exports.`,
             });
           }
         }
