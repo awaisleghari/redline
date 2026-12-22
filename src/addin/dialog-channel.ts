@@ -213,7 +213,7 @@ export class DialogChunkAssembler {
     }
     if (this.expectedTotal === undefined) {
       this.expectedTotal = total;
-      this.chunks = new Array<string | undefined>(total);
+      this.chunks = Array.from<string | undefined>({ length: total });
     } else if (this.expectedTotal !== total) {
       return undefined;
     }
