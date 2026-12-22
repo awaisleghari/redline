@@ -297,17 +297,127 @@ function buildInventory(blocks: IntelBlock[], projections: BlockProjection[], si
   return inv;
 }
 
-/** Is this still the paragraph it was? Then a third of its words, at the least, are in both versions. */
-function isSameParagraph(block: IntelBlock): boolean {
-  let kept = 0;
+/** The name and number that a clause or an item begins with. */
+const HEAD_RE = /^\s*\[?(?:(?:article|section|clause|schedule|exhibit|annexe?|appendix|attachment)\s+[\w.-]+(?:\([^)]*\))*[.:]*|\d+[A-Z]?(?:\.\d+[A-Z]?)*[.)]*(?=\s|$)|\(?[a-zA-Z0-9]{1,4}[.)])/i;
+
+/**
+ * How much of its original wording a paragraph had, and how much of that is still in it. Words such as "the" and "of"
+ * hardly count, and the name and number of a clause do not: "Section 2." stays where it is when another clause moves up.
+ */
+function wording(block: IntelBlock, opens: boolean): { had: number; kept: number } {
+  const spans = block.spans.filter((span) => !span.isAutoNumber && !span.isOldNumber && span.op !== 'insert' && span.op !== 'move_to');
+  let left = opens && !block.spans.some((span) => span.isAutoNumber || span.isOldNumber) ? (HEAD_RE.exec(spans.map((span) => span.text).join(''))?.[0].length ?? 0) : 0;
   let had = 0;
-  for (const span of block.spans) {
-    if (span.isAutoNumber || span.isOldNumber) continue;
-    const letters = span.text.replace(/[^\p{L}]/gu, '').length;
-    if (span.op === 'equal') kept += letters;
-    if (span.op !== 'insert' && span.op !== 'move_to') had += letters;
+  let kept = 0;
+  for (const span of spans) {
+    for (const [word] of span.text.slice(left).matchAll(/[\p{L}\p{N}]+/gu)) {
+      const weight = word.length > 3 ? word.length : word.length / 10;
+      had += weight;
+      if (span.op === 'equal') kept += weight;
+    }
+    left = Math.max(0, left - span.text.length);
   }
-  return kept > 0 && kept * 3 >= had;
+  return { had, kept };
+}
+
+/** A schedule holds articles, an article holds clauses, and clause 2 holds 2.1. */
+const levelOf = (one: TargetRecord): number => (one.kind === 'article' ? 1 : isClauseKind(one.kind) ? Math.min(6, 1 + one.number.split('.').length) : 0);
+
+/** Where a clause of the original is now: its new place, a clause that took it in, or `lost` if its words are there without a number. */
+type Now = { at?: TargetRecord; into?: TargetRecord; lost?: true };
+
+/**
+ * Follows every clause and item of the original into the new version, by its words. The redline pairs the paragraphs of
+ * the two versions, so a clause is where its words are, whatever its number, and it was deleted if none are left.
+ */
+function followAll(blocks: IntelBlock[], projections: BlockProjection[], orig: TargetInventory, mod: TargetInventory): Map<TargetRecord, Now> {
+  const at = new Map(blocks.map((block, i) => [block.index, i]));
+  const words = blocks.map((block) => wording(block, orig.byBlock.has(block.index)));
+  const result = new Map<TargetRecord, Now>();
+  const claimed = new Set<TargetRecord>();
+  const all = [...orig.byBlock.values()];
+  const clauses = all.filter((one) => !one.item);
+
+  // The clause of the new version that each paragraph is in, for each level.
+  const inside: (TargetRecord | undefined)[][] = Array.from({ length: 7 }, () => []);
+  const open: (TargetRecord | undefined)[] = [];
+  blocks.forEach((block, i) => {
+    const one = mod.byBlock.get(block.index);
+    if (one && !one.item) {
+      open.length = levelOf(one);
+      open[levelOf(one)] = one;
+    }
+    inside.forEach((places, level) => (places[i] = open[level]));
+  });
+
+  // Its own paragraph is still there.
+  for (const one of all) {
+    const { had, kept } = words[at.get(one.blockIndex)!]!;
+    if (!kept || kept * 3 < had) continue;
+    const now = mod.byBlock.get(one.blockIndex);
+    if (!now) continue;
+    result.set(one, { at: now });
+    claimed.add(now);
+  }
+
+  // Its title is not, but the text under it may be.
+  clauses.forEach((one, n) => {
+    if (result.has(one)) return;
+    const level = levelOf(one);
+    const next = clauses.slice(n + 1).find((other) => levelOf(other) <= level);
+    let had = 0;
+    let own = 0; // Of the words before the next clause of any level.
+    const kept = new Map<TargetRecord | undefined, number>();
+    for (let i = at.get(one.blockIndex)!; i < (next ? at.get(next.blockIndex)! : blocks.length); i++) {
+      if (blocks[i]!.kind === 'running' || blocks[i]!.kind === 'footnote') continue;
+      had += words[i]!.had;
+      if (!clauses[n + 1] || i < at.get(clauses[n + 1]!.blockIndex)!) own += words[i]!.kept;
+      if (words[i]!.kept) kept.set(inside[level]![i], (kept.get(inside[level]![i]) ?? 0) + words[i]!.kept);
+    }
+    const same = mod.byBlock.get(one.blockIndex);
+    const [most, amount] = [...kept].sort((a, b) => b[1] - a[1])[0] ?? [undefined, 0];
+    // Redrafted where it stood (or a bare "Schedule 3", with no words to go by), or gone over to another number.
+    if (same && !same.item && !claimed.has(same) && (kept.get(same) ?? 0) * 5 >= had) result.set(one, { at: same });
+    else if (amount * 3 >= had && had > 0) {
+      // The clauses that stood under a title which went are not its text.
+      if (most && !claimed.has(most)) result.set(one, { at: most });
+      else if (own * 3 >= had) result.set(one, most ? { into: most } : { lost: true });
+    }
+    const now = result.get(one)?.at;
+    if (now) claimed.add(now);
+  });
+  for (const one of all) {
+    const { had, kept } = words[at.get(one.blockIndex)!]!;
+    const same = mod.byBlock.get(one.blockIndex);
+    if (!one.item || result.has(one)) continue;
+    if (!same && kept && kept * 3 >= had) result.set(one, { lost: true });
+    if (!same || claimed.has(same) || kept * 5 < had) continue;
+    result.set(one, { at: same });
+    claimed.add(same);
+  }
+
+  // Taken out in one place and put in at another: known by a title, or by its whole text, that stands once in each version.
+  const once = (inv: TargetInventory, side: 'orig' | 'mod', name: (one: TargetRecord, text: string) => string): Map<string, TargetRecord | null> => {
+    const found = new Map<string, TargetRecord | null>();
+    for (const one of inv.byBlock.values()) {
+      const proj = projections[at.get(one.blockIndex)!]!;
+      const key = name(one, squashWhitespace((side === 'orig' ? proj.originalText : proj.modifiedText).replace(HEAD_RE, '')).toLowerCase());
+      if (key) found.set(key, found.has(key) ? null : one);
+    }
+    return found;
+  };
+  const byTitle = (one: TargetRecord): string => (one.titleFingerprint && !one.item ? scoped(one.part, `${one.kind}|${one.titleFingerprint}`) : '');
+  const byText = (_: TargetRecord, text: string): string => (text.length >= 20 ? text : '');
+  for (const name of [byText, byTitle]) {
+    const now = once(mod, 'mod', name);
+    for (const [key, one] of once(orig, 'orig', name)) {
+      const found = one && !result.has(one) ? now.get(key) : undefined;
+      if (!found || claimed.has(found)) continue;
+      result.set(one!, { at: found });
+      claimed.add(found);
+    }
+  }
+  return result;
 }
 
 /** Was this reference typed or altered in this revision? */
@@ -468,46 +578,17 @@ export function auditCrossReferences(
   const projections = blocks.map(projectBlockText);
   const orig = buildInventory(blocks, projections, 'orig');
   const mod = buildInventory(blocks, projections, 'mod');
-  const same = blocks.map(isSameParagraph);
-  const at = new Map(blocks.map((block, i) => [block.index, i]));
-  const stays = (one: TargetRecord): boolean => same[at.get(one.blockIndex)!] ?? false;
-
-  // A title that stands once in a version is as good as a name.
-  const titles = (inv: TargetInventory): Map<string, TargetRecord | null> => {
-    const once = new Map<string, TargetRecord | null>();
-    for (const one of new Set(inv.targets.values())) {
-      const title = titleKey(one);
-      if (title) once.set(title, once.has(title) ? null : one);
-    }
-    return once;
-  };
-  const titleKey = (one: TargetRecord): string => (one.titleFingerprint && !one.item ? scoped(one.part, `${one.kind}|${one.titleFingerprint}`) : '');
-  const origTitles = titles(orig);
-  const modTitles = titles(mod);
-
-  /**
-   * Where a clause of the original is now. A paragraph that is in both versions is the same clause, whatever its number:
-   * the redline itself says so. Only a clause that was taken out in one place and put in at another is known by its title.
-   */
-  const follow = (one: TargetRecord): TargetRecord | undefined => {
-    const now = stays(one) ? mod.byBlock.get(one.blockIndex) : undefined;
-    if (now) return now;
-    const title = titleKey(one);
-    const found = title && origTitles.get(title) ? modTitles.get(title) : undefined;
-    return found && (found.blockIndex === one.blockIndex || !stays(found)) ? found : undefined;
-  };
+  const followed = followAll(blocks, projections, orig, mod);
+  const follow = (one: TargetRecord): Now => followed.get(one) ?? {};
   /** The other way: what a clause of the new version was before. */
   const origins = new Map<string, TargetRecord>();
-  for (const one of [...new Set(orig.targets.values()), ...orig.items.values()]) {
-    const now = one && follow(one);
-    if (now) origins.set(scopedKey(now), one);
-  }
+  for (const [one, { at }] of followed) if (at) origins.set(scopedKey(at), one);
   /** "Clause 3" where only 3.1 and 3.2 have a number: it is where they are. */
   const followAbove = (ref: ParsedRef): string | undefined => {
     const places = new Set<string>();
     for (const one of orig.targets.values()) {
       if (one.part || !one.bare || !one.number.startsWith(`${ref.number}.`)) continue;
-      const now = follow(one);
+      const now = follow(one).at;
       if (now) places.add(now.number.split('.').slice(0, ref.number.split('.').length).join('.'));
     }
     return places.size === 1 ? [...places][0] : undefined;
@@ -537,13 +618,18 @@ export function auditCrossReferences(
     const before = origItem ?? origBase;
     if (before && !(sub && !origItem && typed)) {
       const now = follow(before);
-      const here = origItem ? itemOf(mod, modBase) : modBase;
-      if (now && scopedKey(now) !== scopedKey(before)) return moved(word(before), word(now), !!here);
-      if (!now) {
-        if (!here && !(origItem ? has(mod, modBase) : there)) return deleted;
+      const other = origItem ? itemOf(mod, modBase) : modBase;
+      const here = other?.part === before.part ? other : undefined;
+      if (now.at && scopedKey(now.at) !== scopedKey(before)) return moved(word(before), word(now.at), !!here);
+      if (now.into) return { severity: 'warning', reasonKind: 'shifted', reason: `The text of old ${word(before)} now stands in ${word(now.into)}${sure}` };
+      if (!now.at) {
+        const stands = origItem ? has(mod, modBase) : !!here;
+        if (now.lost) return stands ? undefined : { ...unfound!, unfoundBefore: undefined };
+        if (!stands) return deleted;
         // It went, and another clause has its number.
         const was = here && origins.get(scopedKey(here));
-        if (was && scopedKey(was) !== scopedKey(here)) return { severity: 'warning', reasonKind: 'shifted', reason: `Old ${word(before)} was deleted in this turn, and old ${word(was)} was renumbered to ${word(here)}${sure}` };
+        if (here && !was) return { severity: 'warning', reasonKind: 'shifted', reason: `Old ${word(before)} was deleted in this turn, and a new ${word(here)} stands in its place${sure}` };
+        if (was && scopedKey(was) !== scopedKey(here!)) return { severity: 'warning', reasonKind: 'shifted', reason: `Old ${word(before)} was deleted in this turn, and old ${word(was)} was renumbered to ${word(here!)}${sure}` };
         if (origItem) return undefined;
       }
     } else if (!before && !there) {

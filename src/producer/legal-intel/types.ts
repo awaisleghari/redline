@@ -41,6 +41,8 @@ export interface IntelBlock {
   look?: string;
   /** The schedule or exhibit that it is in. The body of the contract has none. */
   part?: string;
+  /** A paragraph was split here: what follows it was the rest of it. */
+  breakAdded?: boolean;
   /** It opens a clause, in the original and now, though it may have no heading's style (`annotateClauseLabels`). */
   opens?: { orig: boolean; mod: boolean };
   /** Nearest preceding heading or clause label, filled by `annotateClauseLabels`. */

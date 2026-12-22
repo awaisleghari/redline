@@ -209,6 +209,7 @@ export async function buildWordInsightsDoc(
       continue;
     }
     const block: IntelBlock = { index: blocks.length, kind, page, spans, look: el.getAttribute('class') ?? undefined };
+    if ([...el.querySelectorAll('.docx-RedlineParagraphSign')].some((sign) => /break added/.test(sign.textContent ?? ''))) block.breakAdded = true;
     blocks.push(block);
     drawnAs.set(block, [el as HTMLElement]);
     if (anchor) byAnchor.set(anchor, block);

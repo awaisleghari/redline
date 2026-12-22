@@ -84,6 +84,13 @@ describe('clauses that Word counts itself', () => {
     // Letters, Roman numerals, and "Article 2" over "2.1".
     expect(originals([['1.', 'Pay'], ['(a)', 'one'], ['(b)', 'two', 'deleted'], ['(b)', 'three'], ['(i)', 'four', 'deleted'], ['(i)', 'five'], ['(c)', 'six'], ['2.', 'Term'], ['(a)', 'seven']])).toEqual(['1.', '(a)', '(b)', '(c)', '(i)', '(ii)', '(d)', '2.', '(a)']);
     expect(originals([['ARTICLE I', 'Data'], ['ARTICLE II', 'Loans', 'deleted'], ['ARTICLE II', 'Default'], ['2.1', 'It is.'], ['ARTICLE III', 'Law']])).toEqual(['ARTICLE I', 'ARTICLE II', 'ARTICLE III', '3.1', 'ARTICLE IV']);
+    // Only the heading went, or only a heading was put in.
+    expect(originals([['1.', 'Data'], ['1.1', 'A'], ['1.2', 'B'], ['2.', 'Fees', 'deleted'], ['2.1', 'C', 'deleted'], ['1.3', 'D'], ['1.4', 'E'], ['2.', 'Term'], ['2.1', 'F']])).toEqual(['1.', '1.1', '1.2', '2.', '2.1', '2.2', '2.3', '3.', '3.1']);
+    expect(originals([['1.', 'Data'], ['1.1', 'A'], ['1.2', 'B'], ['2.', 'Fees', 'inserted'], ['2.1', 'C', 'inserted'], ['2.2', 'D'], ['3.', 'Term'], ['3.1', 'E']])).toEqual(['1.', '1.1', '1.2', '', '', '1.3', '2.', '2.1']);
+    // A clause that was split in two.
+    const halves = counted([['1.', 'Term'], ['1.1', 'It ends in a year.'], ['1.2', 'Either party may end it.'], ['1.3', 'It may be renewed.']]);
+    halves[1]!.breakAdded = true;
+    expect(withOriginalNumbers(halves).map((block) => projectBlockText(block).originalText.split(' ')[0])).toEqual(['1.', '1.1', 'Either', '1.2']);
     // The number shown on a clause that went can be wrong. Its neighbours tell.
     expect(originals([['7', 'Data'], ['2', 'Fees', 'deleted'], ['8', 'Term']])).toEqual(['7', '8', '9']);
     // A list in a clause begins at 1, and the clauses go on after it. So does a schedule.
@@ -130,6 +137,35 @@ describe('a paragraph that is in both versions is the same clause, whatever its 
     expect(told(['1. Term', 'x', '2. {Payment|Liability}', 'a', '3. {Liability|Payment}', 'b', '4. General', 'See clause 2 and clause 3.']))
       .toEqual(['Old Clause 2 was renumbered to Clause 3 in this turn (new content now sits at Clause 2)', 'Old Clause 3 was renumbered to Clause 2 in this turn (new content now sits at Clause 3)']);
     expect(told(['1. Term', 'x', '{2. Payment|}', '{Money.|}', '{3|2}. General', 'See clause 2.', 'Schedule 1 - Fees', '1. Rates', 'x', '2. Taxes', 'x', '3. Payment', 'x'])).toEqual(['Old Clause 2 was deleted in this turn, and old Clause 3 was renumbered to Clause 2']);
+  });
+
+  it('goes by the text below, where the name of a part stays in its place and its title does not', () => {
+    const pay = 'The Customer pays each invoice within thirty days.';
+    const audit = '{The Customer may audit the books once a year.|}';
+    expect(told(['1. Term', 'See Schedule 2 on prices and Schedule 3 on service levels.', 'Schedule 1', 'Services', 'The site is hosted.', 'Schedule 2', '{Prices|}', '{The price is fixed for a year.|}', '{Schedule 3|}', 'Service levels', 'The levels are these.']))
+      .toEqual(['Old Schedule 2 was deleted in this turn, and old Schedule 3 was renumbered to Schedule 2', 'Old Schedule 3 was renumbered to Schedule 2 in this turn']);
+    expect(told(['Section 1. Term', 'x', 'Section 2. {Audit|}', audit, '{Section 3.|} Payment', pay, 'Section {4|3}. General', 'Money is due under Section 3; the audit right is in Section 2.']))
+      .toEqual(['Old Section 3 was renumbered to Section 2 in this turn (new content now sits at Section 3)', 'Old Section 2 was deleted in this turn, and old Section 3 was renumbered to Section 2']);
+    // A new title over the old text.
+    expect(told(['1. Term', 'x', '{2. Audit|}', audit, '{3. Payment|2. Charges}', pay, '{4|3}. General', 'Late payment is a breach of clause 3.'])).toEqual(['Old Clause 3 was renumbered to Clause 2 in this turn (new content now sits at Clause 3)']);
+    // The title went, and the text joined the clause before it.
+    expect(told(['1. Term', 'It is a year.', '{2. Payment|}', pay, '{3|2}. General', 'Late payment is a breach of clause 2.'])).toEqual(['The text of old Clause 2 now stands in Clause 1']);
+    // Redrafted where it stands: the same clause.
+    expect(told(['1. Term', 'x', '2. {Payment|Charges}', 'The Customer pays each {invoice within thirty|bill in ten} days.', '3. General', 'Late payment is a breach of clause 2.'])).toEqual([]);
+  });
+
+  it('leaves a schedule alone that is only a name', () => {
+    expect(told(['1. Term', 'See Schedule 2 and Schedule 3; {30|45} days.', 'Schedule 2', 'Schedule 3', 'Schedule 4', 'Forms'])).toEqual([]);
+  });
+
+  it('says so if another clause or item was put in the place of the one it names', () => {
+    expect(told(['1. Term', 'x', '{2. Audit|}', '{The Customer may audit the books.|}', '{|2. Insurance}', '{|The Supplier keeps insurance.}', '3. General', 'The audit right in clause 2 survives.'])).toEqual(['Old Clause 2 was deleted in this turn, and a new Clause 2 stands in its place']);
+    expect(told(['1. Duties', '(a) pay;', '{(b) send a report;|(b) keep insurance;}', '(c) keep records.', '2. General', 'The report under clause 1(b) is monthly.'])).toEqual(['Old Clause 1(b) was deleted in this turn, and a new Clause 1(b) stands in its place']);
+  });
+
+  it('is not put at ease by the same number in a schedule or a list', () => {
+    expect(told(['1. Term', 'x', '2. Payment', '2.1 The fee is due.', '{2.2 The Customer may set off.|}', '3. General', 'Set-off under clause 2.2 is limited.', 'Schedule 1 - Services', '2. Support', '2.1 By phone.', '2.2 By mail.'])).toEqual(['Clause 2.2 was deleted in this turn.']);
+    expect(told(['1. Term', 'x', '2. General', 'See clause 3 on audit. The Supplier shall:', '1. host;', '2. support; and', '3. train.', '{3. Audit|}', '{The Customer may audit the books.|}'])).toEqual(['Clause 3 was deleted in this turn.']);
   });
 
   it('counts a reference as new if only a part of its number was taken out', () => {

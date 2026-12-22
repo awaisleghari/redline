@@ -47,6 +47,8 @@ function fromRoman(text: string): number {
 const toLetter = (n: number): string => String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
 const fromLetter = (text: string): number => (new Set(text).size === 1 ? (text.length - 1) * 26 + text.charCodeAt(0) - 96 : 0);
 
+const isNew = (spans: IntelBlock['spans']): boolean => spans.every((span) => span.op === 'insert' || span.op === 'move_to');
+
 /** Lists of clauses. "2.1" belongs to whichever of these has reached 2. */
 const CLAUSES = ['', 'article', 'section', 'clause'];
 
@@ -99,7 +101,9 @@ export function withOriginalNumbers(blocks: readonly IntelBlock[]): IntelBlock[]
     const depth = values.length - 1;
     const own = values[depth]!;
     const words = block.spans.filter((span) => !span.isAutoNumber && !span.isOldNumber && span.text.trim());
-    const added = !removed && words.length > 0 && words.every((span) => span.op === 'insert' || span.op === 'move_to');
+    // The second half of a clause that was split has old words and a new number.
+    const before = blocks.slice(0, position).reverse().find(inText);
+    const added = !removed && words.length > 0 && (isNew(words) || (!!before?.breakAdded && !isNew(before.spans.filter((span) => !span.isAutoNumber && span.text.trim()))));
     const body = !counts(blocks.slice(position + 1).find((next) => inText(next) && next.spans.some((span) => span.text.trim())));
 
     // A new clause ends the lists of items in the clause before it, and "(b)" ends the "(i), (ii)" under "(a)".
@@ -152,7 +156,12 @@ export function withOriginalNumbers(blocks: readonly IntelBlock[]): IntelBlock[]
     }
     const first = !levels[depth];
     const level = (levels[depth] ??= { now: 0, was: 0, ahead: 0 });
+    // Where only a heading went, the clauses under it run on under the one before: 10.1 is 9.4 now. And the other way about
+    // where only a heading was put in.
+    const below = levels[depth + 1];
     levels.length = depth + 1;
+    if (below && removed) levels.push({ now: below.now, was: 0, ahead: -below.now });
+    if (below && added) levels.push({ now: 0, was: below.was, ahead: below.was });
     const written = (op: Partial<IntelBlock['spans'][number]>): IntelBlock => ({ ...block, spans: block.spans.map((span) => (span === mark ? { ...span, ...op } : span)) });
 
     if (removed) {
