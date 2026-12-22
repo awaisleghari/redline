@@ -1302,6 +1302,7 @@ for (const id of ['withheld-checks', 'withheld-notice-open']) {
   element(id).addEventListener('click', () => {
     openExport();
     setChecksOpen(true);
+    checksToggle.scrollIntoView({ block: 'center' });
   });
 }
 element('export-notice-open').addEventListener('click', openExport);

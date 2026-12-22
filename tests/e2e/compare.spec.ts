@@ -617,7 +617,7 @@ test.describe('reading the redline', { tag: '@browser-only' }, () => {
     await page.keyboard.press('Enter');
     await expect(sheet).toBeVisible();
     await expect(page.locator('#export-close')).toBeFocused();
-    await expect(formats.getByRole('radio')).toHaveText([/PDF\s*The full redline, with a cover page/, /PDF, changed pages\s*The cover page and only the pages with changes/, /Word, static redline\s*Marked up, with no tracked changes inside/, /Word, tracked changes\s*Accept or reject each change in Word/]);
+    await expect(formats.getByRole('radio')).toHaveText([/PDF\s*The full redline, with a cover page/, /PDF, changed pages\s*The cover page and only the pages with changes/, /Word, static redline\s*Marked up, with no tracked changes inside/, /Word, tracked changes\s*Accept or reject each change in Word/, /Issues list, Word\s*A table of the changes, clause by clause/, /Issues list, spreadsheet\s*The same table for Excel or Google Sheets/, /Clean copy, Word\s*The modified draft without its hidden data/]);
     // What is sent, and when, stands beside the button that sends it.
     await expect(sheet).toContainText('Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
     await page.keyboard.press('Tab');

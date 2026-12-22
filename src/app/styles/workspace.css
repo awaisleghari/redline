@@ -251,6 +251,10 @@
 .rl-itemtext { display: flex; flex-direction: column; }
 .rl-itemlabel { font-size: 18px; line-height: 1.3; font-weight: 500; }
 .rl-itemsub { font-size: var(--rl-t-ui); line-height: 1.35; color: var(--rl-soft); }
+/* The download button and what is said of it stay in sight, however long the list: the list scrolls behind them. */
+.rl-sheetfoot { position: sticky; z-index: 1; bottom: -28px; margin: 0 -30px; padding: 2px 30px 14px; background: var(--rl-panel); }
+.rl-sheetfoot::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 20px; background: linear-gradient(to top, var(--rl-panel), transparent); pointer-events: none; }
+@media (max-height: 560px) { .rl-sheetfoot { position: static; } }
 .rl-menuhead { margin: 14px 14px 4px; font-size: var(--rl-t-small); line-height: 1.4; color: var(--rl-soft); }
 .rl-options { margin: 14px 0 0; }
 .rl-options .rl-switch { background: var(--rl-lift); }
@@ -264,7 +268,7 @@
 .rl-check input:checked::before { content: ''; display: block; width: 5px; height: 10px; margin: 1px auto 0; border: solid var(--rl-room); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .rl-check input:disabled { opacity: .5; cursor: default; }
 @media (hover: hover) and (pointer: fine) { .rl-check:hover input:not(:checked, :disabled) { background: var(--rl-lift); } }
-.rl-download { width: 100%; min-height: 54px; margin: 20px 0 14px; font-size: 18px; }
+.rl-download { width: 100%; min-height: 54px; margin: 14px 0 12px; font-size: 18px; }
 #pdf-status { padding: 0 0 12px; }
 #pdf-status[data-state='told'] { color: var(--rl-ink); }
 #pdf-status[data-state='note'] { color: var(--rl-fmt); }
@@ -383,6 +387,7 @@
   .rl-main[data-detail] :is(.rl-toast, .rl-busy-overlay) { margin-left: 0; }
   .rl-working { padding: 120px 18px 28px; }
   .rl-sheet { padding: 24px 20px; }
+  .rl-sheetfoot { bottom: -24px; margin: 0 -20px; padding: 2px 20px 14px; }
 }
 /* Four views side by side leave no room for their total on the narrowest phones; the three parts carry their own. */
 @media (max-width: 380px) { #insights-total { display: none; } .rl-insightsbar .rl-seg, .rl-views .rl-seg { padding: 0 4px; font-size: var(--rl-t-small); } }

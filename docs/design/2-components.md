@@ -299,6 +299,7 @@ Which file to download. Any other “pick one” list uses the same rows.
 - **Not offered.** Name and dot at half strength; the reason stays at full strength, in words.
 - **Keys.** Up and down move and choose.
 - **More to choose.** What belongs to one row alone (all changes or material only; a checkbox) stands under the list, above the download button, and only while that row is chosen.
+- **A long list.** It scrolls; the download button, what is said of it and the privacy note stay at the foot of the panel, in sight (`.rl-sheetfoot`).
 
 Never hide a format without saying why it is not offered.
 

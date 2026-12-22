@@ -321,15 +321,17 @@
             <p class="rl-menuhead" id="clean-head">For the other side</p>
             <button class="rl-btn rl-item" type="button" role="radio" aria-checked="false" data-format="clean" tabindex="-1"><span class="rl-dotmark" aria-hidden="true"></span><span class="rl-itemtext"><span class="rl-itemlabel">Clean copy, Word</span><span class="rl-itemsub" data-sub="The modified draft without its hidden data">The modified draft without its hidden data</span></span></button>
         </div>
-        <div class="rl-options" id="option-issues" hidden>
-          <div class="rl-switch" role="group" aria-label="Which changes"><button class="rl-seg rl-btn" id="issues-all" type="button" aria-pressed="true">All changes</button><button class="rl-seg rl-btn" id="issues-material" type="button" aria-pressed="false">Material only</button></div>
-          <p class="rl-menunote" id="issues-note" aria-live="polite"></p>
+        <div class="rl-sheetfoot">
+          <div class="rl-options" id="option-issues" hidden>
+            <div class="rl-switch" role="group" aria-label="Which changes"><button class="rl-seg rl-btn" id="issues-all" type="button" aria-pressed="true">All changes</button><button class="rl-seg rl-btn" id="issues-material" type="button" aria-pressed="false">Material only</button></div>
+            <p class="rl-menunote" id="issues-note" aria-live="polite"></p>
+          </div>
+          <label class="rl-options rl-check" id="option-summary" hidden><input type="checkbox" id="add-summary"><span>Add a summary of the insights after the last page<span class="rl-itemsub">For internal use. Its page numbers are those on the screen, not the PDF’s.</span></span></label>
+          <label class="rl-options rl-check" id="option-hidden" hidden><input type="checkbox" id="remove-hidden"><span>Also remove hidden text<span class="rl-itemsub">Words formatted as hidden in Word. If this is off, you are told if there are any.</span></span></label>
+          <button class="rl-btn rl-primary rl-download" id="download" type="button"><span class="rl-spin" id="download-spinner" aria-hidden="true" hidden></span><span id="download-icon" hidden></span><span id="download-label">Download PDF</span></button>
+          <p class="rl-sloterror" id="pdf-status" role="status" aria-live="polite"></p>
+          <p class="rl-menunote" id="pdf-note">Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion. The changed-pages PDF is cut from that PDF in your browser.</p>
         </div>
-        <label class="rl-options rl-check" id="option-summary" hidden><input type="checkbox" id="add-summary"><span>Add a summary of the insights after the last page<span class="rl-itemsub">For internal use. Do not send it to the other side. Its page numbers are those on the screen, which can differ from the PDF’s.</span></span></label>
-        <label class="rl-options rl-check" id="option-hidden" hidden><input type="checkbox" id="remove-hidden"><span>Also remove hidden text<span class="rl-itemsub">Words formatted as hidden in Word. If this is off, you are told if there are any.</span></span></label>
-        <button class="rl-btn rl-primary rl-download" id="download" type="button"><span class="rl-spin" id="download-spinner" aria-hidden="true" hidden></span><span id="download-icon" hidden></span><span id="download-label">Download PDF</span></button>
-        <p class="rl-sloterror" id="pdf-status" role="status" aria-live="polite"></p>
-        <p class="rl-menunote" id="pdf-note">Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion. The changed-pages PDF is cut from that PDF in your browser.</p>
       </div>
       <div id="section-checks" hidden>
           <button class="rl-btn rl-checksbtn" id="checks-toggle" type="button" aria-expanded="false" aria-controls="rl-checklist">
