@@ -23,3 +23,15 @@ test('uncertain inputs and mixed changes retain full classification', () => {
   assert.equal(check(app, head + ' ' + base), 'full');
   assert.equal(classify(base, head, () => { throw new Error('missing history'); }), 'full');
 });
+
+
+test('Office inputs retain full classification alone and alongside app edits', () => {
+  for (const path of [
+    'src/addin/taskpane.ts', 'src/addin/styles.css', 'addin/index.html', 'addin/dialog.html',
+    'public/addin/word-manifest.xml', 'scripts/validate-manifests.ts',
+    'tests/e2e/addin.spec.ts', 'tests/unit/addin-manifests.test.ts',
+  ]) {
+    assert.equal(check(edit(path)), 'full', path);
+    assert.equal(check(app + edit(path)), 'full', path);
+  }
+});

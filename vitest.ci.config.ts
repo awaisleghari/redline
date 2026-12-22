@@ -6,7 +6,11 @@ import config from './vite.config';
 // Preserve Vitest discovery, isolation and the default order within each tier.
 class UnitSequencer extends BaseSequencer {
   override async sort(files: Parameters<BaseSequencer['sort']>[0]) {
-    const order = ['tracked-uploads', 'real-world', 'checker-static-broken', 'paragraph-sign'];
+    const order = [
+      'tracked-uploads', 'real-world', 'checker-static-broken', 'paragraph-sign',
+      'checker-broken', 'checker-static', 'compare-engine', 'same-words',
+      'changed-pages', 'checker-pairs', 'checker-issues-list',
+    ];
     const rank = (path: string) => {
       const index = order.findIndex(name => path.endsWith('/' + name + '.test.ts'));
       return index < 0 ? order.length : index;
