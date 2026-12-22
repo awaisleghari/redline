@@ -132,6 +132,7 @@ const ARTICLES = [
   ['downloads', 'get started', 'Downloads'],
   ['supported-documents', 'reference', 'Supported documents'],
   ['keyboard-shortcuts', 'reference', 'Keyboard shortcuts'],
+  ['word-and-outlook', 'reference', 'Word & Outlook add-in'],
 ] as const;
 /** Written but not published yet (`hidden: yes`): the whole "how it works" section. */
 const HIDDEN = [
@@ -322,5 +323,13 @@ test.describe('the docs', { tag: '@browser-only' }, () => {
 test('the fonts and their licences are served from this site', { tag: '@browser-only' }, async ({ page }) => {
   for (const file of ['MonaSans-Variable.woff2', 'SourceSerif4-Variable.woff2', 'MonaSans-OFL.txt', 'SourceSerif4-OFL.txt']) {
     expect((await page.request.get(`/fonts/${file}`)).status(), file).toBe(200);
+  }
+});
+
+test('both Office Add-In manifests are served as downloadable XML', { tag: '@browser-only' }, async ({ request }) => {
+  for (const file of ['word-manifest.xml', 'outlook-manifest.xml']) {
+    const reply = await request.get(`/addin/${file}`);
+    expect(reply.status(), file).toBe(200);
+    expect(await reply.text(), file).toContain('<OfficeApp');
   }
 });

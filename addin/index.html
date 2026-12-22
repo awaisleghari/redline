@@ -8,7 +8,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://appsforoffice.microsoft.com; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' https://appsforoffice.microsoft.com ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
     />
-    <title>redline — Word Add-In</title>
+    <title>redline — Word &amp; Outlook Add-In</title>
     <link rel="icon" href="/redline-favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/src/addin/styles.css" />
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
@@ -34,6 +34,17 @@
           <button class="rl-btn rl-ghost rl-addin-linkbtn" id="word-refresh" type="button">Refresh</button>
         </div>
         <p class="rl-addin-wordbar-status" id="word-status"></p>
+      </section>
+
+      <!-- Outlook Email Attachments bar (shown when hosted in Microsoft Outlook) -->
+      <section class="rl-addin-outlookbar" id="outlook-bar" hidden aria-label="Email attachments">
+        <div class="rl-addin-wordbar-row">
+          <span class="rl-addin-wordbar-label">Email attachments</span>
+          <button class="rl-btn rl-ghost rl-addin-linkbtn" id="outlook-refresh" type="button">Refresh</button>
+        </div>
+        <p class="rl-addin-wordbar-status" id="outlook-status" role="status" aria-live="polite"></p>
+        <button class="rl-btn rl-addin-primary" id="outlook-compare-two" type="button" hidden>Compare these 2 attachments</button>
+        <ul class="rl-addin-att-list" id="outlook-attachments-list"></ul>
       </section>
 
       <!-- Document slots -->
@@ -131,6 +142,16 @@
             <p class="rl-addin-micro" id="export-pdf-note"></p>
             <p class="rl-addin-error" id="export-status" role="status" aria-live="polite" hidden></p>
           </div>
+
+          <div class="rl-addin-attach-actions" id="outlook-attach-actions" hidden>
+            <h2 class="rl-addin-subhead">Attach to Email</h2>
+            <button class="rl-btn rl-addin-outline" id="attach-static-email" type="button" hidden>Attach Static Redline (.docx) to Email</button>
+            <button class="rl-btn rl-addin-outline" id="attach-tracked-email" type="button" hidden>Attach Tracked Changes (.docx) to Email</button>
+            <button class="rl-btn rl-addin-outline" id="attach-pdf-email" type="button" hidden>Attach PDF to Email</button>
+            <button class="rl-btn rl-addin-outline" id="attach-issues-docx-email" type="button" hidden>Attach Issues List (.docx) to Email</button>
+            <button class="rl-btn rl-addin-outline" id="attach-issues-csv-email" type="button" hidden>Attach Issues List (.csv) to Email</button>
+            <p class="rl-addin-notice" id="outlook-attach-status" role="status" aria-live="polite" hidden></p>
+          </div>
         </div>
 
         <!-- Checks Tab -->
@@ -166,8 +187,10 @@
           <p class="rl-addin-micro" id="scrub-summary"></p>
           <div class="rl-addin-scrub-actions">
             <button class="rl-btn rl-addin-primary" id="scrub-open-word" type="button" hidden>Open Scrubbed Copy in Word</button>
+            <button class="rl-btn rl-addin-primary" id="scrub-attach-email" type="button" hidden>Attach Scrubbed Clean Copy to Email</button>
             <button class="rl-btn rl-addin-outline" id="scrub-download" type="button" hidden>Download Clean (.docx)</button>
           </div>
+          <p class="rl-addin-notice" id="scrub-attach-status" role="status" aria-live="polite" hidden></p>
         </div>
         <p class="rl-addin-error" id="scrub-error" role="alert" hidden></p>
       </section>
