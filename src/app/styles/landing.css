@@ -1,39 +1,59 @@
-/* The landing page. Values copied from the design reference (reference/index.html). */
+/* The landing page: one room, walked through by scrolling (src/app/landing.ts), then two quiet screens. */
 @import './base.css';
+@import './room.css';
 
-html, body { margin: 0; background: #0E0F12; }
-a { color: #F4F4F2; }
-a:hover { color: #FFFFFF; }
+html { background: var(--rl-room); }
+.land-story { position: relative; height: 560vh; }
+.land-stage { position: sticky; top: 0; height: 100vh; min-height: 600px; }
+.land-stage.room { inset: auto; top: 0; }
+.land-scrim { position: absolute; left: 0; right: 0; bottom: 0; height: 58%; pointer-events: none; opacity: 0; background: linear-gradient(rgb(var(--rl-fog) / 0), rgb(var(--rl-fog) / .94) 74%); }
 
-/* The page is as tall as the window at least: on a tall screen the two grids grow to fill it, the headline staying in the middle. */
-.rl-page { position: relative; min-height: 100vh; box-sizing: border-box; background: #0E0F12; color: #F4F4F2; font-family: 'Geist', system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden; }
+/* what is said in the room */
+.land-open { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 18px; text-align: center; pointer-events: none; }
+.land-open p { margin: 18px auto 0; max-width: 34em; font-size: clamp(16px, 1.25vw, 19px); text-wrap: balance; }
+.land-actions { margin-top: 24px; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.land-actions > * { pointer-events: auto; }
+.land-look { min-height: 50px; padding: 0 22px; border: 0; border-radius: var(--rl-r-pill); background: rgb(var(--rl-fog) / .45); color: var(--rl-ink); font-weight: 500; }
+.land-say { position: absolute; left: clamp(18px, 4vw, 64px); right: 18px; bottom: clamp(28px, 7vh, 64px); max-width: 640px; opacity: 0; pointer-events: none; }
+.land-say p { margin: 16px 0 0; font-size: 19px; }
+/* With a page open, the page is all there is: the words step aside at once, and come back when it closes. */
+.room[data-open] .land-bar { background: none; }
+.room[data-open] :is(.land-open, .land-say, .land-scrim) { opacity: 0 !important; visibility: hidden !important; transition: opacity .16s ease, visibility 0s .16s; }
 
-.rl-bar { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(20px, 4vw, 48px); background: rgba(14,15,18,0.46); -webkit-backdrop-filter: blur(14px) saturate(150%); backdrop-filter: blur(14px) saturate(150%); }
-.rl-logo { display: block; text-decoration: none; }
-.rl-logo img { width: 142.15px; height: 30px; display: block; }
-.rl-nav { display: flex; align-items: center; gap: 12px; }
+/* the workspace, arriving */
+.land-list, .land-detail { position: absolute; top: 0; bottom: 0; box-sizing: border-box; background: var(--rl-panel); overflow: auto; cursor: default; visibility: hidden; }
+.land-list { left: 0; width: 300px; padding: 92px 14px 20px; transform: translateX(-102%); }
+.land-list ol { list-style: none; margin: 0; padding: 0; }
+.land-doc { margin: 0 12px; font-size: 18px; font-weight: 600; }
+.land-docsub { margin: 2px 12px 18px; font-size: 15px; color: var(--rl-soft); }
+[data-kind='inserted'] { --kind: var(--rl-ins); }
+[data-kind='deleted'] { --kind: var(--rl-del); }
+[data-kind='moved'] { --kind: var(--rl-mov); }
+.land-tick { flex: none; width: 4px; height: 18px; border-radius: 2px; background: var(--kind); }
+.land-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.land-page { font-size: 14px; color: var(--rl-soft); }
+.land-detail { right: 0; width: 330px; padding: 96px 30px 34px; transform: translateX(102%); display: flex; flex-direction: column; justify-content: space-between; gap: 24px; }
+.land-kind { margin: 0 0 6px; font-weight: 600; color: var(--kind); }
+.land-label { margin: 20px 0 4px; font-size: 15px; color: var(--rl-soft); }
+.land-words { margin: 0; font: 400 18px/1.5 var(--rl-serif); letter-spacing: 0; }
+.land-close { margin: 0 0 16px; font-size: 22px; line-height: 1.2; font-weight: 500; letter-spacing: -.028em; }
+.land-detail .rl-primary { width: 100%; }
 
-.rl-cta { width: 132px; height: 40px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; font-size: 14px; font-weight: 500; text-decoration: none; letter-spacing: -0.005em; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
-.rl-cta:focus-visible { outline: 2px solid #5585FF; outline-offset: 2px; }
-.rl-cta-primary { background: #F4F4F2; color: #0E0F12; border: 1px solid #F4F4F2; }
-.rl-cta-primary:hover { background: #FFFFFF; color: #0E0F12; }
-.rl-cta-secondary { background: transparent; color: #F4F4F2; border: 1px solid rgba(255,255,255,0.16); }
-.rl-cta-secondary:hover { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.28); color: #FFFFFF; }
+.land-bar { position: absolute; z-index: 9; left: 0; right: 0; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px clamp(18px, 2.6vw, 38px) 44px; pointer-events: none; background: linear-gradient(rgb(var(--rl-fog) / .92) 20%, rgb(var(--rl-fog) / 0)); }
+.land-bar a, .land-bar button { pointer-events: auto; }
+.land-bar nav { display: flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 500; }
+.land-wide { padding: 0 12px; }
+.land-bar .rl-primary { min-height: 44px; padding: 0 20px; }
 
-/* 560px as designed, and never less; more only when the window is taller than the design. */
-.rl-hero { position: relative; flex: 1 0 560px; }
-.rl-hero canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; }
-.rl-grid { -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 100%); mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 100%); }
-.rl-grid-b { -webkit-mask-image: linear-gradient(to top, #000 0%, #000 30%, transparent 100%); mask-image: linear-gradient(to top, #000 0%, #000 30%, transparent 100%); }
-
-.rl-headline { position: relative; z-index: 1; margin: -220px 0 -220px; padding: 0 24px; display: flex; justify-content: center; }
-.rl-headline-box { position: relative; max-width: 880px; box-sizing: border-box; padding: 40px clamp(24px, 4vw, 60px); }
-.rl-veil { position: absolute; top: -48px; right: -120px; bottom: -48px; left: -120px; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent 100%); mask-image: radial-gradient(closest-side, #000 35%, transparent 100%); }
-.rl-headline h1 { position: relative; margin: 0; max-width: 760px; text-shadow: 0 10px 40px rgba(14,15,18,0.85), 0 2px 10px rgba(14,15,18,0.6); text-align: center; font-family: 'Newsreader', Georgia, serif; font-weight: 500; font-size: clamp(32px, 4.2vw, 60px); line-height: 1.06; letter-spacing: -0.022em; color: #F4F4F2; text-wrap: balance; }
-.rl-nowrap { white-space: nowrap; }
-
-@media (max-width: 640px) {
-  .rl-hero { flex-basis: 400px; }
-  .rl-logo img { width: 113.72px; height: 24px; }
-  .rl-cta { width: 104px; }
-}
+/* the two quiet screens */
+.land-why { position: relative; z-index: 2; background: var(--rl-room); padding: clamp(110px, 13vw, 200px) clamp(18px, 6vw, 96px); }
+.land-why > h2 { margin: 0 auto; max-width: 16em; text-align: center; line-height: 1.03; }
+.land-nowrap { white-space: nowrap; }
+.land-facts { margin: clamp(80px, 9vw, 140px) auto 0; max-width: 1240px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 48px clamp(30px, 5vw, 76px); }
+.land-facts p { margin: 10px 0 0; color: var(--rl-soft); text-wrap: pretty; }
+.land-foot { position: relative; z-index: 2; background: var(--rl-room); }
+.land-last { background: var(--rl-sky); padding: clamp(120px, 15vw, 230px) 18px; display: flex; flex-direction: column; align-items: center; gap: 28px; text-align: center; }
+.land-last .rl-primary { min-height: 54px; padding: 0 30px; font-size: 18px; }
+.land-foot nav { padding: 0 clamp(18px, 2.6vw, 38px) 26px; display: flex; flex-wrap: wrap; gap: 0 26px; font-size: 16px; color: var(--rl-soft); }
+.land-foot .rl-ghost { color: inherit; }
+@media (max-width: 820px) { .land-wide { display: none; } }

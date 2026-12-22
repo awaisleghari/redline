@@ -13,21 +13,21 @@ function watchForErrors(page: Page): string[] {
   return errors;
 }
 
-/** Whether anything is drawn on a canvas, and a fingerprint of what. */
-const inkOf = (page: Page, id: string): Promise<{ lit: number; sum: number }> =>
-  page.locator(`#${id}`).evaluate((canvas: HTMLCanvasElement) => {
-    const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
-    let lit = 0;
-    let sum = 0;
-    for (let i = 3; i < data.length; i += 4) {
-      if (data[i]! > 0) lit++;
-      sum += data[i]! * ((i % 977) + 1);
-    }
-    return { lit, sum };
+/** How many pages of the room are drawn, and where the wall stands. */
+const roomOf = (page: Page): Promise<{ pages: number; painted: number; world: string }> =>
+  page.locator('#room').evaluate((room) => {
+    const sheets = Array.from(room.querySelectorAll<HTMLCanvasElement>('.room-page'));
+    return { pages: sheets.length, painted: sheets.filter((sheet) => sheet.width > 100).length, world: room.querySelector<HTMLElement>('.room-world')!.style.transform };
   });
+/** Walk to a part of the landing page's room: 0 is the start, 1 the end. */
+const walkTo = (page: Page, part: number): Promise<void> =>
+  page.evaluate((to) => {
+    const story = document.getElementById('story')!;
+    window.scrollTo(0, to * (story.offsetHeight - window.innerHeight));
+  }, part);
 
 test.describe('the landing page', { tag: '@browser-only' }, () => {
-  test('shows the headline over two animated grids, with the two buttons leading to the workspace and the docs', async ({ page, baseURL }) => {
+  test('opens in a room of 96 pages, says what redline does, and leads to the workspace and the docs', async ({ page, baseURL }) => {
     const errors = watchForErrors(page);
     const outside: string[] = [];
     page.on('request', (request) => {
@@ -35,120 +35,93 @@ test.describe('the landing page', { tag: '@browser-only' }, () => {
     });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
-    await expect(page).toHaveTitle('redline — for the paragraphs someone tweaked at 11:58 PM');
+    await expect(page).toHaveTitle('redline: see everything that changed');
     await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/redline-favicon.svg');
     expect((await page.request.get('/redline-favicon.svg')).headers()['content-type']).toContain('image/svg+xml');
     const headline = page.getByRole('heading', { level: 1 });
-    await expect(headline).toHaveText('for the paragraphs someone tweaked at 11:58 PM');
-    await expect(headline).toHaveCSS('font-family', /Newsreader/);
-    await expect(headline).toHaveCSS('font-size', '60px');
-    await expect(headline.locator('span')).toHaveCSS('white-space', 'nowrap');
+    await expect(headline).toHaveText('See everything that changed.');
+    await expect(headline).toHaveCSS('font-family', /Mona Sans/);
     await expect(page.getByRole('img', { name: 'redline' })).toBeVisible();
-
-    // Two links of exactly the same size.
-    const start = page.getByRole('link', { name: 'get started' });
-    const docs = page.getByRole('link', { name: 'docs', exact: true });
-    await expect(start).toHaveAttribute('href', '/app');
-    await expect(docs).toHaveAttribute('href', '/docs');
-    for (const link of [start, docs]) {
-      const box = (await link.boundingBox())!;
-      expect([box.width, box.height]).toEqual([132, 40]);
-    }
+    await expect.poll(async () => (await roomOf(page)).painted, { timeout: 15_000 }).toBeGreaterThan(30);
+    expect((await roomOf(page)).pages).toBe(96);
+    expect(await page.evaluate(() => document.fonts.check("400 60px 'Mona Sans'") && document.fonts.check("400 14px 'Source Serif 4'"))).toBe(true);
+    const start = page.getByRole('link', { name: 'Compare two drafts' });
     await start.focus();
-    await expect(start).toHaveCSS('outline-color', 'rgb(85, 133, 255)');
-
-    // The fonts come from this site, and both grids are drawn and moving.
-    await page.evaluate(() => document.fonts.ready);
-    expect(await page.evaluate(() => document.fonts.check("500 60px 'Newsreader'") && document.fonts.check("500 14px 'Geist'"))).toBe(true);
-    for (const id of ['grid-top', 'grid-bottom']) {
-      const before = await inkOf(page, id);
-      expect(before.lit).toBeGreaterThan(10_000);
-      await expect.poll(async () => (await inkOf(page, id)).sum, { timeout: 5_000 }).not.toBe(before.sum);
-    }
-    // The grids are 560px tall as designed (a few pixels more when the window is a little taller than the page).
-    const heights = await page.locator('.rl-hero').evaluateAll((all) => all.map((hero) => hero.getBoundingClientRect().height));
-    expect(heights[0]).toBeGreaterThanOrEqual(560);
-    expect(heights[0]).toBeLessThan(575);
-    expect(heights[1]).toBe(heights[0]);
+    await expect(start).toHaveCSS('outline-color', 'rgb(244, 241, 238)');
     expect(outside).toEqual([]);
     expect(errors).toEqual([]);
 
     await start.click();
     await expect(page).toHaveURL(/\/app$/);
-    await expect(page.getByRole('heading', { name: 'create a redline' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Bring two drafts.' })).toBeVisible();
     // The workspace's logo leads back.
     await page.getByRole('link', { name: 'redline home' }).click();
     await expect(page).toHaveURL(/\/$/);
-    await page.getByRole('link', { name: 'docs', exact: true }).click();
+    await page.getByRole('link', { name: 'Documentation' }).first().click();
     await expect(page).toHaveURL(/\/docs$/);
     await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   });
 
-  test('on a phone: smaller logo, buttons and grids, three headline lines at most, and no sideways scrolling', async ({ page }) => {
+  test('scrolling walks through the room: the words step aside for an open page and come back; then the changes light; then the workspace arrives', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expect.poll(async () => (await roomOf(page)).painted, { timeout: 15_000 }).toBeGreaterThan(30);
+    await walkTo(page, 0.28);
+    const find = page.locator('#say-find');
+    await expect(find).toBeVisible();
+    await expect(page.locator('#say-open')).toBeHidden();
+    // Open whichever page is under the middle of the window. No words may stand over it.
+    await page.waitForTimeout(1500);
+    const spot = await page.evaluate(() => {
+      for (let y = 250; y < 480; y += 20) for (let x = 640; x < 820; x += 20) if (document.elementFromPoint(x, y)?.closest('.room-page')) return { x, y };
+      return undefined;
+    });
+    await page.mouse.click(spot!.x, spot!.y);
+    await expect(page.locator('#room')).toHaveAttribute('data-open', '');
+    await expect(find).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(find).toBeVisible();
+
+    await walkTo(page, 0.57);
+    await expect(page.locator('#say-lit')).toBeVisible();
+    await expect(page.locator('#room')).toHaveAttribute('data-lit', '');
+    await expect(page.locator('.room-page.is-changed')).toHaveCount(12);
+
+    await walkTo(page, 0.98);
+    await expect(page.locator('#sample-list button')).toHaveCount(12);
+    await expect(page.locator('#detail-panel')).toBeVisible();
+    await page.locator('#sample-list button', { hasText: 'Cap on liability' }).click();
+    await expect(page.locator('#d-name')).toHaveText('Cap on liability');
+    await expect(page.locator('.room-page.is-open')).toHaveAttribute('data-page', '73');
+  });
+
+  test('on a phone nothing scrolls sideways and the headline fits', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    expect(await page.locator('.rl-hero').first().evaluate((hero) => hero.getBoundingClientRect().height)).toBeGreaterThanOrEqual(400);
-    expect((await page.getByRole('link', { name: 'get started' }).boundingBox())!.width).toBe(104);
-    expect((await page.getByRole('img', { name: 'redline' }).boundingBox())!.height).toBe(24);
-    const headline = page.getByRole('heading', { level: 1 });
-    await expect(headline).toHaveCSS('font-size', '32px');
-    expect((await headline.boundingBox())!.height).toBeLessThanOrEqual(32 * 1.06 * 3 + 1);
+    const headline = (await page.getByRole('heading', { level: 1 }).boundingBox())!;
+    expect(headline.x).toBeGreaterThanOrEqual(0);
+    expect(headline.x + headline.width).toBeLessThanOrEqual(390);
   });
 
-  test('on a large display the grids grow to fill the window, with the headline in the middle and no empty strip below', async ({ page }) => {
-    for (const [width, height] of [[2560, 1340], [1920, 1080], [1440, 2000]] as const) {
-      await page.setViewportSize({ width, height });
-      await page.goto('/');
-      const bottom = await page.locator('.rl-hero').last().evaluate((hero) => hero.getBoundingClientRect().bottom);
-      expect(Math.round(bottom)).toBe(height);
-      expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(height);
-      const headline = (await page.getByRole('heading', { level: 1 }).boundingBox())!;
-      expect(Math.abs(headline.y + headline.height / 2 - height / 2)).toBeLessThan(2);
-      // The bottom grid is drawn right down to the edge of the window.
-      const lit = await page.locator('#grid-bottom').evaluate((canvas: HTMLCanvasElement) => {
-        const data = canvas.getContext('2d')!.getImageData(0, canvas.height - 12, canvas.width, 12).data;
-        let count = 0;
-        for (let i = 3; i < data.length; i += 4) if (data[i]! > 40) count++;
-        return count;
-      });
-      expect(lit).toBeGreaterThan(1000);
-    }
-  });
-
-  test('the grids stay in the three brand colours: no square washes out to white, even at the bright edges', async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto('/');
-    // Let the animation run until the bright edges are as busy as they get.
-    await page.waitForTimeout(3500);
-    for (const id of ['grid-top', 'grid-bottom']) {
-      const { coloured, pale } = await page.locator(`#${id}`).evaluate((canvas: HTMLCanvasElement) => {
-        const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
-        let coloured = 0;
-        let pale = 0;
-        for (let i = 0; i < data.length; i += 4) {
-          const alpha = data[i + 3]! / 255;
-          // The colour as it appears over the page's dark background.
-          const [r, g, b] = [data[i]! * alpha, data[i + 1]! * alpha, data[i + 2]! * alpha];
-          if (Math.max(r, g, b) < 60) continue;
-          coloured++;
-          // Pale: bright, with its weakest channel close to its strongest (white, or a washed-out pastel).
-          if (Math.min(r, g, b) > 150) pale++;
-        }
-        return { coloured, pale };
-      });
-      expect(coloured).toBeGreaterThan(5_000);
-      expect(pale).toBe(0);
-    }
-  });
-
-  test('with reduced motion the grids are drawn once and stay still', async ({ page }) => {
+  test('with reduced motion the room stands still', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/');
-    const before = await inkOf(page, 'grid-top');
-    expect(before.lit).toBeGreaterThan(10_000);
-    await page.waitForTimeout(700);
-    expect((await inkOf(page, 'grid-top')).sum).toBe(before.sum);
+    await expect.poll(async () => (await roomOf(page)).painted, { timeout: 15_000 }).toBeGreaterThan(30);
+    const before = (await roomOf(page)).world;
+    await page.waitForTimeout(800);
+    expect((await roomOf(page)).world).toBe(before);
+  });
+
+  test('the light room is chosen with one button and remembered', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(16, 19, 25)');
+    await page.getByRole('button', { name: 'Switch to a light room' }).click();
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(215, 215, 223)');
+    await page.goto('/docs');
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(215, 215, 223)');
+    await page.getByRole('button', { name: 'Switch to a dark room' }).click();
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(16, 19, 25)');
   });
 });
 
@@ -160,7 +133,6 @@ const ARTICLES = [
   ['supported-documents', 'reference', 'Supported documents'],
   ['keyboard-shortcuts', 'reference', 'Keyboard shortcuts'],
 ] as const;
-const SECTION_COLOURS = { 'get started': 'rgb(255, 142, 144)', reference: 'rgb(169, 193, 255)' };
 /** Written but not published yet (`hidden: yes`): the whole "how it works" section. */
 const HIDDEN = [
   ['why-it-works-this-way', 'Why it works this way'],
@@ -171,7 +143,7 @@ const HIDDEN = [
 test('a shared link shows a title, a description and the picture, without running any script', { tag: '@browser-only' }, async ({ request }) => {
   // Link previews (WhatsApp, LinkedIn, X, iMessage…) read the page as sent, so the tags must be in the HTML itself.
   const tag = (html: string, key: string): string | undefined => new RegExp(`<meta (?:property|name)="${key}" content="([^"]*)"`).exec(html)?.[1];
-  for (const [path, title] of [['/', 'redline — for the paragraphs someone tweaked at 11:58 PM'], ['/docs', 'redline — docs'], ['/docs/quick-start', 'redline — docs'], ['/app', 'redline — workspace']] as const) {
+  for (const [path, title] of [['/', 'redline: see everything that changed'], ['/docs', 'redline: docs'], ['/docs/quick-start', 'redline: docs'], ['/app', 'redline: workspace']] as const) {
     const html = await (await request.get(path)).text();
     expect(tag(html, 'og:title'), path).toBe(title);
     expect(tag(html, 'og:description')?.length, path).toBeGreaterThan(40);
@@ -192,20 +164,18 @@ test('a shared link shows a title, a description and the picture, without runnin
 });
 
 test.describe('the docs', { tag: '@browser-only' }, () => {
-  test('every article has its own address, its section colour in the menu, and previous/next in menu order', async ({ page }) => {
+  test('every article has its own address, its place in the menu, and previous/next in menu order', async ({ page }) => {
     const errors = watchForErrors(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const [index, [slug, section, title]] of ARTICLES.entries()) {
       await page.goto(`/docs/${slug}`);
       await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
-      await expect(page).toHaveTitle(`${title} — redline docs`);
+      await expect(page).toHaveTitle(`${title}: redline docs`);
       await expect(page.locator('#eyebrow')).toHaveText(section);
-      await expect(page.locator('#eyebrow')).toHaveCSS('color', SECTION_COLOURS[section]);
       await expect(page.locator('#crumb-section')).toHaveText(section);
       const current = page.locator('#docs-nav [aria-current="page"]');
       await expect(current).toHaveCount(1);
       await expect(current).toHaveText(new RegExp(`^${title}`, 'i'));
-      await expect(current).toHaveCSS('color', SECTION_COLOURS[section]);
       await expect(page.locator('#crumb-title')).toHaveText((await current.locator('span').first().textContent())!);
       const previous = page.locator('#prev-article');
       const next = page.locator('#next-article');
@@ -239,11 +209,10 @@ test.describe('the docs', { tag: '@browser-only' }, () => {
     await expect(page).toHaveURL(/\/docs$/);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Overview');
     // Out of the docs: the workspace, the source code, the landing page.
-    await expect(page.getByRole('link', { name: 'open redline' })).toHaveAttribute('href', '/app');
-    await expect(page.getByRole('link', { name: 'source', exact: true })).toHaveAttribute('href', 'https://github.com/awaisleghari/redline');
+    await expect(page.getByRole('link', { name: 'Open redline' })).toHaveAttribute('href', '/app');
+    await expect(page.getByRole('link', { name: 'Source', exact: true })).toHaveAttribute('href', 'https://github.com/awaisleghari/redline');
     await expect(page.getByRole('link', { name: 'source code' })).toHaveAttribute('href', 'https://github.com/awaisleghari/redline');
     await expect(page.getByRole('link', { name: 'redline home' })).toHaveAttribute('href', '/');
-    await expect(page.locator('#docs-nav .rl-badge')).toHaveText('soon');
   });
 
   test('the hidden articles are nowhere: no menu entry, no address, no search result, and links to them are plain words', async ({ page }) => {
@@ -286,7 +255,7 @@ test.describe('the docs', { tag: '@browser-only' }, () => {
     await expect(toc.nth(6)).toHaveAttribute('aria-current', 'true');
     await page.locator('#reader').evaluate((reader) => reader.scrollTo(0, 0));
     await expect(toc.nth(0)).toHaveAttribute('aria-current', 'true');
-    // Narrower than 1180 px there is no such column.
+    // Narrower than 1240 px there is no such column.
     await page.setViewportSize({ width: 1100, height: 700 });
     await expect(page.locator('.rl-tocwrap')).toBeHidden();
   });
@@ -330,7 +299,7 @@ test.describe('the docs', { tag: '@browser-only' }, () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/docs');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    const toggle = page.getByRole('button', { name: 'docs menu' });
+    const toggle = page.getByRole('button', { name: 'All articles' });
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(page.locator('#docs-nav')).toBeHidden();
     await expect(page.locator('.rl-crumb')).toBeHidden();
@@ -348,18 +317,10 @@ test.describe('the docs', { tag: '@browser-only' }, () => {
     expect(await row.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length)).toBe(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
-
-  test('the bitmap band is drawn and does not move', async ({ page }) => {
-    await page.goto('/docs');
-    const before = await inkOf(page, 'band');
-    expect(before.lit).toBeGreaterThan(5_000);
-    await page.waitForTimeout(600);
-    expect((await inkOf(page, 'band')).sum).toBe(before.sum);
-  });
 });
 
 test('the fonts and their licences are served from this site', { tag: '@browser-only' }, async ({ page }) => {
-  for (const file of ['Geist-Regular.woff2', 'Geist-Medium.woff2', 'GeistMono-Regular.woff2', 'GeistMono-Medium.woff2', 'Newsreader-Regular.woff2', 'Newsreader-Medium.woff2', 'Geist-OFL.txt', 'Newsreader-OFL.txt']) {
+  for (const file of ['MonaSans-Variable.woff2', 'SourceSerif4-Variable.woff2', 'MonaSans-OFL.txt', 'SourceSerif4-OFL.txt']) {
     expect((await page.request.get(`/fonts/${file}`)).status(), file).toBe(200);
   }
 });

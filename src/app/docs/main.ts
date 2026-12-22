@@ -3,7 +3,7 @@
  * the menu, previous/next, "on this page" and search are all built from them.
  */
 import { CHECK_TITLES, CHECKS_FOR, type OutputKind } from '../../checker/report';
-import { stillGrid, type GridHandle } from '../grid';
+import { wireTheme } from '../theme';
 
 interface Article {
   slug: string;
@@ -141,11 +141,11 @@ const body = element('article-body');
 const toc = element('toc');
 let headings: HTMLElement[] = [];
 
-const CHECK_MARK = '<svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Checked"><circle cx="8" cy="8" r="7" fill="rgba(44,194,133,0.14)"></circle><path d="M5 8.2 7 10.2 11 6" fill="none" stroke="#2CC285" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+const CHECK_MARK = '<svg width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Checked"><path d="M5 8.2 7 10.2 11 6" fill="none" stroke="var(--rl-mov)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
 
 function show(article: Article, toTop: boolean): void {
   const index = articles.indexOf(article);
-  document.title = `${article.title} — redline docs`;
+  document.title = `${article.title}: redline docs`;
   document.querySelector<HTMLElement>('.rl-main')!.dataset.section = article.section;
   element('crumb-section').textContent = article.section;
   element('crumb-title').textContent = article.label;
@@ -365,16 +365,6 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-// ---------- the bitmap band: still on this page ----------
-
-let band: GridHandle | undefined = stillGrid(element<HTMLCanvasElement>('band'));
-window.addEventListener('pagehide', () => {
-  band?.stop();
-  band = undefined;
-});
-window.addEventListener('pageshow', () => {
-  band ??= stillGrid(element<HTMLCanvasElement>('band'));
-});
-
+wireTheme();
 buildMenu();
 show(articleAt(location.pathname), false);
