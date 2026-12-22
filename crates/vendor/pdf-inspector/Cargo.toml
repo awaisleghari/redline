@@ -69,10 +69,10 @@ vision = []
 
 [lib]
 name = "pdf_inspector"
-crate-type = [
-    "lib",
-    "cdylib",
-]
+# Redline consumes this vendored crate only as a Rust library. The standalone
+# cdylib would force Cargo to wait for all upstream code generation before
+# starting pdf-inspector. The public WASM entry point is redline-pdf-core.
+crate-type = ["lib"]
 path = "src/lib.rs"
 
 [[bin]]
