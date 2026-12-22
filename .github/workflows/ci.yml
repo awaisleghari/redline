@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-native
+          key: redline-rust-arm01-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -176,7 +176,7 @@ jobs:
 
   wasm:
     name: Rebuild and verify shipped WASM
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
     steps:
       - name: Prepare WASM tools during checkout
@@ -194,9 +194,9 @@ jobs:
               rustup target add --toolchain stable wasm32-unknown-unknown
             fi &
             preload=$!
-            curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
-            echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
-            tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+            curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
+            echo "99ffc93ce80081b91632e2b539b782821a8f3439ab0fddc645287462b2f55d3d  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
+            tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-aarch64-unknown-linux-musl/wasm-bindgen
             wait "$preload"
             touch bindgen.passed
           ) >bindgen.log 2>&1 </dev/null &
@@ -210,7 +210,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-release
+          key: redline-rust-arm01-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -265,7 +265,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-${{ matrix.rust }}
+          key: redline-rust-arm01-${{ matrix.rust }}
           cache-on-failure: false
 
       # Include file modes, deletions and the entire Docker build context.
