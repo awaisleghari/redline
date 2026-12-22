@@ -11,6 +11,7 @@ import { Everything, VIEWS } from './app/everything';
 import type { StopPageHint } from './app/pdf-flowing-view';
 import type { OriginalLayout, OriginalPagesView } from './app/pdf-original-view';
 import {
+  linkStops,
   resolvePhase1Banner,
   resolvePhase1ExportAvailability,
 } from './app/pdf-viewer-state';
@@ -122,6 +123,10 @@ let userZoom = 1;
 let bannerDismissed = false;
 let origStopNow = 0;
 let flowingStopHints: StopPageHint[] = [];
+/** Which stop on the original pages shows which change of the list, and the other way round. */
+let links = linkStops([], []);
+/** The change of the list that the current stop on the original pages shows; 0 if none does for certain. */
+let origTells = 0;
 let originalView: OriginalPagesView | undefined;
 let toastTimer: number | undefined;
 let pagesFilterSeq = 0;
@@ -358,6 +363,8 @@ function clearResults(): void {
   userZoom = 1;
   bannerDismissed = false;
   origStopNow = 0;
+  origTells = 0;
+  links = linkStops([], []);
   pagesFilterSeq += 1;
   pagesFilterPending = undefined;
   flowingStopHints = [];
@@ -397,7 +404,7 @@ function clearResults(): void {
   setHidden('tracked-notice', true);
   pdfStatus.textContent = '';
   pdfStatus.dataset.state = '';
-  setHidden('withheld-note', true);
+  for (const id of ['withheld-note', 'withheld-notice', 'export-notice']) setHidden(id, true);
   flowError.hidden = true;
   flowError.textContent = '';
   setChecksOpen(false);
@@ -624,14 +631,20 @@ function renderExport(): void {
   downloadButton.disabled = !current || running || validating > 0;
   setHidden('download-icon', makingPdf || cuttingPages || annotatingPdf);
   setHidden('download-spinner', !(makingPdf || cuttingPages || annotatingPdf));
-  element('download-label').textContent = makingPdf
+  sayDownload(makingPdf
     ? `Preparing PDF${pdfCountdown ? ` · ${pdfCountdown}` : ''}`
     : cuttingPages
       ? 'Preparing changed pages'
       : annotatingPdf
         ? 'Preparing annotated PDF'
-        : copyMap[current ?? format].label;
+        : copyMap[current ?? format].label);
   downloadButton.dataset.format = current ?? '';
+}
+
+/** What the download button says. While a file is being made, the Export button says it too: the panel may be closed. */
+function sayDownload(text: string): void {
+  element('download-label').textContent = text;
+  element('export-open').textContent = makingPdf || cuttingPages || annotatingPdf ? text : 'Export';
 }
 
 menu.addEventListener('keydown', (event) => {
@@ -810,7 +823,7 @@ function startPdfClock(): () => void {
     const seconds = Math.floor((performance.now() - started) / 1000);
     const left = estimate - seconds;
     pdfCountdown = left > 0 ? `${left}s` : 'almost done';
-    element('download-label').textContent = `Preparing PDF · ${pdfCountdown}`;
+    sayDownload(`Preparing PDF · ${pdfCountdown}`);
     if (!late && seconds > estimate * 1.5 + 3) {
       late = true;
       pdfStatus.textContent = 'Preparing the PDF. This is taking longer than usual: the converter may be starting up after a quiet spell.';
@@ -894,7 +907,7 @@ async function makeAnnotatedPdf(): Promise<void> {
   }
 }
 
-downloadButton.addEventListener('click', async () => {
+async function download(): Promise<void> {
   const which = offered();
   const current = released;
   if (!which || !current || running || validating > 0) return;
@@ -934,7 +947,7 @@ downloadButton.addEventListener('click', async () => {
     if (released === current && current.pdf && !current.changedPages) await makeChangedPages();
     if (released === current && current.changedPages) save(current.changedPages, 'application/pdf', 'redline-changed-pages.pdf');
   }
-});
+}
 
 // ---------- the checks ----------
 
@@ -1031,10 +1044,13 @@ const everything = new Everything(
       remember('redline.view', view);
       // The pages stay laid out behind the room: it is painted from them.
       viewer.classList.toggle('is-behind', view !== 'page');
-      if (view !== 'page') return;
-      applyZoom();
-      if (stage === 'done' && everything.touched) goTo(stopNow);
+      if (stage !== 'done') return;
+      // Which pages are shown, and whether they are the original ones, is a choice of the Page view alone: the other
+      // two views are made from the whole redline, so it is laid out in full for them.
+      syncViewerModeUi();
+      if (view === 'page' && (everything.touched || onOriginals()) && stopNow) goTo(stopNow);
     },
+    step,
   },
   recall('redline.view', VIEWS, 'everything'),
 );
@@ -1042,6 +1058,7 @@ wireTheme(() => everything.repaint());
 
 const exportSheet = element('export-sheet');
 function openExport(): void {
+  setHidden('export-notice', true);
   document.body.setAttribute('data-export', '');
   exportSheet.inert = false;
   element('workspace').inert = true;
@@ -1057,9 +1074,22 @@ function closeExport(returnFocus: boolean): void {
 element('export-open').addEventListener('click', openExport);
 element('export-close').addEventListener('click', () => closeExport(true));
 element('export-veil').addEventListener('click', () => closeExport(true));
-element('withheld-checks').addEventListener('click', () => {
-  openExport();
-  setChecksOpen(true);
+for (const id of ['withheld-checks', 'withheld-notice-open']) {
+  element(id).addEventListener('click', () => {
+    openExport();
+    setChecksOpen(true);
+  });
+}
+element('export-notice-open').addEventListener('click', openExport);
+element('export-notice-dismiss').addEventListener('click', () => setHidden('export-notice', true));
+downloadButton.addEventListener('click', async () => {
+  const asked = released;
+  await download();
+  // The answer stands in the Export panel. If that was closed while the file was being made, it is said over the document.
+  const { state } = pdfStatus.dataset;
+  if (!exportSheet.inert || released !== asked || (state !== 'error' && state !== 'note')) return;
+  element('export-notice-text').textContent = pdfStatus.textContent;
+  setHidden('export-notice', false);
 });
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
@@ -1070,6 +1100,15 @@ element('drawer-open').addEventListener('click', () => document.body.setAttribut
 element('drawer-veil').addEventListener('click', () => document.body.removeAttribute('data-drawer'));
 
 // ---------- the viewer: layout, page colour, change navigation ----------
+
+/** The reader is looking at the original PDF pages: chosen in the Page view, and only there. */
+const onOriginals = (): boolean => !!released && released.pairKind !== 'docx-docx' && viewMode === 'original' && everything.view === 'page';
+
+// On a phone the page's tools stand above it, in as many rows as they need.
+new ResizeObserver(([tools]) => {
+  const height = tools!.borderBoxSize[0]!.blockSize;
+  if (height) document.documentElement.style.setProperty('--rl-tools-height', `${height}px`);
+}).observe(element('viewer-tools'));
 
 let stopNow = 0;
 let ringed = false;
@@ -1085,7 +1124,7 @@ const stopElements = (n: number): HTMLElement[] => Array.from(contentOf(doc).que
 
 function activeStopsTotal(): number {
   if (released && released.pairKind !== 'docx-docx') {
-    if (viewMode === 'original') return originalView?.getStopsCount() ?? 0;
+    if (onOriginals()) return originalView?.getStopsCount() ?? 0;
     if (model?.stops) return model.stops;
     return originalView?.getStopsCount() ?? 0;
   }
@@ -1096,7 +1135,7 @@ function renderCounter(): void {
   const total = activeStopsTotal();
   let current = 0;
   if (total > 0) {
-    if (released && released.pairKind !== 'docx-docx' && viewMode === 'original') {
+    if (onOriginals()) {
       current = Math.min(origStopNow, total);
     } else if (model?.stops) {
       current = stopNow;
@@ -1108,7 +1147,7 @@ function renderCounter(): void {
   element<HTMLButtonElement>('prev-change').disabled = !total;
   element<HTMLButtonElement>('next-change').disabled = !total;
   // The list and the panel tell the redline's own numbered changes.
-  everything.setCurrent(viewMode === 'original' && total !== model?.stops ? 0 : current);
+  everything.setCurrent(onOriginals() ? origTells : current);
 }
 
 function renderRing(): void {
@@ -1116,11 +1155,26 @@ function renderRing(): void {
   if (ringed) for (const part of stopElements(stopNow)) part.classList.add('rl-cur');
 }
 
+/** Go to stop `n` on the original pages. The list follows to the change it shows. */
+function setOrigStop(n: number, tells = links.toFlowing.get(n) ?? 0): void {
+  origStopNow = n;
+  origTells = tells;
+  if (tells) stopNow = tells;
+}
+
 /** Make change `n` the current one, and bring it into view. Going from change to change happens all day: it jumps, it does not glide. */
 function goTo(n: number): void {
-  if (viewMode === 'original' && originalView) {
-    origStopNow = n;
-    originalView.focusStop(n, true);
+  if (onOriginals() && originalView) {
+    const there = links.toOriginal.get(n);
+    const hint = flowingStopHints.find((one) => one.stop === n);
+    if (there) {
+      setOrigStop(there, n);
+      originalView.focusStop(there, true);
+    } else if (hint) {
+      // Which mark it is cannot be told for certain, but its page can.
+      originalView.focusPage(hint);
+      setOrigStop(origStopNow, n);
+    }
     renderCounter();
     return;
   }
@@ -1148,20 +1202,22 @@ function goTo(n: number): void {
 }
 
 function step(by: number): void {
-  if (released && released.pairKind !== 'docx-docx' && (viewMode === 'original' || !model?.stops)) {
+  if (released && released.pairKind !== 'docx-docx' && (onOriginals() || !model?.stops)) {
     const visualTotal = originalView?.getStopsCount() ?? 0;
     if (!visualTotal || !originalView) return;
     if (viewMode !== 'original') {
       viewMode = 'original';
-      origStopNow = 0;
+      setOrigStop(0);
       syncViewerModeUi();
     }
-    origStopNow =
+    if (everything.view !== 'page') everything.show('page');
+    setOrigStop(
       origStopNow <= 0
         ? by > 0
           ? 1
           : visualTotal
-        : ((origStopNow - 1 + by + visualTotal) % visualTotal) + 1;
+        : ((origStopNow - 1 + by + visualTotal) % visualTotal) + 1,
+    );
     originalView.focusStop(origStopNow, true);
     renderCounter();
     return;
@@ -1175,19 +1231,11 @@ element('next-change').addEventListener('click', () => step(1));
 /** The reader scrolled by hand: the counter follows to the change nearest the top third of the view. No ring until an arrow is pressed. */
 let scrollQueued = false;
 function onScroll(): void {
-  if (
-    steering ||
-    scrollQueued ||
-    !model?.stops ||
-    viewer.hidden ||
-    (released && released.pairKind !== 'docx-docx' && viewMode === 'original')
-  ) {
-    return;
-  }
+  if (steering || scrollQueued || !model?.stops || viewer.hidden || everything.view !== 'page' || onOriginals()) return;
   scrollQueued = true;
   requestAnimationFrame(() => {
     scrollQueued = false;
-    if (steering || !model?.stops || (released && released.pairKind !== 'docx-docx' && viewMode === 'original')) return;
+    if (steering || !model?.stops || everything.view !== 'page' || onOriginals()) return;
     const total = model.stops;
     const whole = pageScrolls();
     // A late scroll event at the arrow destination is not a manual move.
@@ -1227,7 +1275,7 @@ function applyPaper(): void {
 
 /** Which pages are shown, and on what paper. */
 function applyView(): void {
-  if (released && released.pairKind !== 'docx-docx' && viewMode === 'original' && originalView) {
+  if (onOriginals() && originalView) {
     const summary = originalView.getPagesSummary();
     const some = summary.changed > 0;
     if (!some) pagesShown = 'all';
@@ -1248,7 +1296,7 @@ function applyView(): void {
   element('pages-changed-label').textContent = pages && some ? `changed pages · ${pages.changed.length} of ${pages.pages}` : 'changed pages';
   applyPaper();
   if (!pages) return;
-  showPages(doc, pages, pagesShown);
+  showPages(doc, pages, everything.view === 'page' ? pagesShown : 'all');
   positions = undefined;
   renderRing();
 }
@@ -1279,18 +1327,18 @@ function syncViewerModeUi(): void {
   element('view-original').setAttribute('aria-pressed', String(viewMode === 'original'));
 
   const bannerText = released?.bannerText;
-  const showBanner = viewMode === 'flowing' && !!bannerText && !bannerDismissed;
+  const showBanner = !onOriginals() && !!bannerText && !bannerDismissed;
   if (bannerText) {
     element('ocr-visual-banner-text').textContent = bannerText;
   }
   setHidden('ocr-visual-banner', !showBanner);
 
-  doc.hidden = viewMode !== 'flowing';
-  setHidden('pdf-original-host', viewMode !== 'original');
+  doc.hidden = onOriginals();
+  setHidden('pdf-original-host', !onOriginals());
   setHidden('paper-switch', viewMode !== 'flowing');
   applyView();
   applyZoom();
-  if (viewMode === 'original') {
+  if (onOriginals()) {
     originalView?.refresh();
   }
   renderCounter();
@@ -1407,7 +1455,7 @@ element('zoom-reset').addEventListener('click', () => {
   applyZoom();
 });
 document.addEventListener('keydown', (ev) => {
-  if (element('viewer-tools').hidden || !(ev.ctrlKey || ev.metaKey)) return;
+  if (element('viewer-tools').hidden || everything.view !== 'page' || !(ev.ctrlKey || ev.metaKey)) return;
   const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
   if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
   if (ev.key === '+' || ev.key === '=') {
@@ -1431,13 +1479,13 @@ function switchToOriginalView(): void {
   }
   hideViewerBusy();
   hideViewerToast();
-  const hint = flowingStopHints.find((h) => h.stop === stopNow);
   viewMode = 'original';
-  syncViewerModeUi();
-  if (hint) {
-    originalView?.focusPage(hint);
+  if (everything.view === 'page') syncViewerModeUi();
+  else everything.show('page');
+  if (stopNow) {
+    goTo(stopNow);
   } else if (originalView && !model?.stops && originalView.getStopsCount() > 0) {
-    origStopNow = 1;
+    setOrigStop(1);
     originalView.focusStop(1, true);
     renderCounter();
   } else {
@@ -1455,7 +1503,8 @@ element('view-flowing').addEventListener('click', () => {
   hideViewerToast();
   viewMode = 'flowing';
   syncViewerModeUi();
-  viewer.scrollTop = 0;
+  if (everything.touched && stopNow) goTo(stopNow);
+  else viewer.scrollTop = 0;
 });
 element('view-original').addEventListener('click', () => {
   if (viewMode === 'original' || !hasOriginalPages()) return;
@@ -1619,6 +1668,8 @@ async function showPhase1Result(
   pagesShown = 'all';
   bannerDismissed = false;
   origStopNow = 0;
+  origTells = 0;
+  links = linkStops([], []);
 
   try {
     const [{ renderFlowingRedlineView }, originalModule] = await Promise.all([
@@ -1644,7 +1695,7 @@ async function showPhase1Result(
                 if (!hasOriginalPages()) return;
                 viewMode = 'original';
                 syncViewerModeUi();
-                originalView?.focusPage(hint);
+                goTo(hint.stop);
               },
             }
           : {},
@@ -1677,10 +1728,11 @@ async function showPhase1Result(
         layout: origLayout,
         zoom: userZoom,
         onActiveStopChange: (stopNum) => {
-          origStopNow = stopNum;
+          setOrigStop(stopNum);
           renderCounter();
         },
       });
+      links = linkStops(flowingStopHints, originalView.getStops());
     } else {
       originalView = undefined;
     }
@@ -1975,6 +2027,9 @@ async function create(): Promise<void> {
         const text = count === 0 ? 'The redline did not pass its checks, so it has been withheld. See the checks.' : 'One of the two Word files did not pass its checks and has been withheld. See the checks.';
         element('withheld-note').textContent = text;
         setHidden('withheld-note', false);
+        // (With no redline to show, the middle of the screen says it.)
+        element('withheld-notice-text').textContent = text;
+        setHidden('withheld-notice', !model);
         say('withheld', text);
       }
     };

@@ -597,6 +597,10 @@ export class OriginalPagesView {
     return this.plan.stops.length;
   }
 
+  getStops(): readonly OriginalStop[] {
+    return this.plan.stops;
+  }
+
   getPagesSummary(): { total: number; changed: number } {
     return { total: this.plan.pairs.length, changed: this.plan.changedPairIndices.length };
   }

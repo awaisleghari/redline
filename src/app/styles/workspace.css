@@ -106,6 +106,15 @@
 .rl-notice > span { flex: 1; min-width: 0; }
 .rl-noticebtn { flex: none; font-size: var(--rl-t-ui); }
 .rl-bannerclose { flex: none; width: 44px; padding: 0; }
+.rl-notes:empty { display: none; }
+#notes-room { position: absolute; z-index: 3; left: 26px; right: 26px; top: 84px; pointer-events: none; }
+#notes-room .rl-notice { pointer-events: auto; }
+.rl-main[data-detail] #notes-room { right: calc(var(--rl-detail) + 26px); }
+.rl-main:not([data-stage='done']) #notes-room { display: none; }
+/* While a page is open no words stand over it, except the answer to something the reader has just asked for. */
+.rl-main:has(> .room[data-open]) #notes-room .rl-notice:not(#export-notice) { display: none; }
+#notes-side { grid-column: 1 / -1; }
+.rl-phonenote { display: none; }
 /* the page's own tools: one quiet row at the foot */
 .rl-tools { position: absolute; z-index: 4; left: 0; right: 0; bottom: 16px; display: none; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 16px; pointer-events: none; }
 .rl-main[data-view='page'][data-stage='done'] .rl-tools { display: flex; }
@@ -269,7 +278,7 @@
   .rl-drawerveil { position: absolute; z-index: 11; }
   [data-drawer] .rl-drawerveil { opacity: 1; visibility: visible; }
   .rl-draweropen { display: inline-flex; }
-  .rl-main:not([data-stage='done']) .rl-draweropen { display: none; }
+  .rl-main:not([data-stage='done']) .rl-draweropen { justify-self: end; }
   .rl-main:not([data-stage='done']) .rl-barhome { display: block; padding: 9px 6px; pointer-events: auto; }
   .rl-titlewrap { display: none; }
   .rl-topbar { grid-template-columns: auto 1fr; padding: 12px; gap: 8px; }
@@ -280,7 +289,13 @@
   #pair-idle :is(.rl-slot, .rl-file) { min-height: 104px; padding: 16px 20px; }
   #pair-idle .rl-slottext { min-height: 72px; }
   .rl-idlewords > p { margin: 10px 0 18px; }
-  .rl-viewer { top: 170px; padding: 4px 12px 130px; }
+  /* The page starts below its tools, however many rows of them this document needs (main.ts says how high they stand). */
+  .rl-viewer { top: calc(126px + var(--rl-tools-height, 42px)); padding: 4px 12px 130px; }
+  .rl-main[data-detail] #notes-room, #notes-room { left: 12px; right: 12px; top: 124px; }
+  .rl-notice { flex-wrap: wrap; gap: 8px 12px; padding: 12px 10px 12px 16px; }
+  .rl-notice > span { flex: 1 1 200px; }
+  .rl-noticebtn { order: 1; }
+  .rl-phonenote { display: flex; }
   .rl-main[data-detail] .rl-viewer { padding: 4px 12px 46vh; }
   .rl-main[data-view='side'][data-stage='done'] .rl-sides { grid-template-columns: minmax(0, 1fr); inset: 120px 0 0; padding: 4px 12px 48vh; }
   .rl-detail { left: 0; top: auto; width: auto; max-height: 44vh; padding: 18px 20px 12px; gap: 10px; border-radius: 16px 16px 0 0; transform: translateY(102%); }
@@ -292,9 +307,10 @@
   .rl-counter { padding: 0 2px; }
   .rl-main .rl-tools, .rl-main[data-detail] .rl-tools { top: 118px; bottom: auto; right: 0; gap: 6px; padding: 0 8px; }
   .rl-tools .rl-switch { padding: 3px; box-shadow: none; }
-  .rl-tools .rl-seg { padding: 0 9px; font-size: 13.5px; }
-  .rl-tools .rl-seg-icon { width: 34px; }
-  #zoom-controls { display: none; }
+  .rl-tools .rl-seg { padding: 0 8px; font-size: 13.5px; }
+  .rl-tools .rl-seg-icon { width: 32px; padding: 0; }
+  /* Fingers can zoom as well, but they enlarge the whole screen; these enlarge the page alone. */
+  .rl-tools .rl-zoom-val { display: none; }
   .rl-strip { padding: 60px 16px 12px; }
   .rl-main[data-detail] .rl-strip { display: none; }
   .rl-striphint { display: none; }

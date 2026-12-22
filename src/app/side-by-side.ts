@@ -13,6 +13,7 @@ const SIDE_CSS = `
 .rl-ins:not([data-legend]) { background-color: rgb(47 85 200 / .14) !important; }
 .rl-del:not([data-legend]) { background-color: rgb(176 52 74 / .14) !important; }
 :is(.rl-mvf, .rl-mvt):not([data-legend]) { background-color: rgb(28 110 84 / .14) !important; }
+[data-chg] { cursor: auto !important; }
 [data-here] { box-shadow: 0 0 0 2px currentColor; }
 `;
 
@@ -34,6 +35,7 @@ export function showSides(doc: HTMLElement, hosts: { was: HTMLElement; now: HTML
     const copy = box.cloneNode(true) as HTMLElement;
     copy.hidden = false;
     for (const ring of Array.from(copy.querySelectorAll('.rl-cur'))) ring.classList.remove('rl-cur');
+    for (const part of Array.from(copy.querySelectorAll('[data-chg][title]'))) part.removeAttribute('title');
     outer.append(copy);
     shadow.append(outer);
     copy.style.zoom = '1';

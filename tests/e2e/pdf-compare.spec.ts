@@ -496,7 +496,38 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       await expect(page.locator('#view-mode-switch')).toBeVisible();
       await expect(page.locator('#ocr-visual-banner')).toBeVisible();
       await expect(page.locator('#banner-view-original')).toBeVisible();
+
+      // The warning about scanned pages is said in the view a comparison opens on too, and its button leads to the scans.
+      await page.locator('#view-everything').click();
+      await expect(page.locator('#ocr-visual-banner')).toBeInViewport({ ratio: 1 });
+      const rows = page.locator('.rl-change');
+      const changes = await rows.count();
+      expect(changes).toBeGreaterThan(1);
       await page.locator('#banner-view-original').click();
+      await expect(page.locator('#view-page')).toHaveAttribute('aria-pressed', 'true');
+
+      // On the original pages the list, the panel and the marks on the scan speak of the same change.
+      for (const at of [changes - 1, 0]) {
+        await rows.nth(at).click();
+        await expect(rows.nth(at)).toHaveAttribute('aria-current', 'true');
+        const kind = (await rows.nth(at).getAttribute('data-kind'))!;
+        await expect(page.locator(`#pdf-original-host .rl-hl-${kind === 'inserted' ? 'ins' : 'del'}.rl-cur, #pdf-original-host .rl-hl-${kind === 'inserted' ? 'ins' : 'del'}-caret.rl-cur`).first()).toBeAttached();
+      }
+      // Back in the room every page is painted, and the arrows step through the list.
+      await page.locator('#view-everything').click();
+      await page.keyboard.press('j');
+      await page.keyboard.press('j');
+      await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true');
+      await expect
+        .poll(() =>
+          page.locator('.room-page.is-open').evaluate((sheet: HTMLCanvasElement) => {
+            const { data } = sheet.getContext('2d')!.getImageData(0, 0, sheet.width, sheet.height);
+            return new Set(Array.from({ length: data.length / 4 }, (_, i) => data[i * 4]!)).size;
+          }),
+        )
+        .toBeGreaterThan(20);
+      await page.keyboard.press('k');
+      await page.locator('#view-page').click();
 
       await expect(page.locator('#view-original')).toHaveAttribute('aria-pressed', 'true');
       await expect(page.locator('#pdf-original-host')).toBeVisible();

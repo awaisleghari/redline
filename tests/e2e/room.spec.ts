@@ -3,16 +3,19 @@
  * reviewing. They are in the app, not in the outputs: nothing here is a check on a file (that is src/checker/).
  */
 import { expect, test, type Page } from '@playwright/test';
+import { Document, Packer, Paragraph } from 'docx';
+import { initialize } from 'docxodus/core';
+import { produceTrackedChanges } from '../../src/producer/produce';
 import { buildPair, pairById } from '../fixtures/pairs';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 test.use({ storageState: { cookies: [], origins: [] } });
 
-async function compare(page: Page): Promise<string[]> {
+async function compare(page: Page, files?: { original: Uint8Array; modified: Uint8Array }): Promise<string[]> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => void (message.type() === 'error' && errors.push(message.text())));
-  const pair = await buildPair(pairById('several-changes'));
+  const pair = files ?? (await buildPair(pairById('several-changes')));
   await page.goto('/app');
   await page.locator('#original').setInputFiles({ name: 'Services Agreement v6.docx', mimeType: DOCX, buffer: Buffer.from(pair.original) });
   await page.locator('#modified').setInputFiles({ name: 'Services Agreement v7.docx', mimeType: DOCX, buffer: Buffer.from(pair.modified) });
@@ -116,4 +119,96 @@ test('on a phone the list is a drawer, one change is a panel at the foot, and no
   await expect(page.locator('#side')).toBeHidden();
   await expect(page.locator('#detail')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+/** The colour of the paper of a page on the wall: it differs between the dark and the light room. */
+const paperOf = (page: Page, n: number): Promise<number[]> =>
+  page.locator(`.room-page[data-page="${n}"]`).evaluate((sheet: HTMLCanvasElement) => Array.from(sheet.getContext('2d')!.getImageData(1, 1, 1, 1).data));
+
+test('what the reader must know about the documents is said in every view, and gives way while a page is open', { tag: '@browser-only' }, async ({ page }) => {
+  const pair = await buildPair(pairById('several-changes'));
+  await initialize();
+  await compare(page, { original: await produceTrackedChanges(pair.original, pair.modified), modified: pair.original });
+  const notice = page.locator('#tracked-notice');
+  for (const view of ['everything', 'page', 'side']) {
+    await page.locator(`#view-${view}`).click();
+    await expect(notice).toBeVisible();
+    await expect(notice).toBeInViewport({ ratio: 1 });
+  }
+  await page.locator('#view-everything').click();
+  await page.locator('.rl-change').first().click();
+  await expect(notice).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(notice).toBeVisible();
+});
+
+test('the room holds every page, also after the Page view was set to the changed pages only', { tag: '@browser-only' }, async ({ page }) => {
+  // Long enough for pages with no change on them; only the second clause changes.
+  const contract = async (days: string): Promise<Uint8Array> => {
+    const clauses = Array.from({ length: 120 }, (_, i) => `${i + 1}. The Supplier shall deliver item ${i + 1} within ${i === 1 ? days : 'thirty'} days of the order, and shall keep a record of each delivery.`);
+    return new Uint8Array(await Packer.toBuffer(new Document({ sections: [{ children: clauses.map((text) => new Paragraph({ text })) }] })));
+  };
+  await compare(page, { original: await contract('thirty'), modified: await contract('sixty') });
+  const plain = await page.locator('.room-page:not(.is-changed)').last().getAttribute('data-page');
+  await page.locator('#view-page').click();
+  await page.locator('#pages-changed').click();
+  await expect(page.locator('#viewer-toast')).toContainText('changed pages');
+  await page.locator('#view-everything').click();
+  // A page that is left out cannot be painted again, and would keep the paper of the dark room.
+  const before = await paperOf(page, Number(plain));
+  await page.locator('[data-theme-toggle]').click();
+  await expect.poll(() => paperOf(page, 1)).not.toEqual(before);
+  await expect.poll(async () => (await paperOf(page, Number(plain))).join() === (await paperOf(page, 1)).join()).toBe(true);
+  // The choice itself is kept.
+  await page.locator('#view-page').click();
+  await expect(page.locator('#pages-changed')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#doc .rl-gap').first()).toBeVisible();
+});
+
+test('a download that fails after the Export panel was closed says so where the reader is', { tag: '@browser-only' }, async ({ page }) => {
+  let answer: () => void = () => undefined;
+  await page.route('**/api/pdf', async (route) => {
+    await new Promise<void>((resolve) => (answer = resolve));
+    await route.fulfill({ status: 422, contentType: 'text/plain', body: 'The document could not be converted to PDF.' });
+  });
+  await compare(page);
+  await page.locator('#export-open').click();
+  await page.locator('#download').click();
+  await page.locator('#export-close').click();
+  await expect(page.locator('#export-open')).toHaveText(/^Preparing PDF/);
+  await page.locator('.rl-change').first().click();
+  answer();
+  await expect(page.locator('#export-notice')).toBeVisible();
+  await expect(page.locator('#export-notice')).toContainText((await page.locator('#pdf-status').textContent())!);
+  await expect(page.locator('#export-open')).toHaveText('Export');
+  await page.locator('#export-notice-open').click();
+  await expect(page.locator('#pdf-status')).toBeInViewport();
+  await page.locator('#export-close').click();
+  await expect(page.locator('#export-notice')).toBeHidden();
+});
+
+test('the browser keeps its own zoom keys where there is no page to zoom', { tag: '@browser-only' }, async ({ page }) => {
+  await compare(page);
+  const taken = (): Promise<boolean> => page.evaluate(() => !document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '+', ctrlKey: true, bubbles: true, cancelable: true })));
+  expect(await taken()).toBe(false);
+  await page.locator('#view-page').click();
+  await expect(page.locator('#zoom-reset')).toHaveText('100%');
+  expect(await taken()).toBe(true);
+  await expect(page.locator('#zoom-reset')).toHaveText('115%');
+});
+
+test('on a phone everything the list holds can be reached before a comparison, and the page can be zoomed', { tag: '@browser-only' }, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app');
+  await page.locator('#drawer-open').click();
+  for (const name of ['Source code', 'Documentation']) await expect(page.getByRole('link', { name })).toBeInViewport();
+  await expect(page.locator('#side [data-theme-toggle]')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await compare(page);
+  await page.locator('#view-page').click();
+  await page.locator('#zoom-in').click();
+  await expect(page.locator('#zoom-reset')).toHaveText('115%');
+  // The page starts below the tools, however many rows they need.
+  const [tools, viewer] = [await page.locator('#viewer-tools').boundingBox(), await page.locator('#viewer').boundingBox()];
+  expect(viewer!.y).toBeGreaterThanOrEqual(tools!.y + tools!.height);
 });

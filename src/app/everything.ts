@@ -29,6 +29,8 @@ export interface Hooks {
   /** The reader went to change `n`: main.ts makes it the current one (and scrolls to it in the Page view). */
   goTo(n: number): void;
   viewChanged(view: View): void;
+  /** The next or previous change was asked for from the keyboard: the same as the arrows in the panel. */
+  step(by: number): void;
 }
 
 export class Everything {
@@ -96,7 +98,7 @@ export class Everything {
       const key = event.key.toLowerCase();
       if (key === 'escape' && this.view === 'everything' && this.room.at) this.pick(0);
       else if (key === 'r') this.review();
-      else if (key === 'j' || key === 'k') this.step(key === 'j' ? 1 : -1);
+      else if (key === 'j' || key === 'k') this.hooks.step(key === 'j' ? 1 : -1);
     });
     window.addEventListener('resize', () => { if (this.view === 'side') this.sides(); });
   }
@@ -114,6 +116,7 @@ export class Everything {
     this.seen.clear();
     this.shownKind = 'all';
     this.main.dataset.stage = 'idle';
+    get('drawer-open').textContent = 'Menu';
     this.room.load({
       count: 96,
       changed: new Set(),
@@ -134,6 +137,7 @@ export class Everything {
   /** The two documents are being compared: the rows close. */
   working(): void {
     this.main.dataset.stage = 'loading';
+    get('drawer-open').textContent = 'Menu';
     this.room.open(false);
   }
 
@@ -143,6 +147,7 @@ export class Everything {
    */
   ready(doc: HTMLElement, pages: PagesView | undefined, total: number, counted?: number): void {
     this.main.dataset.stage = 'done';
+    get('drawer-open').textContent = 'Changes';
     this.doc = doc;
     this.pages = pages;
     this.changes = pages ? readChanges(doc, total) : [];
@@ -187,9 +192,12 @@ export class Everything {
     if (view !== 'everything') this.room.page(0);
     this.main.dataset.view = view;
     for (const one of VIEWS) get(`view-${one}`).setAttribute('aria-pressed', String(one === view));
+    // The notes about the document go where the reader goes.
+    get({ everything: 'notes-room', page: 'notes-page', side: 'notes-side' }[view]).append(get('notes'));
     this.render();
-    if (view === 'side') this.sides();
+    // main.ts lays the pages out for this view first: the room and the two sides are read from them.
     this.hooks.viewChanged(view);
+    if (view === 'side') this.sides();
   }
 
   private roomy = (): boolean => window.innerWidth > 860;
@@ -340,6 +348,7 @@ export class Everything {
 
     get('detail-one').hidden = done || !change;
     get('detail-all').hidden = !done;
+    get<HTMLButtonElement>('mark-reviewed').disabled = !change;
     if (done) get('detail-all-text').textContent = `${total === 1 ? 'The one change is' : `All ${total} changes are`} reviewed. The other ${Math.max(0, (this.pages?.pages ?? 1) - (this.pages?.changed.length ?? 0) - 1)} pages have no marked changes.${this.uncounted ? ` The cover page counts ${total + this.uncounted} changes and this list holds ${total}, so look through the pages as well.` : ''}`;
     if (!change) return;
     const kind = get('detail-kind');

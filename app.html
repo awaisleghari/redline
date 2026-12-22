@@ -72,7 +72,7 @@
 
         <header class="rl-topbar">
           <a class="rl-home rl-barhome" href="/" aria-label="redline home"><img class="rl-logo-dark" src="/brand/redline-logo-for-dark-ui.svg" alt="redline" width="112" height="26" /><img class="rl-logo-light" src="/brand/redline-logo-for-light-ui.svg" alt="redline" width="112" height="26" /></a>
-          <button class="rl-btn rl-outline rl-draweropen" id="drawer-open" type="button">Changes</button>
+          <button class="rl-btn rl-outline rl-draweropen" id="drawer-open" type="button">Menu</button>
           <div class="rl-titlewrap"><span class="rl-title" id="viewer-title">new redline</span><span class="rl-subtitle" id="viewer-subtitle" hidden>original → modified</span></div>
           <div class="rl-switch rl-views" id="view-switch" role="group" aria-label="View">
             <button class="rl-btn rl-seg" id="view-everything" type="button" aria-pressed="true">Everything</button>
@@ -93,18 +93,38 @@
           </div>
         </div>
 
+        <!-- notes about this document: above it in every view. The box moves with the view, like the two drafts. -->
+        <div class="rl-notes" id="notes-room">
+          <div id="notes">
+            <div class="rl-notice" id="tracked-notice" role="status" hidden>
+              <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="var(--rl-ins)" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
+              <span id="tracked-notice-text"></span>
+            </div>
+            <div class="rl-notice rl-banner-warn" id="ocr-visual-banner" role="status" hidden>
+              <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="var(--rl-fmt)" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
+              <span id="ocr-visual-banner-text"></span>
+              <button class="rl-btn rl-outline rl-noticebtn" id="banner-view-original" type="button">View original pages</button>
+              <button class="rl-btn rl-ghost rl-bannerclose" id="banner-dismiss" type="button" aria-label="Dismiss notice"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"></path></svg></button>
+            </div>
+            <!-- a phone keeps the list, where this is said, in a drawer -->
+            <div class="rl-notice rl-phonenote" id="withheld-notice" hidden>
+              <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="var(--rl-fmt)" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
+              <span id="withheld-notice-text"></span>
+              <button class="rl-btn rl-outline rl-noticebtn" id="withheld-notice-open" type="button">See the checks</button>
+            </div>
+            <!-- a download that did not go as asked, when the Export panel was closed in the meantime -->
+            <div class="rl-notice" id="export-notice" role="status" hidden>
+              <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="var(--rl-fmt)" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
+              <span id="export-notice-text"></span>
+              <button class="rl-btn rl-outline rl-noticebtn" id="export-notice-open" type="button">Open Export</button>
+              <button class="rl-btn rl-ghost rl-bannerclose" id="export-notice-dismiss" type="button" aria-label="Dismiss notice"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"></path></svg></button>
+            </div>
+          </div>
+        </div>
+
         <!-- the page: the redline itself, exactly as it downloads -->
         <div class="rl-viewer rl-scroll" id="viewer" tabindex="0" aria-label="Redline" hidden>
-          <div class="rl-notice" id="tracked-notice" role="status" hidden>
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="var(--rl-ins)" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
-            <span id="tracked-notice-text"></span>
-          </div>
-          <div class="rl-notice rl-banner-warn" id="ocr-visual-banner" role="status" hidden>
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="var(--rl-fmt)" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7.5" cy="7.5" r="6"></circle><path d="M7.5 6.75v3.75M7.5 4.6v.1"></path></svg>
-            <span id="ocr-visual-banner-text"></span>
-            <button class="rl-btn rl-outline rl-noticebtn" id="banner-view-original" type="button">View original pages</button>
-            <button class="rl-btn rl-ghost rl-bannerclose" id="banner-dismiss" type="button" aria-label="Dismiss notice"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"></path></svg></button>
-          </div>
+          <div class="rl-notes" id="notes-page"></div>
           <div class="rl-doc" id="doc"></div>
           <div class="rl-orig-host" id="pdf-original-host" hidden></div>
         </div>
@@ -136,6 +156,7 @@
 
         <!-- side by side: the same page with the words that were, and the words that are -->
         <div class="rl-sides rl-scroll" id="side-view">
+          <div class="rl-notes" id="notes-side"></div>
           <section><h2 class="rl-sidetitle">Original</h2><div class="rl-sidepage" id="side-was"></div></section>
           <section><h2 class="rl-sidetitle">Modified</h2><div class="rl-sidepage" id="side-now"></div></section>
         </div>
