@@ -4,6 +4,8 @@ An open-source web app that compares two Word documents (original and modified) 
 
 **Read `PLAN.md` at the start of every session.** It holds the architecture, specs, stages, acceptance criteria and the status log.
 
+For parallel work or handoffs, see [Working together on Redline](AGENTS.md).
+
 ## Working style
 
 The owner is a corporate/commercial lawyer, not a programmer. He wants this run hands-off: you work for long stretches and he steps in only for important decisions.
