@@ -68,8 +68,8 @@ function violations(files: { path: string; source: string }[], rules: { forbidde
 
 const load = (folder: string): { path: string; source: string }[] => sourceFiles(join(SRC, folder)).map((path) => ({ path, source: readFileSync(path, 'utf8') }));
 
-const CHECKER_RULES = { forbiddenFolders: ['producer', 'app'], allowedPackages: ['saxes', 'pdfjs-dist'] };
-const COMMON_RULES = { forbiddenFolders: ['producer', 'checker', 'app'], allowedPackages: ['jszip'] };
+const CHECKER_RULES = { forbiddenFolders: ['producer', 'app', 'addin'], allowedPackages: ['saxes', 'pdfjs-dist'] };
+const COMMON_RULES = { forbiddenFolders: ['producer', 'checker', 'app', 'addin'], allowedPackages: ['jszip'] };
 
 describe('Checker independence', () => {
   it('src/checker/ imports nothing from the Producer and does not use the compare engine', () => {
@@ -92,7 +92,7 @@ describe('Checker independence', () => {
 
   it('the Producer does not import the Checker either', () => {
     // (pdf-lib cuts the changed-pages PDF. onnxruntime-web powers client-side OCR in Producer only. The Checker reads PDFs with PDF.js and may not use either: its own list leaves both out.)
-    expect(violations(load('producer'), { forbiddenFolders: ['checker', 'app'], allowedPackages: ['docxodus', 'jszip', '@xmldom/xmldom', 'pdf-lib', 'onnxruntime-web'] })).toEqual([]);
+    expect(violations(load('producer'), { forbiddenFolders: ['checker', 'app', 'addin'], allowedPackages: ['docxodus', 'jszip', '@xmldom/xmldom', 'pdf-lib', 'onnxruntime-web'] })).toEqual([]);
     expect(CHECKER_RULES.allowedPackages).not.toContain('pdf-lib');
     expect(CHECKER_RULES.allowedPackages).not.toContain('onnxruntime-web');
     expect(violations([{ path: join(SRC, 'checker', 'fake.ts'), source: "import { PDFDocument } from 'pdf-lib';" }], CHECKER_RULES)).toHaveLength(1);
@@ -115,6 +115,7 @@ describe('Checker independence', () => {
       ["import { x } from\n  '../producer/protocol';"],
       ["import { x } from './../producer/../producer/protocol';"],
       ["import { runComparison } from '../app/flow';"],
+      ["import { detectOfficeHost } from '../addin/office-bridge';"],
       ["import { compareDocuments } from 'docxodus/core';"],
       ["import { acceptRevisions } from 'docxodus';"],
       ["import JSZip from 'jszip';"],

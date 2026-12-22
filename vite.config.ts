@@ -75,7 +75,16 @@ function pageRoutes(): Plugin {
   const rewrite = (req: IncomingMessage, _res: ServerResponse, next: () => void): void => {
     const [path = '', query] = (req.url ?? '').split('?');
     const slug = /^\/docs\/([a-z0-9-]+)$/.exec(path)?.[1];
-    const page = path === '/app' ? '/app.html' : path === '/docs' || (slug !== undefined && articles().includes(slug)) ? '/docs.html' : undefined;
+    const page =
+      path === '/app'
+        ? '/app.html'
+        : path === '/addin' || path === '/addin/'
+          ? '/addin/index.html'
+          : path === '/addin/dialog' || path === '/addin/dialog/'
+            ? '/addin/dialog.html'
+            : path === '/docs' || (slug !== undefined && articles().includes(slug))
+              ? '/docs.html'
+              : undefined;
     if (page) req.url = page + (query === undefined ? '' : `?${query}`);
     next();
   };
@@ -98,7 +107,17 @@ function pageRoutes(): Plugin {
 
 export default defineConfig({
   plugins: [localPdfRoute(), productionPolicy(), pageRoutes()],
-  build: { rollupOptions: { input: { index: 'index.html', app: 'app.html', docs: 'docs.html' } } },
+  build: {
+    rollupOptions: {
+      input: {
+        index: 'index.html',
+        app: 'app.html',
+        docs: 'docs.html',
+        addin: 'addin/index.html',
+        addinDialog: 'addin/dialog.html',
+      },
+    },
+  },
   server: { port: 5173, strictPort: true },
   preview: { port: 4173, strictPort: true },
   worker: { format: 'es' },
