@@ -182,7 +182,7 @@ describe("OnlyOffice's converter cannot be made to print a file from the server"
   // Found by the independent review of 2 December 2026: OnlyOffice's converter reads whatever a document's
   // relationships point at. The server removes every relationship that leads outside the document first.
   const name = 'redline-pdf-onlyoffice-inside-test';
-  const url = 'http://127.0.0.1:8796';
+  const url = 'http://127.0.0.1:8794';
   const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const X2T = '/var/www/onlyoffice/documentserver/server/FileConverter/bin/x2t';
   const printedText = async (pdf: Uint8Array): Promise<string> => (await readPdf(pdf)).chars.map((char) => char.c).join('');
@@ -200,7 +200,7 @@ describe("OnlyOffice's converter cannot be made to print a file from the server"
   }
 
   it('an imported chunk that names a file on the server, six ways: printed by the converter left to itself, never through the server', async () => {
-    startExtraContainer(name, 8796, {});
+    startExtraContainer(name, 8794, {});
     try {
       for (let attempt = 0; attempt < 60; attempt++) {
         try {

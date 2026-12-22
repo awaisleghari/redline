@@ -25,7 +25,7 @@ CI deletes all three checked-in outputs before regeneration and compares each fi
 
 Playwright discovers tests under `tests/e2e`. By default a new case gets Docker. Use the `@browser-only` tag only when the case needs neither the converter nor any helper that calls it. The browser and converter jobs use complementary filters on that same tag. Without a partition, `npm run test:e2e` still runs the complete suite with Docker. CI forbids focused tests and keeps retries at zero.
 
-Two Vitest shards share one runner and Docker image. Each uses its own converter container and port. Both processes must pass. Keep extra container names and host ports distinct across files. Fixture generation remains serial within a process. Conversion batches wait for both slots to settle before advancing, including on failure. Both suites check for leftover files, processes and logs.
+Two Vitest shards run separate converter containers. Each shard produces redlines serially and starts each conversion as soon as its input is ready. At most two requests are in flight. Results stay in input order and pending work drains on failure. Both suites check for leftover files, processes and logs.
 
 ## Measuring changes
 
