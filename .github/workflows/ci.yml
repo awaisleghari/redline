@@ -39,13 +39,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: shardprobe4-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: shardprobe4-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Run unit tests and prepare Chromium
         shell: bash
         run: |
@@ -107,7 +107,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-library-native
+          key: shardprobe4-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -128,7 +128,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
 
       - name: Start clean install while setting up .NET
         shell: bash
@@ -148,13 +148,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: shardprobe4-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -244,7 +244,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-library-release
+          key: shardprobe4-redline-rust-library-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -290,7 +290,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=shardprobe4-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -330,7 +330,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-library-${{ matrix.rust }}
+          key: shardprobe4-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -359,12 +359,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: shardprobe4-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies and require converter readiness
         env:
           SUITE: ${{ matrix.suite }}
@@ -440,18 +440,7 @@ jobs:
           else
             args=(--shard="$SHARD")
           fi
-          cat > cpu.cjs <<'NODE'
-          module.exports = class Reporter {
-            onStepEnd(test, result, step) {
-              if (step.duration > 175 && ['pw:api','expect'].includes(step.category))
-                console.log('PROFILE',test.location.line,step.title.slice(0,55),step.duration)
-            }
-          }
-          NODE
-          (while sleep 5; do head -1 /proc/stat; ps -e -o comm,pcpu,etime,time --sort=-pcpu | head -12; done) &
-          monitor=$!
-          trap 'kill "$monitor" || true' EXIT
-          npx playwright test --reporter=list,./cpu.cjs --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
+          npx playwright test --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && matrix.suite != 'PDF'
         with:

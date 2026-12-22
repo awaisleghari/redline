@@ -33,6 +33,7 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     baseURL: site,
+    launchOptions: process.env.REDLINE_CI_BUILT === '1' ? { args: ['--disable-gpu'] } : undefined,
     // These tests are about the document itself, so they start in the Page view. The room, the list and the panel are in room.spec.ts.
     storageState: { cookies: [], origins: [{ origin: new URL(site).origin, localStorage: [{ name: 'redline.view', value: 'page' }] }] },
     trace: 'off',
