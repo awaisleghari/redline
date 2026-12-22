@@ -14,6 +14,12 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# A test matching both groups belongs to the build runner. Unmatched
+# browser tests go to the two native shards. Converter discovery is unchanged.
+env:
+  BUILD_GROUP: '(addin|export)\.spec\.ts'
+  PAIR_GROUP: 'both Word files pass every check|pages\.spec\.ts'
+
 jobs:
   checks-and-unit:
     name: Typecheck, Build & Unit Tests
@@ -33,13 +39,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: wordcold3-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: wordcold4-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: wordcold3-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: wordcold4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -50,7 +56,38 @@ jobs:
       - name: Require both Word add-in entry points
         run: test -s dist/addin/index.html && test -s dist/addin/dialog.html
       - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
-      - run: npm test -- --config vitest.ci.config.ts --maxWorkers=4
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: wordcold4-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Run unit tests and prepare Chromium
+        shell: bash
+        run: |
+          (
+            npx playwright install --only-shell chromium
+            smoke() { node --input-type=module -e 'import {chromium} from "playwright"; const b = await chromium.launch(); await b.close()'; }
+            if ! smoke; then
+              npx playwright install-deps chromium
+              smoke
+            fi
+          ) &
+          setup=$!
+          status=0
+          npm test -- --config vitest.ci.config.ts --maxWorkers=4 || status=1
+          wait "$setup" || status=1
+          exit "$status"
+      - name: Exercise add-in and export against the checked build
+        env:
+          REDLINE_E2E_PARTITION: browser
+          REDLINE_CI_BUILT: '1'
+        run: npx playwright test --workers=2 --grep "$BUILD_GROUP"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: playwright-build
+          path: test-results/
+          retention-days: 3
+          if-no-files-found: ignore
 
   ooxml-schema:
     name: Native Rust, Worker, Word OOXML Schema and lint
@@ -77,7 +114,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wordcold3-redline-rust-library-native
+          key: wordcold4-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -118,13 +155,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: wordcold3-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: wordcold4-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: wordcold3-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: wordcold4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -214,7 +251,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wordcold3-redline-rust-library-release
+          key: wordcold4-redline-rust-library-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -237,7 +274,7 @@ jobs:
 
   integration:
     name: ${{ matrix.suite }} · ${{ matrix.shard }}${{ matrix.rust && format(' + {0}', matrix.rust) || '' }}
-    runs-on: ${{ matrix.suite == 'browser' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -260,7 +297,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=wordcold3-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=wordcold4-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -300,7 +337,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wordcold3-redline-rust-library-${{ matrix.rust }}
+          key: wordcold4-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -329,12 +366,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: wordcold3-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: wordcold4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: wordcold3-playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          key: wordcold4-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies and require converter readiness
         env:
           SUITE: ${{ matrix.suite }}
@@ -354,13 +391,13 @@ jobs:
             test -f "$RUNNER_TEMP/converter.passed"
           fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: ((matrix.suite == 'browser' && matrix.shard == '3/3') || (matrix.suite == 'converter' && matrix.shard == '2/2')) && steps.modules.outputs.cache-hit != 'true'
+        if: matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
         with:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
 
       - name: Export converter on cache miss
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
         run: |
           rm -f "$RUNNER_TEMP/export.passed"
           exec 9>"$RUNNER_TEMP/export.lock"
@@ -382,12 +419,12 @@ jobs:
           test -f "$RUNNER_TEMP/check.passed"
 
       - name: Require completed converter export
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
         run: |
           flock "$RUNNER_TEMP/export.lock" cat "$RUNNER_TEMP/export.log"
           test -f "$RUNNER_TEMP/export.passed"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
         with:
           path: /tmp/redline-pdf.tar
           key: ${{ steps.image.outputs.key }}
@@ -400,19 +437,16 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           if [[ "$REDLINE_E2E_PARTITION" == browser ]]; then
-            # Keep the repeated Word downloads together with cheap navigation tests.
-            # The other two shards split the exact complement by native discovery.
-            group='both Word files pass every check|pages\.spec\.ts'
             case "$SHARD" in
-              1/3) args=(--grep "$group") ;;
-              2/3) args=(--grep-invert "$group" --shard=1/2) ;;
-              3/3) args=(--grep-invert "$group" --shard=2/2) ;;
+              1/3) args=(--grep "$PAIR_GROUP" --grep-invert "$BUILD_GROUP") ;;
+              2/3) args=(--grep-invert "$BUILD_GROUP|$PAIR_GROUP" --shard=1/2) ;;
+              3/3) args=(--grep-invert "$BUILD_GROUP|$PAIR_GROUP" --shard=2/2) ;;
               *) exit 1 ;;
             esac
-            npx playwright test --workers=3 "${args[@]}"
           else
-            npx playwright test --workers=2 --shard="$SHARD"
+            args=(--shard="$SHARD")
           fi
+          npx playwright test --workers=2 "${args[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && matrix.suite != 'PDF'
         with:
