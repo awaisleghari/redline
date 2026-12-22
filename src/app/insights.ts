@@ -38,8 +38,10 @@ export interface InsightsHooks {
 
 export class Insights {
   private report: LegalInsightsReport | undefined;
+  private doc: LegalInsightsDoc | undefined;
   private failed = false;
   private work: (() => Promise<void>) | undefined;
+  private working: Promise<void> | undefined;
   private waiting = 0;
   /** Which comparison the answers are for: an answer that arrives after a new one has begun is dropped. */
   private round = 0;
@@ -68,8 +70,10 @@ export class Insights {
     this.round += 1;
     window.clearTimeout(this.waiting);
     this.report = undefined;
+    this.doc = undefined;
     this.failed = false;
     this.work = undefined;
+    this.working = undefined;
     this.kind = 'figures';
     this.filter = undefined;
     this.opened.clear();
@@ -81,9 +85,7 @@ export class Insights {
   /** The redline is on the screen. The rules are run a moment later, when the screen is still, or at once if asked for. */
   ready(root: ParentNode, read: (from: typeof import('./legal-insights-adapter')) => Promise<LegalInsightsDoc>): void {
     const round = this.round;
-    this.work = async () => {
-      this.work = undefined;
-      window.clearTimeout(this.waiting);
+    const run = async (): Promise<void> => {
       try {
         const [adapter, engine] = await Promise.all([import('./legal-insights-adapter'), import('../producer/legal-intel')]);
         const doc = await read(adapter);
@@ -97,13 +99,24 @@ export class Insights {
           fullMarkdown: engine.formatFullInsightsMarkdown(report),
         };
         this.report = report;
+        this.doc = doc;
       } catch {
         if (round !== this.round) return;
         this.failed = true;
       }
       this.render();
     };
+    this.work = () => {
+      window.clearTimeout(this.waiting);
+      return (this.working ??= run());
+    };
     this.waiting = window.setTimeout(() => void this.work?.(), 1500);
+  }
+
+  /** What was found, for the downloads that are made from it; nothing if it could not be worked out. */
+  async found(): Promise<{ doc: LegalInsightsDoc; report: LegalInsightsReport } | undefined> {
+    await this.work?.();
+    return this.doc && this.report ? { doc: this.doc, report: this.report } : undefined;
   }
 
   /** The reader opened the view. */

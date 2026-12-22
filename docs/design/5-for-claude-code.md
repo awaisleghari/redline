@@ -19,6 +19,8 @@ The kit's tests of the document start in the Page view, so they could not see wh
 
 - The note “¶ break removed” is the redline's own; the panel no longer takes it for words of the clause.
 - A fourth view, Insights (`insights.ts`, `legal-insights-adapter.ts`), on the engine of [pull request 61](https://github.com/awaisleghari/redline/pull/61). `insights.spec.ts` guards it.
+- Export also offers an issues list (Word, spreadsheet), a summary after a full PDF, and a clean copy of the modified Word file, on the engines of pull requests [62](https://github.com/awaisleghari/redline/pull/62) and [63](https://github.com/awaisleghari/redline/pull/63). They are `OTHER_FORMATS` in `main.ts`: never remembered, never chosen for the reader. `export.spec.ts` guards them.
+- **Documents keep their own fonts, sizes, colours and spacing**, in every view and every download, whichever theme the site has. The site's fonts and colours stop at the edge of the page. `compare.spec.ts` guards it.
 
 The base is commit `f8e5780` of `awaisleghari/redline`. `code/` holds complete files under their repository paths. `redline-design.patch` is the same change as one Git patch.
 

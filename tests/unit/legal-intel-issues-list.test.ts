@@ -372,4 +372,30 @@ describe('Issues List review regressions', () => {
     expect(xml).toContain('green double strikethrough');
     expect(xml).toContain('green double underline');
   });
+
+  it('quotes no number that Word counts itself, old or new, and names a deleted clause by its old number', () => {
+    const doc: LegalInsightsDoc = {
+      blocks: [
+        { index: 0, kind: 'paragraph', page: 1, spans: [{ op: 'equal', text: '1. ', isAutoNumber: true }, { op: 'equal', text: 'Notices are in writing.' }] },
+        { index: 1, kind: 'paragraph', page: 1, spans: [{ op: 'delete', text: '2. ', isOldNumber: true, stopId: 1 }, { op: 'equal', text: 'Fees are ' }, { op: 'delete', text: '$5', stopId: 2 }, { op: 'insert', text: '$6', stopId: 3 }] },
+        { index: 2, kind: 'paragraph', page: 1, spans: [{ op: 'delete', text: '3. ', isAutoNumber: true, stopId: 4 }, { op: 'delete', text: 'Interest is due.', stopId: 4 }] },
+      ],
+    };
+    const { rows } = buildIssuesList(doc, analyzeLegalInsights(doc));
+    expect(rows.map((row) => [row.originalText, row.modifiedText])).toContainEqual(['Interest is due.', '']);
+    expect(rows.map((row) => row.originalText).join(' ')).not.toMatch(/[123]\. /);
+    expect(rows.flatMap((row) => row.spans).some((span) => span.isAutoNumber || span.isOldNumber)).toBe(false);
+  });
+
+  it('gives a paragraph that moved within its clause two rows: cut here, added there', () => {
+    const doc: LegalInsightsDoc = {
+      blocks: [
+        { index: 0, kind: 'heading', page: 1, spans: [{ op: 'equal', text: '1. Notices' }] },
+        { index: 1, kind: 'paragraph', page: 1, spans: [{ op: 'move_from', text: 'Notices are in English.', stopId: 1 }] },
+        { index: 2, kind: 'paragraph', page: 1, spans: [{ op: 'equal', text: 'Notices are in writing.' }] },
+        { index: 3, kind: 'paragraph', page: 1, spans: [{ op: 'move_to', text: 'Notices are in English.', stopId: 2 }] },
+      ],
+    };
+    expect(buildIssuesList(doc, analyzeLegalInsights(doc)).rows.map((row) => [row.originalText, row.modifiedText])).toEqual([['Notices are in English.', ''], ['', 'Notices are in English.']]);
+  });
 });

@@ -8,6 +8,7 @@
 import { ProducerError, runAnnotatedOriginalPdf, runChangedPages, runComparison, runPdf, runPdfComparison, type FlowResult, type PdfFlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
 import { Everything, REDLINE_VIEWS } from './app/everything';
+import { cleanCopyWords } from './app/clean-copy-words';
 import { Insights } from './app/insights';
 import type { StopPageHint } from './app/pdf-flowing-view';
 import type { OriginalLayout, OriginalPagesView } from './app/pdf-original-view';
@@ -33,6 +34,7 @@ import { CheckerClient } from './checker/checker-client';
 import { CompareClient } from './producer/compare-client';
 import { PdfCompareClient } from './producer/pdf-compare-client';
 import { PdfOcrClient } from './producer/pdf-ocr-client';
+import type { IssuesListSummary } from './producer/legal-intel';
 import type { PdfAnalysis, PdfCompareOutput, VisualDiffBox } from './producer/pdf-protocol';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -44,7 +46,10 @@ function element<T extends HTMLElement>(id: string): T {
 const setHidden = (id: string, hidden: boolean): void => void document.getElementById(id)!.toggleAttribute('hidden', hidden);
 
 type Role = 'original' | 'modified';
-type Format = 'pdf' | 'pdf-changed' | 'pdf-annotated' | 'static' | 'tracked';
+type RedlineFormat = 'pdf' | 'pdf-changed' | 'pdf-annotated' | 'static' | 'tracked';
+/** Made beside the redline: a table of its changes for the reader's own use, and the modified draft without its hidden data. */
+type OtherFormat = 'issues-docx' | 'issues-csv' | 'clean';
+type Format = RedlineFormat | OtherFormat;
 type Stage = 'idle' | 'loading' | 'done';
 interface ChosenFile {
   file: File;
@@ -55,7 +60,10 @@ interface ChosenFile {
   pageCount?: number;
 }
 const ROLES = ['original', 'modified'] as const;
-const FORMATS = ['pdf', 'pdf-changed', 'pdf-annotated', 'static', 'tracked'] as const;
+const REDLINE_FORMATS = ['pdf', 'pdf-changed', 'pdf-annotated', 'static', 'tracked'] as const;
+const OTHER_FORMATS = ['issues-docx', 'issues-csv', 'clean'] as const;
+const FORMATS: readonly Format[] = [...REDLINE_FORMATS, ...OTHER_FORMATS];
+const isOther = (which: Format): which is OtherFormat => (OTHER_FORMATS as readonly Format[]).includes(which);
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_ENDPOINT = '/api/pdf';
 /** The creating screen stays up at least this long, so it does not just flash. */
@@ -237,6 +245,7 @@ function stepZoom(dir: -1 | 1): void {
 const DEFAULT_PDF_NOTE =
   document.getElementById('pdf-note')?.textContent ??
   'Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.';
+const OTHER_NOTE = 'Made and checked in your browser. Nothing is sent anywhere, and the file is given to you only if it passes every check.';
 const PDF_LOCAL_NOTE_DIGITAL =
   'All three files — the Flowing PDF, Changed-Pages PDF, and Static Word Redline — are created and verified privately in your browser. Nothing is sent to any server.';
 const PDF_LOCAL_NOTE_OCR =
@@ -286,7 +295,7 @@ function remember(key: string, value: string): void {
     // Private browsing or storage switched off: the choice simply lasts for this visit.
   }
 }
-let format = recall('redline.format', FORMATS, 'pdf');
+let format: Format = recall('redline.format', REDLINE_FORMATS, 'pdf');
 // The page is the document's own, white, unless the reader asks for a dark one.
 let paper = recall('redline.paper', ['dark', 'light'] as const, 'light');
 
@@ -400,7 +409,7 @@ function clearResults(): void {
   if (link.href) URL.revokeObjectURL(link.href);
   link.removeAttribute('href');
   link.hidden = true;
-  for (const kind of ['static', 'tracked', 'pdf', 'changed', 'pdfcompare', 'annotated']) {
+  for (const kind of ['static', 'tracked', 'pdf', 'changed', 'pdfcompare', 'annotated', 'issues', 'clean']) {
     element(`report-${kind}`).replaceChildren();
   }
   setHidden('group-static', false);
@@ -409,6 +418,9 @@ function clearResults(): void {
   setHidden('group-changed', true);
   setHidden('group-pdfcompare', true);
   setHidden('group-annotated', true);
+  setHidden('group-issues', true);
+  setHidden('group-clean', true);
+  resetOptions();
   setHidden('tracked-notice', true);
   pdfStatus.textContent = '';
   pdfStatus.dataset.state = '';
@@ -529,7 +541,14 @@ interface FormatCopy {
   label: string;
 }
 
+const OTHER_FORMAT_COPY: Record<OtherFormat, FormatCopy> = {
+  'issues-docx': { title: 'Issues list, Word', sub: 'A table of the changes, clause by clause', label: 'Download issues list, Word' },
+  'issues-csv': { title: 'Issues list, spreadsheet', sub: 'The same table for Excel or Google Sheets', label: 'Download issues list, spreadsheet' },
+  clean: { title: 'Clean copy, Word', sub: 'The modified draft without its hidden data', label: 'Download clean copy' },
+};
+
 const WORD_FORMAT_COPY: Record<Format, FormatCopy> = {
+  ...OTHER_FORMAT_COPY,
   pdf: { title: 'PDF', sub: 'The full redline, with a cover page', label: 'Download PDF' },
   'pdf-changed': { title: 'PDF, changed pages', sub: 'The cover page and only the pages with changes', label: 'Download PDF, changed pages' },
   'pdf-annotated': { title: 'PDF, annotated original', sub: 'Your own PDF pages, marked up', label: 'Download PDF, annotated' },
@@ -538,6 +557,7 @@ const WORD_FORMAT_COPY: Record<Format, FormatCopy> = {
 };
 
 const PHASE1_FORMAT_COPY: Record<Format, FormatCopy> = {
+  ...OTHER_FORMAT_COPY,
   pdf: { title: 'PDF, flowing redline', sub: 'Made locally in your browser', label: 'Download PDF, flowing' },
   'pdf-changed': { title: 'PDF, flowing, changed pages', sub: 'Cover page and flowing pages with changes', label: 'Download PDF, changed pages' },
   'pdf-annotated': { title: 'PDF, annotated original', sub: 'Your own PDF pages, marked up', label: 'Download PDF, annotated' },
@@ -553,13 +573,16 @@ const menuItem = (which: Format): HTMLButtonElement => menu.querySelector<HTMLBu
 const menuItemTitle = (item: HTMLButtonElement): HTMLElement | null => item.querySelector<HTMLElement>('.rl-itemlabel');
 
 function visibleFormats(): readonly Format[] {
-  if (!released || released.pairKind === 'docx-docx') return WORD_FORMATS;
-  return hasOriginalPages() ? PHASE1_FORMATS : PHASE1_DIGITAL_FORMATS;
+  const redline = !released || released.pairKind === 'docx-docx' ? WORD_FORMATS : hasOriginalPages() ? PHASE1_FORMATS : PHASE1_DIGITAL_FORMATS;
+  return [...redline, ...OTHER_FORMATS.filter((which) => which !== 'clean' || chosen.modified?.kind === 'docx')];
 }
 
 /** A format whose checks failed is not offered. The PDF is made from the static redline, so it needs that one's checks too. */
 function blocked(which: Format): boolean {
   if (!released) return true;
+  // The clean copy is made from the reader's own file: whether the redline passed does not matter to it.
+  if (which === 'clean') return chosen.modified?.kind !== 'docx';
+  if (isOther(which)) return !released.staticRedline || !released.hasChanges || !model;
   if (released.pairKind !== 'docx-docx') {
     if (which === 'tracked') return true;
     const avail = resolvePhase1ExportAvailability({
@@ -581,6 +604,7 @@ function blocked(which: Format): boolean {
 }
 /** Why a format is not offered, in a few words. */
 function whyBlocked(which: Format): string {
+  if (isOther(which)) return released?.staticRedline && !released.hasChanges ? 'Not offered: the redline has no changes' : 'Not offered: a check failed';
   if (released && released.pairKind !== 'docx-docx' && which !== 'tracked') {
     if (which === 'pdf-changed' && released.changedPagesOff) {
       if (released.changedPagesOff === 'none') return 'Not offered: no page has a change marked on it';
@@ -605,27 +629,37 @@ function whyBlocked(which: Format): string {
   }
   return 'Not offered: a check failed';
 }
-/** The format the main button downloads: the remembered one, or the first that is offered. */
+/** The format the main button downloads: the chosen one, or the first form of the redline that is offered. (With the redline withheld, a clean copy is given only to a reader who chooses it.) */
 const offered = (): Format | undefined => {
   const allowed = visibleFormats();
-  return allowed.includes(format) && !blocked(format) ? format : allowed.find((which) => !blocked(which));
+  return allowed.includes(format) && !blocked(format) ? format : allowed.find((which) => !isOther(which) && !blocked(which));
 };
 
 let makingPdf = false;
 let cuttingPages = false;
 let annotatingPdf = false;
+/** What the download button says while an issues list, a summary or a clean copy is being made. */
+let preparing: string | undefined;
 function renderExport(): void {
   // (A withheld comparison releases nothing; its report still says what kind it was.)
   const isPhase1 = released ? released.pairKind !== 'docx-docx' : reports[0]?.output === 'pdf-compare';
   const copyMap = isPhase1 ? PHASE1_FORMAT_COPY : WORD_FORMAT_COPY;
   menuItem('tracked').hidden = isPhase1;
   menuItem('pdf-annotated').hidden = !(isPhase1 && hasOriginalPages());
-  element('pdf-note').textContent = isPhase1
-    ? (hasOriginalPages() ? PDF_LOCAL_NOTE_OCR : PDF_LOCAL_NOTE_DIGITAL)
-    : DEFAULT_PDF_NOTE;
+  setHidden('clean-head', !visibleFormats().includes('clean'));
+  menuItem('clean').hidden = !visibleFormats().includes('clean');
   setFooterPrivacyText(isPhase1 ? PDF_LOCAL_FOOTER : DEFAULT_FOOTER_COPY);
 
   const current = offered();
+  element('pdf-note').textContent = current && isOther(current)
+    ? OTHER_NOTE
+    : isPhase1
+      ? (hasOriginalPages() ? PDF_LOCAL_NOTE_OCR : PDF_LOCAL_NOTE_DIGITAL)
+      : DEFAULT_PDF_NOTE;
+  setHidden('option-issues', current !== 'issues-docx' && current !== 'issues-csv');
+  setHidden('option-summary', current !== 'pdf');
+  setHidden('option-hidden', current !== 'clean');
+  for (const id of ['add-summary', 'remove-hidden', 'issues-all', 'issues-material']) element<HTMLInputElement | HTMLButtonElement>(id).disabled = running;
   for (const which of FORMATS) {
     const item = menuItem(which);
     const sub = item.querySelector<HTMLElement>('.rl-itemsub')!;
@@ -638,22 +672,23 @@ function renderExport(): void {
     sub.textContent = blocked(which) ? whyBlocked(which) : sub.dataset.sub!;
   }
   downloadButton.disabled = !current || running || validating > 0;
-  setHidden('download-icon', makingPdf || cuttingPages || annotatingPdf);
-  setHidden('download-spinner', !(makingPdf || cuttingPages || annotatingPdf));
+  const busy = makingPdf || cuttingPages || annotatingPdf || !!preparing;
+  setHidden('download-icon', busy);
+  setHidden('download-spinner', !busy);
   sayDownload(makingPdf
     ? `Preparing PDF${pdfCountdown ? ` · ${pdfCountdown}` : ''}`
     : cuttingPages
       ? 'Preparing changed pages'
       : annotatingPdf
         ? 'Preparing annotated PDF'
-        : copyMap[current ?? format].label);
+        : preparing ?? copyMap[current ?? format].label);
   downloadButton.dataset.format = current ?? '';
 }
 
 /** What the download button says. While a file is being made, the Export button says it too: the panel may be closed. */
 function sayDownload(text: string): void {
   element('download-label').textContent = text;
-  element('export-open').textContent = makingPdf || cuttingPages || annotatingPdf ? text : 'Export';
+  element('export-open').textContent = makingPdf || cuttingPages || annotatingPdf || preparing ? text : 'Export';
 }
 
 menu.addEventListener('keydown', (event) => {
@@ -672,8 +707,11 @@ for (const which of FORMATS) {
   menuItem(which).addEventListener('click', () => {
     if (blocked(which)) return;
     format = which;
-    remember('redline.format', which);
+    // The next comparison starts with a redline again: an internal list or another file is only ever asked for.
+    if (!isOther(which)) remember('redline.format', which);
+    if (stage === 'done') sayNothing();
     renderExport();
+    void countIssues();
   });
 }
 
@@ -916,13 +954,168 @@ async function makeAnnotatedPdf(): Promise<void> {
   }
 }
 
+// ---------- the issues list, the summary and the clean copy ----------
+
+const issuesFilter = (): 'all' | 'material' => (element('issues-material').getAttribute('aria-pressed') === 'true' ? 'material' : 'all');
+function setIssuesFilter(filter: 'all' | 'material'): void {
+  element('issues-all').setAttribute('aria-pressed', String(filter === 'all'));
+  element('issues-material').setAttribute('aria-pressed', String(filter === 'material'));
+}
+/** Every comparison starts with nothing left out, nothing added, and a redline to download. */
+function resetOptions(): void {
+  format = recall('redline.format', REDLINE_FORMATS, 'pdf');
+  setIssuesFilter('all');
+  element('issues-note').textContent = '';
+  element<HTMLInputElement>('add-summary').checked = false;
+  element<HTMLInputElement>('remove-hidden').checked = false;
+}
+function sayNothing(): void {
+  pdfStatus.textContent = '';
+  pdfStatus.dataset.state = '';
+}
+
+/** The issues list of this redline, or nothing if its changes could not be read. */
+async function issuesList(current: Released): Promise<IssuesListSummary | undefined> {
+  const found = await insights.found();
+  if (!found || released !== current) return undefined;
+  const { buildIssuesList } = await import('./producer/legal-intel');
+  return buildIssuesList(found.doc, found.report, { filter: issuesFilter(), meta: found.doc.meta });
+}
+/** Says how much "Material only" leaves out, before anything is downloaded. */
+async function countIssues(): Promise<void> {
+  const current = released;
+  const note = element('issues-note');
+  if (!current || !format.startsWith('issues') || blocked(format)) return;
+  const filter = issuesFilter();
+  const list = await issuesList(current).catch(() => undefined);
+  if (released !== current || filter !== issuesFilter()) return;
+  const left = list?.skippedMinorRows ?? 0;
+  note.textContent = !list
+    ? ''
+    : filter === 'all'
+      ? `${list.totalRows} ${list.totalRows === 1 ? 'row' : 'rows'}, one for each clause that changed.`
+      : `${list.rows.length} of ${list.totalRows} rows. ${left ? `Left out: ${left} that only ${left === 1 ? 'changes' : 'change'} punctuation, spacing or capitals.` : 'Nothing is left out: every one is material.'}`;
+}
+for (const filter of ['all', 'material'] as const) {
+  element(`issues-${filter}`).addEventListener('click', () => {
+    setIssuesFilter(filter);
+    sayNothing();
+    void countIssues();
+  });
+}
+for (const id of ['add-summary', 'remove-hidden']) element(id).addEventListener('change', sayNothing);
+
+/** Runs one of these in the browser, with the button saying so, and shows what went wrong if something does. */
+async function prepare(words: string, what: string, work: (current: Released) => Promise<void>): Promise<void> {
+  const current = released;
+  if (!current || running || validating > 0) return;
+  running = true;
+  preparing = words;
+  pdfStatus.dataset.state = 'working';
+  pdfStatus.textContent = `${words}.`;
+  render();
+  renderExport();
+  try {
+    await nextTwoFrames();
+    await work(current);
+  } catch (error) {
+    if (released === current) {
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = `Something went wrong while making ${what}. (${error instanceof Error ? error.message : String(error)})`;
+    }
+  } finally {
+    running = false;
+    preparing = undefined;
+    render();
+    renderExport();
+  }
+}
+
+function addReport(kind: 'issues' | 'clean', report: CheckReport): void {
+  reports = [...reports.filter((one) => one.output !== report.output), report];
+  showReport(kind, report);
+  setHidden(`group-${kind}`, false);
+  refreshReportLink();
+  renderChecksSummary();
+}
+
+async function downloadIssuesList(as: 'docx' | 'csv'): Promise<void> {
+  await prepare('Preparing issues list', 'the issues list', async (current) => {
+    const summary = await issuesList(current);
+    if (released !== current) return;
+    if (!summary || !current.staticRedline) throw new Error('the changes could not be read');
+    const [{ buildIssuesListDocx, buildIssuesListCsvBytes }, { runIssuesListExport }] = await Promise.all([import('./producer/legal-intel'), import('./app/issues-list-flow')]);
+    const made = await runIssuesListExport(
+      { staticRedlineDocx: current.staticRedline, originalName: summary.meta?.originalName ?? '', modifiedName: summary.meta?.modifiedName ?? '', format: as, summary },
+      { buildDocx: buildIssuesListDocx, buildCsv: buildIssuesListCsvBytes, checkIssuesList: (input) => checker.checkIssuesList(input) },
+    );
+    if (released !== current) return;
+    addReport('issues', made.report);
+    const file = made[as];
+    if (!file) {
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = 'The issues list was withheld, because a check on it failed (see the checks). The redline is still offered.';
+      setChecksOpen(true);
+      return;
+    }
+    save(file, as === 'docx' ? DOCX : 'text/csv;charset=utf-8', `issues-list.${as}`);
+    pdfStatus.dataset.state = 'done';
+    pdfStatus.textContent = 'The issues list is ready.';
+  });
+}
+
+async function downloadCleanCopy(): Promise<void> {
+  const { modified } = chosen;
+  if (modified?.kind !== 'docx') return;
+  await prepare('Preparing clean copy', 'the clean copy', async (current) => {
+    const { runScrubDocx } = await import('./app/scrub-flow');
+    const made = await runScrubDocx(
+      { originalDocx: modified.bytes, removeHiddenText: element<HTMLInputElement>('remove-hidden').checked },
+      { scrubDocx: (bytes, options) => producer.scrubDocx(bytes, options), checkScrubbedDocx: (input) => checker.checkScrubbedDocx(input) },
+    );
+    if (released !== current) return;
+    addReport('clean', made.checkReport);
+    if (!made.docx) {
+      pdfStatus.dataset.state = 'error';
+      pdfStatus.textContent = 'The clean copy was withheld, because a check on it failed (see the checks). Your own file is not changed.';
+      setChecksOpen(true);
+      return;
+    }
+    save(made.docx, DOCX, 'clean-copy.docx');
+    pdfStatus.dataset.state = 'told';
+    pdfStatus.textContent = cleanCopyWords(made.scrubReport);
+  });
+}
+
+/** The PDF as it is, or with the summary after its last page if that was asked for. The PDF kept here never has it. */
+async function savePdf(current: Released, pdf: Uint8Array, name: string): Promise<void> {
+  if (!element<HTMLInputElement>('add-summary').checked) {
+    save(pdf, 'application/pdf', `${name}.pdf`);
+    return;
+  }
+  await prepare('Adding the summary', 'the summary', async () => {
+    const found = await insights.found();
+    if (released !== current) return;
+    if (!found) throw new Error('the changes could not be read');
+    const { appendInsightsAppendixToPdf } = await import('./producer/legal-intel');
+    const made = await appendInsightsAppendixToPdf(pdf, found.report, found.doc.meta);
+    if (released !== current) return;
+    save(made, 'application/pdf', `${name}-internal.pdf`);
+    if (current.changedPagesOff === 'unsure') return;
+    pdfStatus.dataset.state = 'done';
+    pdfStatus.textContent = 'The PDF is ready, with the summary after its last page.';
+  });
+}
+
 async function download(): Promise<void> {
   const which = offered();
   const current = released;
   if (!which || !current || running || validating > 0) return;
+  if (which === 'clean') return downloadCleanCopy();
+  if (which === 'issues-docx' || which === 'issues-csv') return downloadIssuesList(which === 'issues-csv' ? 'csv' : 'docx');
   if (current.pairKind !== 'docx-docx') {
     if (which === 'static' && current.staticRedline) save(current.staticRedline, DOCX, 'redline-static.docx');
-    else if (which === 'pdf' && current.pdf) save(current.pdf, 'application/pdf', 'redline-flowing.pdf');
+    else if (which === 'pdf' && current.pdf) await savePdf(current, current.pdf, 'redline-flowing');
     else if (which === 'pdf-changed') {
       if (current.pdf && current.changedPagesOff === 'unsure') {
         pdfStatus.dataset.state = 'note';
@@ -943,7 +1136,7 @@ async function download(): Promise<void> {
   else if (which === 'static' && current.staticRedline) save(current.staticRedline, DOCX, 'redline-static.docx');
   else if (which === 'pdf') {
     if (!current.pdf) await makePdf();
-    if (released === current && current.pdf) save(current.pdf, 'application/pdf', 'redline.pdf');
+    if (released === current && current.pdf) await savePdf(current, current.pdf, 'redline');
   } else if (which === 'pdf-changed') {
     // It is cut from the full PDF, which is made first if it has not been.
     if (!current.pdf) await makePdf();
@@ -967,7 +1160,7 @@ const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" role="img" aria-l
 let reports: CheckReport[] = [];
 let reportContext: { originalName: string; modifiedName: string; when: Date } | undefined;
 
-function showReport(kind: 'tracked' | 'static' | 'pdf' | 'changed' | 'pdfcompare' | 'annotated', report: CheckReport): void {
+function showReport(kind: 'tracked' | 'static' | 'pdf' | 'changed' | 'pdfcompare' | 'annotated' | 'issues' | 'clean', report: CheckReport): void {
   const list = element<HTMLUListElement>(`report-${kind}`);
   list.replaceChildren();
   for (const check of report.checks) {

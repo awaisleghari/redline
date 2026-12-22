@@ -2,7 +2,7 @@
 section: get started
 label: downloads
 title: Downloads
-intro: You get one download button and up to four ways per comparison to take the file with you. By default it makes a PDF, though if you pick another format in the Export panel, <code>redline</code> will remember that choice next time.
+intro: The Export panel offers the redline as a PDF or a Word file, an issues list for your own review, and a clean copy of the modified draft. It starts with a PDF. If you pick another form of the redline, <code>redline</code> remembers it for next time.
 order: 4
 icon: download
 -->
@@ -14,6 +14,16 @@ icon: download
   <div><span class="doc-tag doc-tag-static" aria-hidden="true">DOC</span><span><b>Word, static redline</b><br><span class="doc-muted">A <code>.docx</code> where insertions and deletions are painted onto the text with normal formatting rather than live revision tracking, handy when commenting or drafting without stacking tracked changes. Built 100% locally for both Word and PDF comparisons.</span></span></div>
   <div><span class="doc-tag doc-tag-tracked" aria-hidden="true">DOC</span><span><b>Word, tracked changes (Word-to-Word)</b><br><span class="doc-muted">A standard <code>.docx</code> with real Word revision markup for Word-to-Word comparisons. Open it in Word and use Accept or Reject to work through the changes properly.</span></span></div>
 </div>
+
+<h2 id="dl-issues">Issues list</h2>
+<p>A table with one row for each clause that changed: the clause and its page, the change itself, what sort of change it is (a figure, a deadline, a defined term, a reference), and an empty column for comments. Take it as a Word file or as a spreadsheet.</p>
+<p>“Material only” leaves out clauses in which nothing but punctuation, spacing or capitals changed, and says how many it left out. “All changes” is what you get unless you choose otherwise. The sorting follows fixed rules, so read it as a help and not as a judgment on what matters.</p>
+<p>With a full PDF you can also tick “Add a summary of the insights after the last page”. It is off for every new comparison, and the file is then named “internal”, because the summary is meant for you and not for the other side.</p>
+
+<h2 id="dl-clean">Clean copy</h2>
+<p>The modified Word draft without the data that travels with it unseen. Tracked changes are accepted; comments, the names of the author and company, and the traces of editing sessions are taken out. The panel says what was found and removed. Your own file is not changed.</p>
+<p>Text formatted as hidden in Word is kept unless you tick “Also remove hidden text”, because taking it out changes the document. If some is left in, the panel tells you. There is no clean copy of a PDF.</p>
+<p>Both are made and checked in your browser. Nothing is sent anywhere.</p>
 
 <h2 id="dl-offered">Why an option might be greyed out</h2>
 <p>Before <code>redline</code> lets you download any file, it checks the output against both source documents. If something does not match up, that format stays greyed out in the Export panel so you do not send out an incomplete file. For Word-to-Word PDFs, if the full PDF text check flags anything, the full PDF is still offered with a notice advising you to rely on the Word files where exact wording matters. You can see what tripped a check in <a href="/docs/the-checks">the checks</a>.</p>

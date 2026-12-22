@@ -315,7 +315,18 @@
             <button class="rl-btn rl-item" type="button" role="radio" aria-checked="false" data-format="pdf-annotated" tabindex="-1" hidden><span class="rl-dotmark" aria-hidden="true"></span><span class="rl-itemtext"><span class="rl-itemlabel">PDF, annotated original</span><span class="rl-itemsub" data-sub="Your own PDF pages, marked up">Your own PDF pages, marked up</span></span></button>
             <button class="rl-btn rl-item" type="button" role="radio" aria-checked="false" data-format="static" tabindex="-1"><span class="rl-dotmark" aria-hidden="true"></span><span class="rl-itemtext"><span class="rl-itemlabel">Word, static redline</span><span class="rl-itemsub" data-sub="Marked up, with no tracked changes inside">Marked up, with no tracked changes inside</span></span></button>
             <button class="rl-btn rl-item" type="button" role="radio" aria-checked="false" data-format="tracked" tabindex="-1"><span class="rl-dotmark" aria-hidden="true"></span><span class="rl-itemtext"><span class="rl-itemlabel">Word, tracked changes</span><span class="rl-itemsub" data-sub="Accept or reject each change in Word">Accept or reject each change in Word</span></span></button>
+            <p class="rl-menuhead">For your own review</p>
+            <button class="rl-btn rl-item" type="button" role="radio" aria-checked="false" data-format="issues-docx" tabindex="-1"><span class="rl-dotmark" aria-hidden="true"></span><span class="rl-itemtext"><span class="rl-itemlabel">Issues list, Word</span><span class="rl-itemsub" data-sub="A table of the changes, clause by clause">A table of the changes, clause by clause</span></span></button>
+            <button class="rl-btn rl-item" type="button" role="radio" aria-checked="false" data-format="issues-csv" tabindex="-1"><span class="rl-dotmark" aria-hidden="true"></span><span class="rl-itemtext"><span class="rl-itemlabel">Issues list, spreadsheet</span><span class="rl-itemsub" data-sub="The same table for Excel or Google Sheets">The same table for Excel or Google Sheets</span></span></button>
+            <p class="rl-menuhead" id="clean-head">For the other side</p>
+            <button class="rl-btn rl-item" type="button" role="radio" aria-checked="false" data-format="clean" tabindex="-1"><span class="rl-dotmark" aria-hidden="true"></span><span class="rl-itemtext"><span class="rl-itemlabel">Clean copy, Word</span><span class="rl-itemsub" data-sub="The modified draft without its hidden data">The modified draft without its hidden data</span></span></button>
         </div>
+        <div class="rl-options" id="option-issues" hidden>
+          <div class="rl-switch" role="group" aria-label="Which changes"><button class="rl-seg rl-btn" id="issues-all" type="button" aria-pressed="true">All changes</button><button class="rl-seg rl-btn" id="issues-material" type="button" aria-pressed="false">Material only</button></div>
+          <p class="rl-menunote" id="issues-note" aria-live="polite"></p>
+        </div>
+        <label class="rl-options rl-check" id="option-summary" hidden><input type="checkbox" id="add-summary"><span>Add a summary of the insights after the last page<span class="rl-itemsub">For internal use. Do not send it to the other side.</span></span></label>
+        <label class="rl-options rl-check" id="option-hidden" hidden><input type="checkbox" id="remove-hidden"><span>Also remove hidden text<span class="rl-itemsub">Words formatted as hidden in Word. If this is off, you are told if there are any.</span></span></label>
         <button class="rl-btn rl-primary rl-download" id="download" type="button"><span class="rl-spin" id="download-spinner" aria-hidden="true" hidden></span><span id="download-icon" hidden></span><span id="download-label">Download PDF</span></button>
         <p class="rl-sloterror" id="pdf-status" role="status" aria-live="polite"></p>
         <p class="rl-menunote" id="pdf-note">Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion. The changed-pages PDF is cut from that PDF in your browser.</p>
@@ -351,6 +362,14 @@
             <div class="rl-checkgroup" id="group-annotated" hidden>
               <div class="rl-checkhead"><span class="rl-checktitle" id="heading-annotated">pdf · annotated original</span><span class="rl-verdict" id="verdict-annotated"></span></div>
               <ul class="rl-report" id="report-annotated" aria-labelledby="heading-annotated"></ul>
+            </div>
+            <div class="rl-checkgroup" id="group-issues" hidden>
+              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-issues">issues list</span><span class="rl-verdict" id="verdict-issues"></span></div>
+              <ul class="rl-report" id="report-issues" aria-labelledby="heading-issues"></ul>
+            </div>
+            <div class="rl-checkgroup" id="group-clean" hidden>
+              <div class="rl-checkhead"><span class="rl-checktitle" id="heading-clean">clean copy</span><span class="rl-verdict" id="verdict-clean"></span></div>
+              <ul class="rl-report" id="report-clean" aria-labelledby="heading-clean"></ul>
             </div>
             <a class="rl-reportlink" id="download-report" download="redline-check-report.txt" hidden>Download the check report</a>
           </div>

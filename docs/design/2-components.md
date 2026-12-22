@@ -287,7 +287,8 @@ Which file to download. Any other “pick one” list uses the same rows.
 
 | Part | How it is made |
 | --- | --- |
-| Row | at least 72px, corners 12px, 14px inside |
+| Row | at least 60px, corners 12px, 14px inside |
+| Heading over a few of them | 15px, `--rl-soft`: what these are for (“For your own review”) |
 | Dot | 18px ring of 1.6px that fills to 6px when chosen |
 | Name | 18px, weight 500 |
 | Reason | 15.5px, `--rl-soft` |
@@ -297,6 +298,7 @@ Which file to download. Any other “pick one” list uses the same rows.
 - **Chosen.** `--rl-lift`.
 - **Not offered.** Name and dot at half strength; the reason stays at full strength, in words.
 - **Keys.** Up and down move and choose.
+- **More to choose.** What belongs to one row alone (all changes or material only; a checkbox) stands under the list, above the download button, and only while that row is chosen.
 
 Never hide a format without saying why it is not offered.
 
@@ -424,6 +426,26 @@ Before there is anything to show, or when there is nothing to show.
 In the middle of the screen use `.rl-title-type` and at most one action.
 
 Where: `workspace.css` · `.rl-sidehint`, `.rl-center`
+
+### A checkbox
+
+Something added to a file, or taken out of it, if the reader asks. Always off to begin with, and off again for the next comparison.
+
+| Part | How it is made |
+| --- | --- |
+| Box | 20px, corners 5px, a 1.6px ink ring; the space around it and its words can be pressed too, at least 48px high |
+| Words | 15.5px, weight 500; under them, in `--rl-soft`, what it means for the reader |
+
+**What it does**
+
+- **Ticked.** Filled with ink, the tick in the colour of the room.
+- **Pointer over it.** `--rl-lift` inside the ring.
+- **Focus.** A 2px ink outline.
+- **While a file is made.** Half strength, and cannot be changed.
+
+Use it for one thing that is on or off. For one of two, use the switch.
+
+Where: `workspace.css` · `.rl-check`
 
 ## Docs
 

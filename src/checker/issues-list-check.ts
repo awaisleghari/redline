@@ -13,7 +13,7 @@ import { DELETED_LEGEND, INSERTED_LEGEND, leftoverTrackedChanges } from './detai
 import { DELETED_COLOUR, INSERTED_COLOUR, STANDARD_COLOURS, staticKindOf, Styles, type ChangeColours, type StaticKind } from './formatting';
 import { DocxPackage, PackageError } from './package';
 import { CHECK_TITLES, CHECKS_FOR, type CheckFailure, type CheckId, type CheckReport, type CheckResult } from './report';
-import { readStories, type StoryReading } from './stories';
+import { MARK, readStories, type StoryReading } from './stories';
 import { structureProblems } from './structure';
 import { attribute, child, is, type XmlElement } from './xml';
 
@@ -103,6 +103,29 @@ function tokenize(text: string): string[] {
   return matches ?? [];
 }
 
+const FIELD = new RegExp(`${MARK.fieldBegin}[^⟦]*${MARK.fieldResult}([^⟦]*)${MARK.fieldEnd}`, 'g');
+/** A field of which one end stands in another paragraph (a table of contents): its code, up to the words it shows. */
+const FIELD_CODE = new RegExp(`${MARK.fieldBegin}[^⟦]*(?:${MARK.fieldResult}|$)`, 'g');
+
+/**
+ * The words as they are printed: the code of a field (a cross-reference, a page number) is dropped and the words it
+ * shows are joined to those beside it, so "clauses 1-6" is read as such although Word keeps the 6 in a field, and no
+ * word of a field's code can pass for a word of the document.
+ */
+function asPrinted(text: string): string {
+  let out = text;
+  for (let before = ''; before !== out; ) {
+    before = out;
+    out = out.replace(FIELD, '$1');
+  }
+  // The mark of a note hangs on its word; a symbol, a picture or a break stands between two.
+  return out.replace(FIELD_CODE, '').replaceAll(MARK.fieldEnd, '').replaceAll(MARK.footnote, '').replaceAll(MARK.endnote, '').replace(/⟦[^⟧]*⟧/g, ' ');
+}
+
+/** In the redline of a PDF a changed figure stands a space away from its sign or its range: "$ 50,000", "5 %", "10 - 15". */
+const signsClosed = (text: string): string =>
+  text.replace(/(\p{Sc})\s+(?=\p{N})/gu, '$1').replace(/(\p{N})\s+(?=[%‰])/gu, '$1').replace(/(\p{N})\s*([-\u2010\u2011\u2013])\s*(?=\p{N})/gu, '$1$2');
+
 function collectTokens(reading: StoryReading, includeOldNumber: boolean): Set<string> {
   const tokens = new Set<string>();
   const add = (text: string): void => {
@@ -113,7 +136,9 @@ function collectTokens(reading: StoryReading, includeOldNumber: boolean): Set<st
       if (para.cover) continue;
       if (para.number) add(para.number);
       if (includeOldNumber && para.oldNumber) add(para.oldNumber);
-      add(para.text);
+      const printed = asPrinted(para.text);
+      add(printed);
+      add(signsClosed(printed));
     }
   }
   return tokens;

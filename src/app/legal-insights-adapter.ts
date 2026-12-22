@@ -111,7 +111,7 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
         if (cTag === 'td' || cTag === 'th') {
           if (seenCell) pushText(' | ', 'equal', undefined, false);
           seenCell = true;
-        } else if (cTag === 'p' || cTag === 'div' || cTag === 'li') {
+        } else if (/^(?:p|div|li|table|h[1-6])$/.test(cTag)) {
           if (seenBlockChild) pushText(' ', 'equal', undefined, false);
           seenBlockChild = true;
         }
