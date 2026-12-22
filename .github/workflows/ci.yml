@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-v3-native
+          key: redline-rust-v4-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -179,20 +179,38 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Prepare pinned Rust and wasm-bindgen in parallel
+      - name: Prepare WASM tools during checkout
         shell: bash
         run: |
-          bash .github/scripts/setup-rust.sh wasm &
-          rust_pid=$!
-          curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
-          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
-          wait "$rust_pid"
+          # Preload the hosted toolchain outside the checkout. The repository
+          # script below still selects and verifies the pinned compiler.
+          cd "$RUNNER_TEMP"
+          rm -f bindgen.passed
+          exec 9>bindgen.lock
+          flock 9
+          (
+            set -e
+            if [[ "$(rustc +stable --version)" == "rustc 1.100.1 "* ]]; then
+              rustup target add --toolchain stable wasm32-unknown-unknown
+            fi &
+            preload=$!
+            curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
+            echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
+            tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+            wait "$preload"
+            touch bindgen.passed
+          ) >bindgen.log 2>&1 </dev/null &
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Verify tooling and select pinned Rust compiler
+        shell: bash
+        run: |
+          flock "$RUNNER_TEMP/bindgen.lock" cat "$RUNNER_TEMP/bindgen.log"
+          test -f "$RUNNER_TEMP/bindgen.passed"
+          bash .github/scripts/setup-rust.sh wasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-v3-release
+          key: redline-rust-v4-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -247,7 +265,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-v3-${{ matrix.rust }}
+          key: redline-rust-v4-${{ matrix.rust }}
           cache-on-failure: false
 
       # Include file modes, deletions and the entire Docker build context.
