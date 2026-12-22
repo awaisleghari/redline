@@ -20,12 +20,13 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, de
 const shot = (name: string): Promise<Buffer> => page.screenshot({ path: join(folder, name), fullPage: true });
 
 await page.goto('http://localhost:4173/');
-await page.waitForTimeout(1000);
+await page.waitForTimeout(3000);
 await shot('1 - landing page.png');
 await page.goto('http://localhost:4173/docs');
 await shot('2 - docs.png');
 
 await page.goto('http://localhost:4173/app');
+await page.waitForTimeout(2000);
 await shot('3 - empty workspace.png');
 const pair = await buildPair(pairById('several-changes'));
 await page.locator('#original').setInputFiles({ name: 'Services Agreement v1.docx', mimeType: DOCX, buffer: Buffer.from(pair.original) });
@@ -34,10 +35,20 @@ await page.locator('#file-modified').waitFor();
 await shot('4 - files added.png');
 await page.locator('#create').click();
 await page.locator('#status[data-state="done"]').waitFor({ timeout: 60_000 });
+await page.waitForTimeout(3000);
+await shot('5 - everything.png');
+await page.locator('.rl-change').nth(3).click();
+await page.waitForTimeout(2000);
+await shot('5a - one change.png');
+await page.locator('#view-page').click();
 await page.locator('#doc').getByText('Comparison of documents').waitFor();
-await shot('5 - the redline.png');
+await shot('5b - the page.png');
+await page.locator('#view-side').click();
+await shot('5c - side by side.png');
+await page.locator('#export-open').click();
 await page.locator('#checks-toggle').click();
-await shot('6 - checks open.png');
+await page.waitForTimeout(500);
+await shot('6 - export, checks open.png');
 
 await page.goto('http://localhost:4173/app');
 await page.locator('#original').setInputFiles({ name: 'Old contract.doc', mimeType: 'application/msword', buffer: Buffer.from('x') });

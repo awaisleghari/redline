@@ -2,7 +2,7 @@
 section: get started
 label: reading a redline
 title: Reading a redline
-intro: Every change is marked the way legal redlines usually are, in the three colours of the redline logo.
+intro: Every change is marked the way legal redlines usually are: blue, red and green.
 order: 3
 icon: eye
 -->
@@ -17,14 +17,31 @@ icon: eye
 </div>
 
 <h2 id="rd-move">Moving through the changes</h2>
-<p>The arrows at the top of the redline jump to the previous or next change, and the counter shows where you are, for example <code>3 / 10</code>. The current change is outlined so it is easy to find.</p>
+<p>The list on the left holds every change, in reading order. Press one to go to it. The panel on the right shows the words before and after, and its arrows step to the previous or next change; the counter between them shows where you are, for example <code>3 / 10</code>. The letters <kbd>J</kbd> and <kbd>K</kbd> do the same, and <kbd>R</kbd> marks a change as reviewed. Ticks last until you close the tab.</p>
 
-<h2 id="rd-view">Choosing how it looks</h2>
+<h2 id="rd-views">Four views</h2>
+<ul>
+  <li><b>Everything</b> shows all your pages at once, on the wall of a room. Pages that changed are lit. Drag to turn, and open any page to read it.</li>
+  <li><b>Page</b> shows the redline itself, exactly as it downloads.</li>
+  <li><b>Side by side</b> shows the page of the current change twice: with the words that were, and with the words that are.</li>
+  <li><b>Insights</b> lists what the changes touch, so that you can check the points people ask about first.</li>
+</ul>
+
+<h2 id="rd-insights">Insights</h2>
+<p>Three lists, each with the clause and page of what it found. Press a line to go to its place in the redline.</p>
+<ul>
+  <li><b>Figures</b>: amounts, percentages, periods, dates and ratios that changed, before and after. <b>Copy digest</b> copies them as plain text for an email.</li>
+  <li><b>Defined terms</b>: definitions that were added, changed or deleted, and the other places that use the term. A deleted definition whose term is still used is marked in red.</li>
+  <li><b>References</b>: references that these changes may have made wrong. The clause or schedule was deleted, or it now has another number, or a new reference leads nowhere. A reference whose clause was found in neither version could not be checked. It is kept apart under the list, because it often names a law or another document.</li>
+</ul>
+<p>Insights are worked out in your browser by fixed rules, without AI, and nothing is added to your downloads. Rules can miss things, and can flag something that is fine: a new reference to a schedule kept in a separate file is listed as not found. Treat them as a second pair of eyes, not as a review.</p>
+
+<h2 id="rd-view">Choosing how the page looks</h2>
 <p>The redline is shown as the pages of the document itself: its own fonts, sizes, spacing, tables, headers, footers and footnotes, with the cover page first. Each page is labelled underneath, for example <code>page 4 of 25</code>.</p>
 <ul>
-  <li><b>all pages</b> shows the whole document.</li>
-  <li><b>changed pages</b> shows the cover page and only the pages that have a change marked on them. A line between pages tells you what was passed over, for example "Pages 5 to 11 have no marked changes". A change in a header or footer is shown on the first page it appears on, not on every page. A paragraph split in two, or two joined, with no word changed is marked by a shaded note (¶ break added, or removed), so its page is shown too. The arrows still step through every change.</li>
-  <li>The sun shows the pages as they are, on white. The moon shows the same pages dark, with their colours inverted, which is easier on the eyes at night (available in the flowing redline view). The rest of redline stays dark either way.</li>
+  <li><b>All pages</b> shows the whole document.</li>
+  <li><b>Changed pages</b> shows the cover page and only the pages that have a change marked on them. A line between pages tells you what was passed over, for example "Pages 5 to 11 have no marked changes". A change in a header or footer is shown on the first page it appears on, not on every page. A paragraph split in two, or two joined, with no word changed is marked by a shaded note (¶ break added, or removed), so its page is shown too. The arrows still step through every change.</li>
+  <li>The sun shows the pages as they are, on white. The moon shows the same pages dark, with their colours inverted, which is easier on the eyes at night (available in the flowing redline view). The half-filled circle at the foot of the list turns the whole room light or dark.</li>
 </ul>
 <p>For Word-to-Word comparisons, pages are laid out by your browser and the PDF's pages by the converter. They agree closely, but a page can break a few lines earlier or later, so a page number in the viewer can differ from the PDF's, by a page or two, or by a few pages towards the end of a long document. When someone cites a page, go by the PDF or the Word file.</p>
 <p>If your computer does not have a font the document uses, <code>redline</code> fetches an open look-alike with the same letter widths from its own site, so lines and pages still break where they should. Only the font file is fetched. Nothing about your document is sent.</p>

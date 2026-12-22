@@ -7,6 +7,7 @@ import {
   resolvePhase1Banner,
   resolvePhase1ExportAvailability,
 } from '../../src/app/pdf-original-view';
+import { linkStops, type OriginalStop } from '../../src/app/pdf-viewer-state';
 import type { PdfCompareOutput, VisualDiffBox } from '../../src/producer/pdf-protocol';
 
 function emptyDiff(pageCount = 5): PdfCompareOutput {
@@ -175,5 +176,50 @@ describe('Dual Viewer state, LRU cache & visual-diff navigation (PR D Task 11)',
     expect(plan.stops).toHaveLength(4);
     expect(plan.stops.map((s) => s.hunkIndex)).toEqual([0, 1, undefined, undefined]);
     expect(plan.stops.map((s) => s.visualIndex)).toEqual([undefined, undefined, 0, 1]);
+  });
+});
+
+describe('linkStops: which mark on the original pages shows which change of the list', () => {
+  const stop = (id: number, label: string, hunkIndex?: number): OriginalStop => ({
+    id,
+    pairIndex: 0,
+    kind: hunkIndex === undefined ? 'visual' : 'text',
+    yPt: 0,
+    label,
+    hunkIndex,
+  });
+
+  it('links by label and order, and gives every mark of one change to that change', () => {
+    const { toOriginal, toFlowing } = linkStops(
+      [
+        { stop: 1, label: 'p. 1' },
+        { stop: 2, label: 'p. 1' },
+        { stop: 3, label: 'p. 2' },
+      ],
+      [stop(1, 'p. 1', 4), stop(2, 'p. 1', 4), stop(3, 'p. 1', 7), stop(4, 'p. 2', 9), stop(5, 'p. 2')],
+    );
+    expect([...toOriginal]).toEqual([
+      [1, 1],
+      [2, 3],
+      [3, 4],
+    ]);
+    expect([...toFlowing]).toEqual([
+      [1, 1],
+      [2, 1],
+      [3, 2],
+      [4, 3],
+    ]);
+  });
+
+  it('claims nothing where the two sides count a different number of changes', () => {
+    const { toOriginal, toFlowing } = linkStops(
+      [
+        { stop: 1, label: 'p. 1' },
+        { stop: 2, label: 'p. 2' },
+      ],
+      [stop(1, 'p. 1', 0), stop(2, 'p. 1', 1), stop(3, 'p. 2', 2)],
+    );
+    expect([...toOriginal]).toEqual([[2, 3]]);
+    expect([...toFlowing]).toEqual([[3, 2]]);
   });
 });

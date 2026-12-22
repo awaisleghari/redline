@@ -98,7 +98,7 @@ function pageRoutes(): Plugin {
 
 export default defineConfig({
   plugins: [localPdfRoute(), productionPolicy(), pageRoutes()],
-  build: { rollupOptions: { input: { index: 'index.html', app: 'app.html', docs: 'docs.html' } } },
+  build: { rollupOptions: { input: { index: 'index.html', app: 'app.html', docs: 'docs.html', 'not-found': '404.html' } } },
   server: { port: 5173, strictPort: true },
   preview: { port: 4173, strictPort: true },
   worker: { format: 'es' },

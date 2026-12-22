@@ -2,11 +2,22 @@
  * A 100-page contract must compare in the browser, in the Web Worker, in a
  * reasonable time, and the page must stay responsive while it does.
  */
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { unzip } from '../../src/common/zip';
 import { buildLargeContract } from '../fixtures/large';
 import { readTrackedChanges } from '../helpers/tracked-changes';
+
+/** The formats, the download button and the checks are in the Export panel; the rest of the workspace waits while it is open. */
+async function openExport(page: Page): Promise<void> {
+  if (await page.locator('#export-sheet').evaluate((sheet: HTMLElement) => sheet.inert)) await page.locator('#export-open').click();
+  await expect(page.locator('#export-close')).toBeInViewport({ ratio: 1 });
+}
+async function closeExport(page: Page): Promise<void> {
+  if (!(await page.locator('#export-sheet').evaluate((sheet: HTMLElement) => sheet.inert))) await page.locator('#export-close').click();
+  await expect(page.locator('#export-sheet')).toBeHidden();
+}
+
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -37,6 +48,7 @@ test('a 100-page contract compares in the browser', async ({ page }) => {
   });
 
   const started = Date.now();
+  await closeExport(page);
   await page.locator('#create').click();
   await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
   // 'done' means the independent Checker also read all 100 pages and passed the output.
@@ -74,23 +86,26 @@ test('a 100-page contract compares in the browser', async ({ page }) => {
   // The PDF of the whole contract: converted by the server, read back and checked page by page in the browser.
   const pdfStarted = Date.now();
   const pdfDownload = page.waitForEvent('download', { timeout: 180_000 });
+  await openExport(page);
   await page.locator('#download').click();
   expect((await pdfDownload).suggestedFilename()).toBe('redline.pdf');
   await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
   await expect(page.locator('#report-pdf li[data-passed="true"]')).toHaveCount(1);
   console.log(`100-page contract: PDF made, checked and downloaded in ${Date.now() - pdfStarted} ms`);
   // The words on the pages are the words of the static redline, read here from the Word file itself.
-  await page.locator('#download-more').click();
+  await openExport(page);
   await page.locator('#download-menu [data-format="static"]').click();
   const staticPromise = page.waitForEvent('download');
+  await openExport(page);
   await page.locator('#download').click();
   const staticXml = new TextDecoder().decode((await unzip(new Uint8Array(await readFile(await (await staticPromise).path())))).get('word/document.xml')!);
   const unescape = (text: string): string => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
   expect(sheets.join('')).toBe(Array.from(staticXml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g), (match) => unescape(match[1]!)).join('').replace(/\s+/g, ''));
 
-  await page.locator('#download-more').click();
+  await openExport(page);
   await page.locator('#download-menu [data-format="tracked"]').click();
   const downloadPromise = page.waitForEvent('download');
+  await openExport(page);
   await page.locator('#download').click();
   const redline = new Uint8Array(await readFile(await (await downloadPromise).path()));
   const found = await readTrackedChanges(redline);

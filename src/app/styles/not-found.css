@@ -1,0 +1,8 @@
+@import './base.css';
+@import './room.css';
+.nf-stage { position: relative; height: 100vh; min-height: 560px; inset: auto; }
+.nf-bar { position: absolute; z-index: 2; left: 0; right: 0; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 20px clamp(18px, 2.6vw, 38px) 44px; background: linear-gradient(rgb(var(--rl-fog) / .92) 20%, rgb(var(--rl-fog) / 0)); }
+.nf-words { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 18px; text-align: center; pointer-events: none; }
+.nf-words p { margin: 18px 0 0; font-size: 19px; }
+.nf-actions { margin-top: 24px; display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; pointer-events: auto; }
+.nf-actions .rl-outline { min-height: 50px; }

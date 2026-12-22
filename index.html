@@ -8,45 +8,67 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
     />
-    <title>redline — for the paragraphs someone tweaked at 11:58 PM</title>
+    <title>redline: see everything that changed</title>
     <meta name="description" content="Compare two Word or PDF documents in your browser and get a legal-style redline. Free, open source, and no AI." />
     <!-- What a link to this page shows when shared (WhatsApp, LinkedIn, X, iMessage…). The picture: scripts/share-image/. -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="redline" />
-    <meta property="og:title" content="redline — for the paragraphs someone tweaked at 11:58 PM" />
+    <meta property="og:title" content="redline: see everything that changed" />
     <meta property="og:description" content="Compare two Word or PDF documents in your browser and get a legal-style redline. Free, open source, and no AI." />
     <meta property="og:url" content="https://useredline.dev/" />
     <meta property="og:image" content="https://useredline.dev/share-image.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="redline: for the paragraphs someone tweaked at 11:58 PM" />
+    <meta property="og:image:alt" content="redline: see everything that changed" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script src="/theme.js"></script>
     <link rel="icon" href="/redline-favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/src/app/styles/landing.css" />
   </head>
-  <body>
-    <div class="rl-page">
-      <header class="rl-bar">
-        <a class="rl-logo" href="/" aria-label="redline home"><img src="/brand/redline-logo-for-dark-ui.svg" alt="redline" width="142" height="30" /></a>
-        <nav class="rl-nav" aria-label="Primary">
-          <a class="rl-cta rl-cta-primary" href="/app">get started</a>
-          <a class="rl-cta rl-cta-secondary" href="/docs">docs</a>
-        </nav>
-      </header>
-      <section class="rl-hero" aria-hidden="true">
-        <canvas class="rl-grid" id="grid-top"></canvas>
-      </section>
-      <section class="rl-headline">
-        <div class="rl-headline-box">
-          <div class="rl-veil" aria-hidden="true"></div>
-          <h1>for the paragraphs someone tweaked at <span class="rl-nowrap">11:58 PM</span></h1>
+  <body class="land">
+    <!-- One room, walked through by scrolling: it stands open, closes round you, lights the changes, brings one close, and becomes the workspace. -->
+    <section class="land-story" id="story" aria-label="Look around">
+      <div class="land-stage room" id="room">
+        <div class="room-fog" aria-hidden="true"></div>
+        <div class="land-scrim" id="scrim" aria-hidden="true"></div>
+
+        <div class="land-open" id="say-open">
+          <div id="open-words">
+            <h1 class="rl-hero-type">See everything that changed.</h1>
+            <p>Compare two drafts of any Word or PDF agreement, right in your browser. Free, open source, and no AI.</p>
+            <div class="land-actions"><a class="rl-btn rl-primary" href="/app">Compare two drafts</a><button class="rl-btn land-look" id="explore" type="button">Look around</button></div>
+          </div>
         </div>
-      </section>
-      <section class="rl-hero" aria-hidden="true">
-        <canvas class="rl-grid-b" id="grid-bottom"></canvas>
-      </section>
-    </div>
+        <div class="land-say" id="say-find"><h2 class="rl-title-type">Twelve things changed in these 96 pages.</h2><p id="hunt" aria-live="polite">Can you find one? Turn the room, and open any page.</p></div>
+        <div class="land-say" id="say-lit"><h2 class="rl-title-type">Now you can see all of them.</h2><p>Every page is read, every word is matched, and only the changes stay lit.</p></div>
+
+        <aside class="land-list rl-scroll" id="list-panel" aria-label="Changes"><p class="land-doc">Services Agreement</p><p class="land-docsub">Version 7 against version 6</p><ol id="sample-list"></ol></aside>
+        <aside class="land-detail rl-scroll" id="detail-panel" aria-label="This change">
+          <div><p class="land-kind" id="d-kind"></p><h3 class="rl-head-type" id="d-name"></h3><p class="land-label">Was</p><p class="land-words" id="d-was"></p><p class="land-label">Now</p><p class="land-words" id="d-now"></p></div>
+          <div><p class="land-close">One place, every change, nothing to hunt for.</p><a class="rl-btn rl-primary" href="/app">Open the workspace</a></div>
+        </aside>
+
+        <header class="land-bar">
+          <a class="rl-home" href="/" aria-label="redline home"><img class="rl-logo-dark" src="/brand/redline-logo-for-dark-ui.svg" alt="redline" width="112" height="26" /><img class="rl-logo-light" src="/brand/redline-logo-for-light-ui.svg" alt="redline" width="112" height="26" /></a>
+          <nav aria-label="Primary"><a class="rl-btn rl-ghost land-wide" href="/docs">Documentation</a><a class="rl-btn rl-ghost land-wide" href="https://github.com/awaisleghari/redline">Source</a><button class="rl-btn rl-ghost rl-iconbtn" type="button" data-theme-toggle aria-label="Switch to a light room"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.6"></circle><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"></path></svg></button><a class="rl-btn rl-primary" href="/app">Open redline</a></nav>
+        </header>
+      </div>
+    </section>
+
+    <section class="land-why">
+      <h2 class="rl-hero-type">For the paragraphs someone tweaked at <span class="land-nowrap">11:58 PM.</span></h2>
+      <div class="land-facts">
+        <div><h3 class="rl-head-type">Zero AI</h3><p>Comparing two documents has one right answer. The same two files give the same redline every time.</p></div>
+        <div><h3 class="rl-head-type">Zero storage</h3><p>Your drafts are compared in your browser. Only making a PDF from two Word files uses a server, and that copy is deleted at once.</p></div>
+        <div><h3 class="rl-head-type">Always checked</h3><p>Every file is opened again and matched against both of your drafts before you can download it.</p></div>
+      </div>
+    </section>
+
+    <footer class="land-foot">
+      <div class="land-last"><h2 class="rl-hero-type">Bring two drafts.</h2><a class="rl-btn rl-primary" href="/app">Open redline</a></div>
+      <nav aria-label="Footer"><a class="rl-btn rl-ghost" href="/docs">Documentation</a><a class="rl-btn rl-ghost" href="https://github.com/awaisleghari/redline">Source</a></nav>
+    </footer>
     <script type="module" src="/src/app/landing.ts"></script>
   </body>
 </html>

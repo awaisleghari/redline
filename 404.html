@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Nothing is loaded from, or sent to, anywhere but this site. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <title>redline: page not found</title>
+    <meta name="description" content="Compare two Word or PDF documents in your browser and get a legal-style redline. Free, open source, and no AI." />
+    <meta name="robots" content="noindex" />
+    <script src="/theme.js"></script>
+    <link rel="icon" href="/redline-favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/app/styles/not-found.css" />
+  </head>
+  <body>
+    <div class="nf-stage room" id="room">
+      <div class="room-fog" aria-hidden="true"></div>
+      <header class="nf-bar"><a class="rl-home" href="/" aria-label="redline home"><img class="rl-logo-dark" src="/brand/redline-logo-for-dark-ui.svg" alt="redline" width="112" height="26" /><img class="rl-logo-light" src="/brand/redline-logo-for-light-ui.svg" alt="redline" width="112" height="26" /></a><button class="rl-btn rl-ghost rl-iconbtn" type="button" data-theme-toggle aria-label="Switch to a light room"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.6"></circle><path d="M10 2.8a7.2 7.2 0 0 1 0 14.4z" fill="currentColor"></path></svg></button></header>
+      <main class="nf-words"><div id="nf-words"><h1 class="rl-hero-type">This page isn’t in either draft.</h1><p>The address may have been typed wrong, or the page may have moved.</p><div class="nf-actions"><a class="rl-btn rl-primary" href="/">Go to the home page</a><a class="rl-btn rl-outline" href="/app">Compare two drafts</a></div></div></main>
+    </div>
+    <script type="module" src="/src/app/not-found.ts"></script>
+  </body>
+</html>

@@ -510,4 +510,31 @@ describe('checkIssuesList (Independent Checker gate)', () => {
     });
     expect(check.passed).toBe(true);
   });
+
+  it('reads the redline as it is printed: a cross-reference beside a hyphen, and a symbol between two words', async () => {
+    const pair = await makeRealWordPair();
+    const z = await JSZip.loadAsync(pair.staticDocx);
+    const xml = await z.file('word/document.xml')!.async('string');
+    const field = (code: string, shows: string): string =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> ${code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${shows}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+    const added = `<w:p>${field('REF secretbookmark', '1')}<w:r><w:t>-</w:t></w:r>${field('REF other', '6')}<w:r><w:t xml:space="preserve"> elects</w:t></w:r><w:r><w:sym w:font="Symbol" w:char="F05B"/></w:r><w:r><w:t>one at $ 75,000 and 5 % for 10 - 15 days</w:t></w:r></w:p>`;
+    z.file('word/document.xml', xml.replace(/<w:sectPr(?![\s\S]*<w:sectPr)/, `${added}<w:sectPr`));
+    const staticRedlineDocx = await z.generateAsync({ type: 'uint8array' });
+    const csv = (words: string): Uint8Array =>
+      buildIssuesListCsvBytes({ filter: 'all', totalRows: 1, materialRows: 1, skippedMinorRows: 0, rows: [{ itemNumber: 1, clauseLabel: '1', page: 1, endPage: 1, originalText: words, modifiedText: `${words} promptly`, spans: [], tags: ['Substantive Edit'], isMinor: false }] });
+    const verdict = async (words: string) => (await checkIssuesList({ staticRedlineDocx, originalName: pair.originalName, modifiedName: pair.modifiedName, issuesListCsv: csv(words) })).passed;
+    expect(await verdict('1-6 elects [one')).toBe(true);
+    // A figure is the same figure a space away from its sign (as in the redline of a PDF); another sign is another figure.
+    expect(await verdict('$75,000 at 5%')).toBe(true);
+    expect(await verdict('€75,000 at 5%')).toBe(false);
+    expect(await verdict('-75,000')).toBe(false);
+    // A range is quoted as a range: its second number is no negative figure, and two numbers from elsewhere are no range.
+    expect(await verdict('10-15 days')).toBe(true);
+    expect(await verdict('10 - 15 days')).toBe(true);
+    expect(await verdict('one -15 days')).toBe(false);
+    expect(await verdict('one -6 days')).toBe(false);
+    expect(await verdict('10-75,000 days')).toBe(false);
+    // The code of a field is no word of the document.
+    expect(await verdict('1-6 elects secretbookmark')).toBe(false);
+  });
 });

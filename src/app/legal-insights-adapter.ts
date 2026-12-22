@@ -17,6 +17,21 @@ import type {
 } from '../producer/legal-intel/types';
 import type { PdfCompareOutput } from '../producer/pdf-protocol';
 
+/** The parts of the redline on the screen that each block was read from (two, where a paragraph runs over a page). */
+const drawnAs = new WeakMap<IntelBlock, HTMLElement[]>();
+
+/** Where a finding stands on the screen: its change, or else its own paragraph. Nothing is guessed from its words. */
+export function placeOf(viewerRoot: ParentNode, doc: LegalInsightsDoc, target: JumpTarget): HTMLElement | undefined {
+  if (target.stopId !== undefined) {
+    const mark = viewerRoot.querySelector<HTMLElement>(`[data-chg="${target.stopId}"]`);
+    if (mark) return mark;
+  }
+  const block = doc.blocks[target.blockIndex];
+  const parts = (block && drawnAs.get(block)) ?? [];
+  const words = target.highlightText?.toLowerCase();
+  return parts.find((part) => words && (part.textContent ?? '').toLowerCase().includes(words)) ?? parts[0];
+}
+
 const BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, tr, blockquote';
 
 function markOpOf(el: Element): IntelOp | undefined {
@@ -29,8 +44,11 @@ function markOpOf(el: Element): IntelOp | undefined {
 
 function blockKindOf(el: Element): IntelBlockKind {
   const tag = (el.localName || el.tagName).toLowerCase();
-  if (/^h[1-6]$/.test(tag)) return 'heading';
+  // The viewer draws every Word paragraph as <p>, with the name of its style in a class.
+  if (/^h[1-6]$/.test(tag) || Array.from(el.classList).some((name) => /^docx-heading/i.test(name))) return 'heading';
+  if (Array.from(el.classList).some((name) => /^docx-TOC\d/i.test(name))) return 'contents';
   if (tag === 'tr') return 'table_row';
+  if (el.closest('.page-header, .page-footer, [data-hf-type]')) return 'running';
   if (el.closest('[data-footnote-id]') || el.classList.contains('rl-fn-p')) return 'footnote';
   return 'paragraph';
 }
@@ -43,13 +61,15 @@ function pageNumberOf(pageBox: Element): number {
 
 function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
   const spans: IntelSpan[] = [];
+  // Inside a number that Word counts itself.
+  let counted = false;
   const pushText = (text: string, curOp: IntelOp, curStopId: number | undefined, isOldNumber: boolean): void => {
     if (!text) return;
     const prev = spans[spans.length - 1];
-    if (prev && prev.op === curOp && prev.stopId === curStopId && !!prev.isOldNumber === isOldNumber) {
+    if (prev && prev.op === curOp && prev.stopId === curStopId && !!prev.isOldNumber === isOldNumber && !!prev.isAutoNumber === counted) {
       prev.text += text;
     } else {
-      spans.push({ op: curOp, text, stopId: curStopId, page, isOldNumber: isOldNumber || undefined });
+      spans.push({ op: curOp, text, stopId: curStopId, page, isOldNumber: isOldNumber || undefined, isAutoNumber: counted || undefined });
     }
   };
   const walk = (node: Node, curOp: IntelOp, curStopId: number | undefined, isOldNumber: boolean): void => {
@@ -64,10 +84,14 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
     // Skip synthetic paragraph-break notes so they don't pollute clause text.
     if (typeof cls === 'string' && cls.includes('docx-RedlineParagraphSign')) return;
 
+    // The mark of a footnote is no part of the number before it: "clause 20.1" and note 30 are not clause 20.130.
+    if (typeof cls === 'string' && /\b(?:foot|end)note-ref\b/.test(cls)) return;
+
     const tag = (el.localName || el.tagName).toLowerCase();
-    if (tag === 'br') {
+    // A tab is an empty box on the page. Without it "Schedule 2" and its page 16 are read as Schedule 216.
+    if (tag === 'br' || el.getAttribute('data-docx-tab') !== null) {
       pushText(' ', curOp, curStopId, isOldNumber);
-      return;
+      if (tag === 'br' || !el.childNodes.length) return;
     }
 
     const nextOldNum = isOldNumber || (typeof cls === 'string' && cls.includes('docx-RedlineOldNumber'));
@@ -76,6 +100,8 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
     const parsedChg = chgAttr ? parseInt(chgAttr, 10) : NaN;
     const nextStop = Number.isFinite(parsedChg) && parsedChg > 0 ? parsedChg : curStopId;
 
+    const marker = !counted && el.getAttribute('data-list-marker') !== null && !nextOldNum;
+    if (marker) counted = true;
     let seenCell = false;
     let seenBlockChild = false;
     for (let i = 0; i < el.childNodes.length; i++) {
@@ -85,13 +111,17 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
         if (cTag === 'td' || cTag === 'th') {
           if (seenCell) pushText(' | ', 'equal', undefined, false);
           seenCell = true;
-        } else if (cTag === 'p' || cTag === 'div' || cTag === 'li') {
+        } else if (/^(?:p|div|li|table|h[1-6])$/.test(cTag)) {
           if (seenBlockChild) pushText(' ', 'equal', undefined, false);
           seenBlockChild = true;
         }
       }
       walk(child, nextOp, nextStop, nextOldNum);
     }
+    // A number that Word counts itself stands apart from its clause on the page, but not in the text: "2.1The Customer".
+    const last = spans[spans.length - 1];
+    if (marker) counted = false;
+    if (el.getAttribute('data-list-marker') && !el.parentElement?.closest('[data-list-marker]') && last && !/\s$/.test(last.text)) last.text += ' ';
   };
 
   let seenCell = false;
@@ -161,18 +191,28 @@ export async function buildWordInsightsDoc(
   viewerRoot: ParentNode,
   opts: WordInsightsOptions = {},
 ): Promise<LegalInsightsDoc> {
-  const eligible = collectEligibleBlocks(viewerRoot);
   const blocks: IntelBlock[] = [];
+  const byAnchor = new Map<string, IntelBlock>();
 
-  for (const { el, page } of eligible) {
+  for (const { el, page } of collectEligibleBlocks(viewerRoot)) {
     const spans = collectSpansFromBlock(el, page);
     if (spans.length === 0 || !spans.some((s) => s.text.trim().length > 0)) continue;
-    blocks.push({
-      index: blocks.length,
-      kind: blockKindOf(el),
-      page,
-      spans,
-    });
+    const kind = blockKindOf(el);
+    // A paragraph that runs over the foot of a page is drawn in two parts, and is one paragraph.
+    const anchor = kind === 'running' || kind === 'table_row' ? '' : (el.getAttribute('data-source-anchor-id') ?? '');
+    const begun = anchor && Number(el.getAttribute('data-fragment-index')) > 0 ? byAnchor.get(anchor) : undefined;
+    if (begun) {
+      const last = begun.spans[begun.spans.length - 1];
+      if (last && !/\s$/.test(last.text) && !/^\s/.test(spans[0]!.text)) last.text += ' ';
+      begun.spans.push(...spans);
+      drawnAs.get(begun)!.push(el as HTMLElement);
+      continue;
+    }
+    const block: IntelBlock = { index: blocks.length, kind, page, spans, look: el.getAttribute('class') ?? undefined };
+    if ([...el.querySelectorAll('.docx-RedlineParagraphSign')].some((sign) => /break added/.test(sign.textContent ?? ''))) block.breakAdded = true;
+    blocks.push(block);
+    drawnAs.set(block, [el as HTMLElement]);
+    if (anchor) byAnchor.set(anchor, block);
   }
 
   const wordFieldRefs = opts.modifiedDocxBytes
@@ -221,11 +261,19 @@ export async function buildPdfInsightsDoc(
     ? await extractWordFieldRefs(opts.modifiedDocxBytes)
     : undefined;
 
-  return fromPdfCompareOutput(diff, {
+  const doc = fromPdfCompareOutput(diff, {
     stopPageMap,
     wordFieldRefs,
     meta: opts.meta,
   });
+  if (opts.viewerRoot) {
+    const drawn = new Map(Array.from(opts.viewerRoot.querySelectorAll<HTMLElement>('[data-block]')).map((el) => [el.getAttribute('data-block'), el]));
+    for (const block of doc.blocks) {
+      const el = drawn.get(block.sourceBlock ?? '');
+      if (el) drawnAs.set(block, [el]);
+    }
+  }
+  return doc;
 }
 
 /**

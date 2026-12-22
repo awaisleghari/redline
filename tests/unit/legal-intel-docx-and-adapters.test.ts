@@ -177,16 +177,18 @@ describe('fromPdfCompareOutput', () => {
     expect(report.definedTerms).toHaveLength(1);
     expect(report.definedTerms[0]!.term).toBe('Material Adverse Effect');
     expect(report.definedTerms[0]!.usageCount).toBe(1);
-    expect(report.crossRefs).toHaveLength(1);
-    expect(report.crossRefs[0]).toMatchObject({ targetKey: 'section:9.9', severity: 'error', reasonKind: 'broken' });
+    // There was no Section 9.9 before either, so it is told of apart from what this revision broke.
+    expect(report.crossRefs).toHaveLength(0);
+    expect(report.unfoundBefore).toHaveLength(1);
+    expect(report.unfoundBefore[0]).toMatchObject({ targetKey: 'section:9.9', severity: 'error', reasonKind: 'broken' });
     expect(report.counts).toMatchObject({
       figures: 1,
       definedTerms: 1,
       definedTermUsages: 1,
-      crossRefs: 1,
-      crossRefErrors: 1,
+      crossRefs: 0,
+      crossRefErrors: 0,
       crossRefWarnings: 0,
-      total: 3,
+      total: 2,
     });
   });
 });

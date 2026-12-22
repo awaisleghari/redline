@@ -372,4 +372,41 @@ describe('Issues List review regressions', () => {
     expect(xml).toContain('green double strikethrough');
     expect(xml).toContain('green double underline');
   });
+
+  it('quotes no number that Word counts itself, old or new, and names a deleted clause by its old number', () => {
+    const doc: LegalInsightsDoc = {
+      blocks: [
+        { index: 0, kind: 'paragraph', page: 1, spans: [{ op: 'equal', text: '1. ', isAutoNumber: true }, { op: 'equal', text: 'Notices are in writing.' }] },
+        { index: 1, kind: 'paragraph', page: 1, spans: [{ op: 'delete', text: '2. ', isOldNumber: true, stopId: 1 }, { op: 'equal', text: 'Fees are ' }, { op: 'delete', text: '$5', stopId: 2 }, { op: 'insert', text: '$6', stopId: 3 }] },
+        { index: 2, kind: 'paragraph', page: 1, spans: [{ op: 'delete', text: '3. ', isAutoNumber: true, stopId: 4 }, { op: 'delete', text: 'Interest is due.', stopId: 4 }] },
+      ],
+    };
+    const { rows } = buildIssuesList(doc, analyzeLegalInsights(doc));
+    expect(rows.map((row) => [row.originalText, row.modifiedText])).toContainEqual(['Interest is due.', '']);
+    expect(rows.map((row) => row.originalText).join(' ')).not.toMatch(/[123]\. /);
+    expect(rows.flatMap((row) => row.spans).some((span) => span.isAutoNumber || span.isOldNumber)).toBe(false);
+  });
+
+  it('gives a paragraph that moved within its clause two rows: cut here, added there', () => {
+    const doc: LegalInsightsDoc = {
+      blocks: [
+        { index: 0, kind: 'heading', page: 1, spans: [{ op: 'equal', text: '1. Notices' }] },
+        { index: 1, kind: 'paragraph', page: 1, spans: [{ op: 'move_from', text: 'Notices are in English.', stopId: 1 }] },
+        { index: 2, kind: 'paragraph', page: 1, spans: [{ op: 'equal', text: 'Notices are in writing.' }] },
+        { index: 3, kind: 'paragraph', page: 1, spans: [{ op: 'move_to', text: 'Notices are in English.', stopId: 2 }] },
+      ],
+    };
+    expect(buildIssuesList(doc, analyzeLegalInsights(doc)).rows.map((row) => [row.originalText, row.modifiedText])).toEqual([['Notices are in English.', ''], ['', 'Notices are in English.']]);
+  });
+
+  it.each([
+    ['converts into 1.5 Shares', 'converts into 15 Shares', false],
+    ['1,000 Shares', '1.000 Shares', false],
+    ['in 2 or 3 classes', 'in 23 classes', false],
+    ['1.5 Shares, fully paid', '1.5 shares; fully paid', true],
+  ])('a changed number is never a change of punctuation: "%s" to "%s"', (before, after, minor) => {
+    const doc: LegalInsightsDoc = { blocks: [{ index: 0, kind: 'paragraph', page: 1, spans: [{ op: 'delete', text: before, stopId: 1 }, { op: 'insert', text: after, stopId: 2 }] }] };
+    const list = buildIssuesList(doc, analyzeLegalInsights(doc), { filter: 'material' });
+    expect([list.rows.length, list.skippedMinorRows]).toEqual(minor ? [0, 1] : [1, 0]);
+  });
 });
