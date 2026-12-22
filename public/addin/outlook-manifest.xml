@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<OfficeApp
+  xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+  xmlns:mailappor="http://schemas.microsoft.com/office/mailappversionoverrides/1.0"
+  xsi:type="MailApp">
+  <Id>4f29c810-7b64-4d8e-a132-9c5e3a71f402</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Redline</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Redline"/>
+  <Description DefaultValue="Compare Word and PDF email attachments locally with an independent Checker, Legal Insights, Issues List, and Metadata Scrubber. No AI."/>
+  <IconUrl DefaultValue="https://useredline.dev/addin/icons/icon-64.png"/>
+  <HighResolutionIconUrl DefaultValue="https://useredline.dev/addin/icons/icon-128.png"/>
+  <SupportUrl DefaultValue="https://useredline.dev/docs/word-and-outlook"/>
+  <AppDomains>
+    <AppDomain>https://useredline.dev</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Mailbox"/>
+  </Hosts>
+  <Requirements>
+    <Sets>
+      <Set Name="Mailbox" MinVersion="1.8"/>
+    </Sets>
+  </Requirements>
+  <FormSettings>
+    <Form xsi:type="ItemRead">
+      <DesktopSettings>
+        <SourceLocation DefaultValue="https://useredline.dev/addin/"/>
+        <RequestedHeight>450</RequestedHeight>
+      </DesktopSettings>
+    </Form>
+    <Form xsi:type="ItemEdit">
+      <DesktopSettings>
+        <SourceLocation DefaultValue="https://useredline.dev/addin/"/>
+      </DesktopSettings>
+    </Form>
+  </FormSettings>
+  <Permissions>ReadWriteItem</Permissions>
+  <Rule xsi:type="RuleCollection" Mode="Or">
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Read"/>
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Edit"/>
+  </Rule>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="MailHost">
+        <DesktopFormFactor>
+          <ExtensionPoint xsi:type="MessageReadCommandSurface">
+            <OfficeTab id="TabDefault">
+              <Group id="Redline.ReadGroup">
+                <Label resid="Redline.GroupLabel"/>
+                <Control xsi:type="Button" id="Redline.ReadButton">
+                  <Label resid="Redline.ButtonLabel"/>
+                  <Supertip>
+                    <Title resid="Redline.ButtonLabel"/>
+                    <Description resid="Redline.ReadDesc"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Redline.Icon16"/>
+                    <bt:Image size="32" resid="Redline.Icon32"/>
+                    <bt:Image size="80" resid="Redline.Icon80"/>
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <SourceLocation resid="Redline.Taskpane.Url"/>
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+          <ExtensionPoint xsi:type="MessageComposeCommandSurface">
+            <OfficeTab id="TabDefault">
+              <Group id="Redline.ComposeGroup">
+                <Label resid="Redline.GroupLabel"/>
+                <Control xsi:type="Button" id="Redline.ComposeButton">
+                  <Label resid="Redline.ButtonLabel"/>
+                  <Supertip>
+                    <Title resid="Redline.ButtonLabel"/>
+                    <Description resid="Redline.ComposeDesc"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Redline.Icon16"/>
+                    <bt:Image size="32" resid="Redline.Icon32"/>
+                    <bt:Image size="80" resid="Redline.Icon80"/>
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <SourceLocation resid="Redline.Taskpane.Url"/>
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Images>
+        <bt:Image id="Redline.Icon16" DefaultValue="https://useredline.dev/addin/icons/icon-16.png"/>
+        <bt:Image id="Redline.Icon32" DefaultValue="https://useredline.dev/addin/icons/icon-32.png"/>
+        <bt:Image id="Redline.Icon80" DefaultValue="https://useredline.dev/addin/icons/icon-80.png"/>
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="Redline.Taskpane.Url" DefaultValue="https://useredline.dev/addin/"/>
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="Redline.GroupLabel" DefaultValue="Redline"/>
+        <bt:String id="Redline.ButtonLabel" DefaultValue="Redline"/>
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="Redline.ReadDesc" DefaultValue="Compare Word or PDF email attachments locally with an independent Checker, Legal Insights, and Issues List."/>
+        <bt:String id="Redline.ComposeDesc" DefaultValue="Compare drafts and attach Checker-verified redlines, Issues Lists, or scrubbed clean Word copies straight onto your reply."/>
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+</OfficeApp>

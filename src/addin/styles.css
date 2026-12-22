@@ -259,6 +259,7 @@
   border: 1px solid rgba(85, 133, 255, 0.25);
   border-radius: 7px;
   padding: 6px 8px;
+  overflow-wrap: anywhere;
 }
 
 .rl-addin-micro {
@@ -732,4 +733,84 @@
 
 @media (max-width: 960px) {
   .rl-pdf-spread-single, .rl-pdf-spread-dual { grid-template-columns: calc(min(640px, 92vw) * var(--rl-orig-zoom, 1)); }
+}
+
+/* Outlook Read/Compose attachment surfaces */
+.rl-addin-outlookbar {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #131418;
+  border: 1px solid rgba(44, 194, 133, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rl-addin-outlookbar .rl-addin-wordbar-label {
+  color: #7EE0B5;
+}
+
+.rl-addin-att-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rl-addin-att-item {
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rl-addin-att-item[data-status='cloud-link'],
+.rl-addin-att-item[data-status='unsupported'],
+.rl-addin-att-item[data-status='oversized'] {
+  border-color: rgba(245, 184, 65, 0.35);
+  background: rgba(245, 184, 65, 0.06);
+}
+
+.rl-addin-att-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rl-addin-att-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: #F4F4F2;
+  overflow-wrap: anywhere;
+}
+
+.rl-addin-att-warn {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #F7D488;
+}
+
+.rl-addin-att-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.rl-addin-att-actions button {
+  min-height: 26px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.rl-addin-attach-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
 }
