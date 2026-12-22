@@ -9,6 +9,7 @@ else
 fi
 rustup default "$toolchain"
 case "$1" in
+  native) ;;
   wasm) rustup target add wasm32-unknown-unknown ;;
   clippy) rustup component add clippy ;;
   *) exit 2 ;;

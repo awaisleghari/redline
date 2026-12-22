@@ -69,13 +69,13 @@ jobs:
           ) >"$RUNNER_TEMP/image.log" 2>&1 </dev/null &
       - name: Select pinned Rust compiler
         shell: bash
-        run: bash .github/scripts/setup-rust.sh clippy
+        run: bash .github/scripts/setup-rust.sh native
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: rust-v10-native
+          key: rust-v11-native
           cache-on-failure: false
-      - name: Start native tests and Clippy before Node and .NET setup
+      - name: Start native tests before Node and .NET setup
         shell: bash
         run: |
           # The child inherits the lock. Acquire it before forking so the
@@ -88,7 +88,6 @@ jobs:
             export CARGO_BUILD_JOBS=3
             manifest=crates/redline-pdf-core/Cargo.toml
             cargo test --locked --manifest-path "$manifest"
-            cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings
             touch "$RUNNER_TEMP/native.passed"
           ) >"$RUNNER_TEMP/native.log" 2>&1 </dev/null &
 
@@ -168,7 +167,7 @@ jobs:
           wait "$schema" || { echo "::error::Schema validation failed"; status=1; }
           wait "$lint" || { echo "::error::Lint failed"; status=1; }
           exit "$status"
-      - name: Require native tests and Clippy to have passed
+      - name: Require native tests to have passed
         if: ${{ !cancelled() }}
         shell: bash
         run: |
@@ -187,7 +186,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: rust-v10-release
+          key: rust-v11-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -212,7 +211,7 @@ jobs:
           retention-days: 1
 
   integration:
-    name: ${{ matrix.suite }} · ${{ matrix.shard }}${{ matrix.wasm_check && ' + WASM release check' || '' }}
+    name: ${{ matrix.suite }} · ${{ matrix.shard }}${{ matrix.rust && format(' + {0}', matrix.rust) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -227,22 +226,25 @@ jobs:
             shard: 2/2
           - suite: PDF
             shard: 1/2
+            rust: clippy
           - suite: PDF
             shard: 2/2
-            wasm_check: true
+            rust: wasm
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - *node
       - *modules
 
-      # Use the shard without image export for the independent target check.
-      - if: matrix.wasm_check
-        run: bash .github/scripts/setup-rust.sh wasm
-      - if: matrix.wasm_check
+      # Each PDF runner also owns one independent Rust check.
+      - if: matrix.suite == 'PDF'
+        env:
+          RUST_CHECK: ${{ matrix.rust }}
+        run: bash .github/scripts/setup-rust.sh "$RUST_CHECK"
+      - if: matrix.suite == 'PDF'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: rust-v10-target
+          key: rust-v11-${{ matrix.rust }}
           cache-on-failure: false
 
       # Include file modes, deletions and the entire Docker build context.
@@ -312,18 +314,22 @@ jobs:
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
-          WASM_CHECK: ${{ matrix.wasm_check }}
+          RUST_CHECK: ${{ matrix.rust }}
         shell: bash
         run: |
-          if [[ "$WASM_CHECK" == true ]]; then
-            CARGO_BUILD_JOBS=2 cargo check --locked --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml &
-            check_pid=$!
-          fi
+          (
+            export CARGO_BUILD_JOBS=2
+            manifest=crates/redline-pdf-core/Cargo.toml
+            case "$SHARD/$RUST_CHECK" in
+              1/2/clippy) cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings ;;
+              2/2/wasm) cargo check --locked --target wasm32-unknown-unknown --release --manifest-path "$manifest" ;;
+              *) echo "::error::Missing Rust check for PDF shard"; exit 1 ;;
+            esac
+          ) &
+          check_pid=$!
           status=0
           npm run test:pdf -- --shard="$SHARD" || status=1
-          if [[ "$WASM_CHECK" == true ]]; then
-            wait "$check_pid" || { echo "::error::WASM release check failed"; status=1; }
-          fi
+          wait "$check_pid" || { echo "::error::Rust check failed"; status=1; }
           exit "$status"
 
       - name: Run all discovered Playwright tests across shards
