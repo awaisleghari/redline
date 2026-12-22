@@ -40,13 +40,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: shardprobe5-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: shardprobe6-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: shardprobe5-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe5-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: shardprobe6-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Run unit tests and prepare Chromium
         shell: bash
         run: |
@@ -108,7 +108,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe5-redline-rust-library-native
+          key: shardprobe6-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -149,13 +149,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: shardprobe5-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: shardprobe6-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: shardprobe5-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -245,11 +245,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe5-redline-rust-library-release
+          key: shardprobe6-redline-rust-library-release
           cache-on-failure: false
       - name: Isolate browser inputs before regenerating the tracked WASM
         run: git worktree add --detach "$RUNNER_TEMP/browser" HEAD
-      - name: Rebuild the locked WASM and bindings
+      - name: Start the locked WASM rebuild in the canonical checkout
         shell: bash
         run: |
           rm -f "$RUNNER_TEMP/rebuilt.passed"
@@ -266,14 +266,22 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe5-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: Run long browser cases against the committed build
+          key: shardprobe6-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/ocr-models
+          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+      - name: Run page and long browser cases against committed inputs
         env:
           REDLINE_E2E_PARTITION: browser
           MODULES: ${{ steps.modules.outputs.cache-hit }}
         shell: bash
         run: |
           if [[ "$MODULES" == true ]]; then mv node_modules "$RUNNER_TEMP/browser/"; fi
+          if [[ -d .cache/ocr-models ]]; then
+            mkdir -p "$RUNNER_TEMP/browser/.cache"
+            mv .cache/ocr-models "$RUNNER_TEMP/browser/.cache/"
+          fi
           cd "$RUNNER_TEMP/browser"
           if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
           bash .github/scripts/prepare-chromium.sh &
@@ -332,7 +340,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=shardprobe5-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=shardprobe6-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -372,7 +380,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe5-redline-rust-library-${{ matrix.rust }}
+          key: shardprobe6-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -401,13 +409,13 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: shardprobe5-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe5-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: Prepare test dependencies and require converter readiness
+          key: shardprobe6-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Prepare test dependencies while Docker builds
         env:
           SUITE: ${{ matrix.suite }}
           MODULES: ${{ steps.modules.outputs.cache-hit }}
@@ -421,15 +429,17 @@ jobs:
             wait "$setup" || status=1
             if [[ "$status" != 0 ]]; then exit "$status"; fi
           fi
-          if [[ "$SUITE" != browser ]]; then
-            flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
-            test -f "$RUNNER_TEMP/converter.passed"
-          fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.modules.outputs.cache-hit != 'true'
         with:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
+
+      - name: Require converter readiness
+        if: matrix.suite != 'browser'
+        run: |
+          flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
+          test -f "$RUNNER_TEMP/converter.passed"
 
       - name: Export converter on cache miss
         if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'

@@ -29,7 +29,14 @@ Playwright discovers tests under `tests/e2e`. By default a new case gets Docker.
 
 The build job validates the Office manifests and checks that both Word entry points exist in dist. The unit config inherits all tests/unit/**/*.test.ts cases from Vite. Add-in paths retain full impact classification.
 
-Within the browser-only partition, BUILD_GROUP runs against the verified production build on the unit runner. PAIR_GROUP runs on browser 1 excluding BUILD_GROUP. Browser 2 and 3 use native sharding on everything matching neither group. These patterns affect placement only. After changing the groups, compare the full multiset of Playwright case names with the unpartitioned inventory. Each runner builds before setting REDLINE_CI_BUILT for preview. Local Playwright still builds by default.
+The browser-only partition uses the first matching group in this order.
+
+1. BUILD_GROUP runs add-in cases on the unit runner.
+2. LONG_GROUP runs page tests and selected longer interactions on the WASM runner.
+3. PAIR_GROUP runs generated Word comparisons and exports on browser 1.
+4. Browser 2 and 3 split the remainder with native Playwright sharding.
+
+The patterns affect placement only. A title change that stops matching a pattern falls through to the next group or the remainder. After changing the groups, compare sorted Playwright case names including duplicates with the full inventory. Each runner builds before setting REDLINE_CI_BUILT for preview. Local Playwright still builds by default.
 
 Two Vitest shards run separate converter containers. Each shard produces redlines serially and starts each conversion as soon as its input is ready. At most two requests are in flight. Results stay in input order and pending work drains on failure. Both suites check for leftover files, processes and logs.
 
@@ -37,7 +44,7 @@ Two Vitest shards run separate converter containers. Each shard produces redline
 
 The full suite uses ten parallel jobs. At under two minutes end to end, those jobs total at most 20 minutes when rounded up individually. Keep the browser and PDF shards isolated. The clean Node install overlaps .NET setup. Docker starts the converter build early so Wrangler can reuse its layers. Wrangler still builds from its own configuration. Native tests start before Node setup. Each background process holds a lock and writes a success marker only after completing successfully. Each dependent step waits for the lock, prints the log and requires the marker.
 
-The WASM runner rebuilds the locked release and compares all three outputs. PDF shard 1 also runs Clippy and shard 2 runs the locked WASM release target check. The converter image starts loading before Node and Rust setup. Each assigned Rust command runs alongside the rest of the setup and PDF tests. The Rust completion check waits for the lock and requires the success marker even if the PDF tests fail. Both the PDF tests and the assigned Rust command must pass. Keep the shard assignments in sync with the shell case statement.
+The WASM runner creates a detached worktree at the same HEAD before deleting any generated inputs. Chromium builds and tests that clean tree. The canonical checkout independently rebuilds the locked release at the original path. CI waits for the build lock, requires a success marker and compares all three outputs against Git even after a browser failure. PDF shard 1 also runs Clippy and shard 2 runs the locked WASM release target check. The converter image starts loading before Node and Rust setup. Each assigned Rust command runs alongside the rest of the setup and PDF tests. The Rust completion check waits for the lock and requires the success marker even if the PDF tests fail. Both the PDF tests and the assigned Rust command must pass. Keep the shard assignments in sync with the shell case statement.
 
 ## Measuring changes
 
