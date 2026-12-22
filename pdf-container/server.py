@@ -88,16 +88,19 @@ def writable_roots() -> list:
     return roots
 
 
-SCRATCH = writable_roots()
+SCRATCH = None
+BASELINE = None
+BASELINE_MEMORY = None
+BASELINE_LOCK = threading.Lock()
 ATTEMPTS = 0
 ATTEMPTS_LOCK = threading.Lock()
 ACTIVE_FOLDERS = set()
 
 
-def scratch_paths() -> dict:
+def _scratch_paths_for(roots: list) -> dict:
     """Everything in the writable folders: each path, with a file's size and time of last change."""
     found = {}
-    for root in SCRATCH:
+    for root in roots:
         for folder, folders, files in os.walk(root):
             folders[:] = [name for name in folders if os.path.join(folder, name) not in VIEWS]
             for name in folders:
@@ -121,13 +124,27 @@ def shared_memory() -> int:
         return 0
 
 
-BASELINE = scratch_paths()
-BASELINE_MEMORY = shared_memory()
+def _ensure_baseline() -> None:
+    global SCRATCH, BASELINE, BASELINE_MEMORY
+    if BASELINE is not None:
+        return
+    with BASELINE_LOCK:
+        if BASELINE is None:
+            roots = writable_roots()
+            SCRATCH = roots
+            BASELINE = _scratch_paths_for(roots)
+            BASELINE_MEMORY = shared_memory()
+
+
+def scratch_paths() -> dict:
+    _ensure_baseline()
+    return _scratch_paths_for(SCRATCH)
 
 
 def held(now: dict = None) -> set:
     """Paths that have appeared, or files whose content has changed, since the server started."""
-    now = scratch_paths() if now is None else now
+    _ensure_baseline()
+    now = _scratch_paths_for(SCRATCH) if now is None else now
     return {path for path, signature in now.items() if path not in BASELINE or BASELINE[path] != signature}
 
 
@@ -140,6 +157,7 @@ def state() -> str:
     processes (x2t) are running. Between conversions the last two must be 0. No name,
     size or content of anything is reported.
     """
+    _ensure_baseline()
     office = 0
     for entry in os.listdir("/proc"):
         if entry.isdigit():
@@ -161,6 +179,7 @@ BEFORE_FIRST = None
 
 def state_detail() -> str:
     """Where the counted files are: a count per writable system folder. Still no names of files."""
+    _ensure_baseline()
     new = held()
     where = ",".join(f"{root}:{sum(1 for path in new if path.startswith(root.rstrip('/') + '/'))}" for root in SCRATCH)
     before = "none" if BEFORE_FIRST is None else len(BEFORE_FIRST)
@@ -670,4 +689,5 @@ class QuietServer(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    _ensure_baseline()
     QuietServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()
