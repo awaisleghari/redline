@@ -140,8 +140,25 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: native-and-wasm-v1
+          key: native-and-wasm-v2
           cache-on-failure: false
+      # Seed the combined cache from main's old dependency caches only when
+      # there is no restored target tree. Neither legacy key is written.
+      - id: seed
+        run: |
+          if [[ ! -d crates/redline-pdf-core/target ]]; then echo "needed=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.seed.outputs.needed == 'true'
+        with:
+          workspaces: crates/redline-pdf-core
+          shared-key: tests-clippy-wasm-check-rust-core
+          save-if: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.seed.outputs.needed == 'true'
+        with:
+          workspaces: crates/redline-pdf-core
+          shared-key: wasm-release-wasm
+          save-if: false
       - name: Test and lint native code alongside the locked WASM rebuild
         shell: bash
         run: |
