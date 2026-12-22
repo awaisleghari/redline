@@ -86,7 +86,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.1
           targets: wasm32-unknown-unknown
@@ -121,7 +121,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.1
           components: clippy
@@ -164,7 +164,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [Chromium]
-        shard: [1/5, 2/5, 3/5, 4/5, 5/5]
+        shard: [1/4, 2/4, 3/4, 4/4]
         include:
           - suite: PDF
             shard: 1/2
@@ -209,7 +209,7 @@ jobs:
           if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
           wait "$image_pid"
       - uses: actions/cache/save@v5
-        if: matrix.suite == 'Chromium' && matrix.shard == '5/5' && steps.modules.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Chromium' && matrix.shard == '4/4' && steps.modules.outputs.cache-hit != 'true'
         with:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
@@ -254,7 +254,7 @@ jobs:
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
-        run: npx playwright test --workers=2 --shard="$SHARD"
+        run: npx playwright test --workers=3 --shard="$SHARD"
       - uses: actions/upload-artifact@v4
         if: failure() && matrix.suite == 'Chromium'
         with:
