@@ -57,11 +57,22 @@ export interface AnnotatedPdfCheckRequest {
   expectedVisualCount?: number;
 }
 
+export interface IssuesListCheckRequest {
+  type: 'check-issues-list';
+  id: number;
+  staticRedlineDocx: ArrayBuffer;
+  originalName: string;
+  modifiedName: string;
+  issuesListDocx?: ArrayBuffer;
+  issuesListCsv?: ArrayBuffer;
+}
+
 export type CheckerWorkerRequest =
   | CheckRequest
   | PdfCheckRequest
   | ChangedPagesCheckRequest
   | PdfCompareCheckRequest
-  | AnnotatedPdfCheckRequest;
+  | AnnotatedPdfCheckRequest
+  | IssuesListCheckRequest;
 
 export type CheckResponse = { type: 'checked'; id: number; report: CheckReport } | { type: 'check-crashed'; id: number; message: string };
