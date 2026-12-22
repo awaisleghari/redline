@@ -560,15 +560,15 @@ function countStyledDocxTokens(reading: StoryReading): Record<StaticKind, number
 }
 
 function findRequiredOcrPages(reading: PdfReading): number[] {
-  const visibleCount = new Array<number>(reading.pages).fill(0);
+  const visibleCount = Array.from({ length: reading.pages }, () => 0);
   for (const ch of reading.chars) {
     if (ch.page >= 1 && ch.page <= reading.pages) {
       visibleCount[ch.page - 1]! += 1;
     }
   }
 
-  const hasPicture = new Array<boolean>(reading.pages).fill(false);
-  const graphicCoverage = new Array<number>(reading.pages).fill(0);
+  const hasPicture = Array.from({ length: reading.pages }, () => false);
+  const graphicCoverage = Array.from({ length: reading.pages }, () => 0);
   for (const shape of reading.shapes) {
     const p = shape.page;
     if (p < 1 || p > reading.pages) continue;

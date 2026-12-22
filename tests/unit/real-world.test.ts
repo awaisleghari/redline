@@ -1806,8 +1806,8 @@ describe('text that did not change is not shown removed and typed again', () => 
     const modified = await withCell(`<w:p>${run('Email: ')}${field('info@example.org')}${run(';')}</w:p><w:p>${field('second@example.org')}</w:p>`);
     const { tracked } = await bothPass(original, modified);
     const xml = decoder.decode((await unzip(tracked)).get('word/document.xml')!);
-    const removed = (xml.match(/<w:del\b[^>\/]*>.*?<\/w:del>/gs) ?? []).map(plainText).join('');
-    const added = (xml.match(/<w:ins\b[^>\/]*>.*?<\/w:ins>/gs) ?? []).map(plainText).join('');
+    const removed = (xml.match(/<w:del\b[^>/]*>.*?<\/w:del>/gs) ?? []).map(plainText).join('');
+    const added = (xml.match(/<w:ins\b[^>/]*>.*?<\/w:ins>/gs) ?? []).map(plainText).join('');
     expect(removed).toBe('');
     expect(added).not.toContain('info@example.org');
     expect(added).toContain('second@example.org');
@@ -1815,9 +1815,9 @@ describe('text that did not change is not shown removed and typed again', () => 
 
   it('a removed paragraph followed by an added one that differs in a word: one paragraph, one word marked', () => {
     const refined = refineChanges(body(`<w:p>${run('Before')}</w:p><w:p>${markOf('del', 1)}${gone('The Supplier shall invoice the Customer monthly in arrear.', 2)}</w:p><w:p>${markOf('ins', 4)}${come('The Supplier shall invoice the Customer quarterly in arrear.', 3)}</w:p><w:p>${run('After')}</w:p>`))!;
-    expect(refined.match(/<w:p[ >\/]/g)).toHaveLength(3);
+    expect(refined.match(/<w:p[ >/]/g)).toHaveLength(3);
     expect((refined.match(/<w:delText[^>]*>[^<]*/g) ?? []).map(plainText)).toEqual(['monthly']);
-    expect(plainText((refined.match(/<w:ins\b[^>\/]*>.*?<\/w:ins>/gs) ?? []).join(''))).toBe('quarterly');
+    expect(plainText((refined.match(/<w:ins\b[^>/]*>.*?<\/w:ins>/gs) ?? []).join(''))).toBe('quarterly');
   });
 
   it('a changed figure is shown replaced whole, never digit by digit', async () => {
@@ -1826,7 +1826,7 @@ describe('text that did not change is not shown removed and typed again', () => 
     const { tracked } = await bothPass(pair.original, pair.modified);
     const xml = decoder.decode((await unzip(tracked)).get('word/document.xml')!);
     expect((xml.match(/<w:delText[^>]*>[^<]*/g) ?? []).map(plainText).join('|')).toContain('$300,000');
-    expect(plainText((xml.match(/<w:ins\b[^>\/]*>.*?<\/w:ins>/gs) ?? []).join('|'))).toContain('$30,000');
+    expect(plainText((xml.match(/<w:ins\b[^>/]*>.*?<\/w:ins>/gs) ?? []).join('|'))).toContain('$30,000');
     const refined = refineChanges(body(`<w:p>${markOf('ins', 1)}${come('The fee is 12.5% of $1,200.50 payable on 01/02/2027.', 2)}</w:p><w:p>${markOf('del', 3)}${gone('The fee is 12.75% of $1,300.50 payable on 01/03/2027.', 4)}</w:p><w:p>${run('After')}</w:p>`))!;
     // ("of" between the two changed figures goes with them: a short word stranded between changes is not kept apart.)
     expect((refined.match(/<w:delText[^>]*>[^<]*/g) ?? []).map(plainText)).toEqual(['12.75% of $1,300.50', '01/03/2027']);
@@ -1916,7 +1916,7 @@ describe('a table that loses a row keeps its other rows unmarked', () => {
     const base = (await buildPair(pairById('one-word-change'))).original;
     return editPart(base, /^word\/document\.xml$/, (xml) => xml.replace(/<w:p>.*?<\/w:p>/s, (first) => first + table(rows)));
   };
-  const markedWords = (xml: string): number => (xml.match(/<w:(?:ins|del)\b[^>\/]*>.*?<\/w:(?:ins|del)>/gs) ?? []).map((x) => x.replace(/<[^>]+>/g, ' ')).join(' ').split(/\s+/).filter(Boolean).length;
+  const markedWords = (xml: string): number => (xml.match(/<w:(?:ins|del)\b[^>/]*>.*?<\/w:(?:ins|del)>/gs) ?? []).map((x) => x.replace(/<[^>]+>/g, ' ')).join(' ').split(/\s+/).filter(Boolean).length;
 
   it('the first row removed and one word changed further down: only that row and that word are marked', async () => {
     const original = await withTable(ROWS);

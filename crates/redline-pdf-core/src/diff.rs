@@ -797,7 +797,8 @@ fn build_rendered_blocks(
     }
 
     let mut acc: Vec<AccBlock> = Vec::new();
-    let mut pending_for_next_mod: Option<(usize, Vec<(Option<usize>, DiffHunk)>)> = None;
+    type PendingHunks = (usize, Vec<(Option<usize>, DiffHunk)>);
+    let mut pending_for_next_mod: Option<PendingHunks> = None;
 
     for (idx, atom) in atoms.iter().enumerate() {
         match atom {
@@ -1444,12 +1445,10 @@ pub fn build_page_map(orig: &CanonicalDoc, modified: &CanonicalDoc) -> Vec<PageM
     let mut dp = vec![vec![0.0f64; p_mod + 1]; p_orig + 1];
     let mut choice = vec![vec![0u8; p_mod + 1]; p_orig + 1]; // 1 = del(i-1), 2 = ins(j-1), 3 = match
 
-    for i in 1..=p_orig {
-        choice[i][0] = 1;
+    for row in choice.iter_mut().skip(1) {
+        row[0] = 1;
     }
-    for j in 1..=p_mod {
-        choice[0][j] = 2;
-    }
+    choice[0][1..].fill(2);
 
     for i in 1..=p_orig {
         for j in 1..=p_mod {

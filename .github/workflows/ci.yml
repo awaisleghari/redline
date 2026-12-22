@@ -33,9 +33,10 @@ jobs:
           path: .cache/ocr-models
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
-      - run: npm ci
+      - run: npm ci --prefer-offline
       - run: npx --no-install tsc --noEmit -p worker
       - run: npm run build
+      - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
       - run: npm test
 
   ooxml-schema:
@@ -60,7 +61,7 @@ jobs:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
-      - run: npm ci
+      - run: npm ci --prefer-offline
       - run: npm run test:schema
       - name: Lint workflow definitions and shell commands
         run: |
@@ -73,11 +74,45 @@ jobs:
           pipx run --spec ruff==0.14.10 ruff check --select E9,F,B012,B014,B025,B904 pdf-container
       - name: Lint TypeScript and JavaScript
         run: |
-          npm exec --yes --package=oxlint@1.98.0 -- oxlint --deny no-cond-assign --deny no-dupe-keys --deny no-dupe-else-if \
+          npm exec --yes --package=oxlint@1.98.0 -- oxlint --deny-warnings --deny no-cond-assign --deny no-dupe-keys --deny no-dupe-else-if \
             --deny no-async-promise-executor \
             --deny no-unsafe-finally --deny no-unreachable --deny no-fallthrough \
             --deny no-constant-binary-expression --deny no-debugger \
             src worker tests scripts *.ts
+
+  wasm:
+    name: Rebuild and verify shipped PDF engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/redline-pdf-core
+          key: wasm-release
+          cache-on-failure: true
+      - name: Rebuild the locked WASM, bindings and declarations
+        run: |
+          curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+          PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
+      - name: Require byte-identical tracked outputs
+        run: |
+          for file in pdf_compare_wasm.js pdf_compare_wasm.d.ts pdf_compare_wasm_bg.wasm; do
+            git show "HEAD:src/producer/pdf-wasm/$file" | cmp - "src/producer/pdf-wasm/$file"
+          done
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rebuilt-pdf-wasm
+          path: src/producer/pdf-wasm/
+          retention-days: 1
 
   rust-core:
     name: Rust PDF Core
@@ -88,6 +123,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.100.1
+          components: clippy
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
@@ -95,7 +132,7 @@ jobs:
           workspaces: crates/redline-pdf-core
 
       - run: cargo test --locked --manifest-path crates/redline-pdf-core/Cargo.toml
-      - run: cargo clippy --locked --all-targets --manifest-path crates/redline-pdf-core/Cargo.toml -- -D clippy::correctness
+      - run: cargo clippy --locked --all-targets --manifest-path crates/redline-pdf-core/Cargo.toml -- -D clippy::correctness -D warnings
       - run: cargo check --locked --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml
 
   worker-tests:
@@ -116,7 +153,7 @@ jobs:
           path: .cache/ocr-models
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
-      - run: npm ci
+      - run: npm ci --prefer-offline
       - run: npm run test:worker
 
   integration:
@@ -136,9 +173,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
+        id: node
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
+      - id: modules
+        uses: actions/cache/restore@v5
+        with:
+          path: node_modules
+          key: modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       # Include file modes, deletions and the entire Docker build context.
       - id: image
@@ -151,6 +194,7 @@ jobs:
 
       - name: Prepare converter alongside dependency installation
         env:
+          MODULES: ${{ steps.modules.outputs.cache-hit }}
           HIT: ${{ steps.converter.outputs.cache-hit }}
         run: |
           (
@@ -162,8 +206,13 @@ jobs:
             docker image inspect redline-pdf --format '{{.Id}}'
           ) &
           image_pid=$!
-          npm ci
+          if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
           wait "$image_pid"
+      - uses: actions/cache/save@v5
+        if: matrix.suite == 'Chromium' && matrix.shard == '5/5' && steps.modules.outputs.cache-hit != 'true'
+        with:
+          path: node_modules
+          key: ${{ steps.modules.outputs.cache-primary-key }}
 
       - name: Export converter on cache miss
         if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'

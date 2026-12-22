@@ -206,7 +206,7 @@ export function leftoverTrackedChanges(pkg: DocxPackage): string[] {
     const names = new Set<string>();
     for (const node of descendants(root)) {
       if (node.ns !== W) continue;
-      if (TRACKED_ELEMENTS.has(node.name) || /Change$/.test(node.name) || /^(move|customXml)\w*Range(Start|End)$/.test(node.name)) names.add(node.name);
+      if (TRACKED_ELEMENTS.has(node.name) || node.name.endsWith('Change') || /^(move|customXml)\w*Range(Start|End)$/.test(node.name)) names.add(node.name);
     }
     for (const name of names) found.push(`"${partName}" still contains tracked-change markup (${name}).`);
   }

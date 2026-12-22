@@ -21,7 +21,7 @@ const MAX_DETAIL_LENGTH = 600;
  * The folders are the ones the converter found writable when it started, before any document arrived,
  * so their names cannot come from a document.
  */
-const DETAIL_SHAPE = /^(asleep|unavailable|before_first=(none|\d{1,9}) since_first=\d{1,9} where=(\/[A-Za-z0-9._\/-]{0,80}:\d{1,9},?){0,12})$/;
+const DETAIL_SHAPE = /^(asleep|unavailable|before_first=(none|\d{1,9}) since_first=\d{1,9} where=(\/[A-Za-z0-9._/-]{0,80}:\d{1,9},?){0,12})$/;
 
 /** The reply to a request for STATE_PATH. Never throws. */
 export async function handleStateRequest(request: Request, read: StateReader): Promise<Response> {

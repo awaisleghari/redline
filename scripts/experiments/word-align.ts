@@ -48,7 +48,7 @@ function align(a: Token[], b: Token[]): { keepA: boolean[]; keepB: boolean[] } {
   const n = a.length, m = b.length, width = m + 1;
   const table = new Uint16Array((n + 1) * width);
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) table[i * width + j] = a[i]!.text === b[j]!.text && a[i]!.mark === b[j]!.mark ? table[(i + 1) * width + j + 1]! + 1 : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!);
-  const keepA = new Array<boolean>(n).fill(false), keepB = new Array<boolean>(m).fill(false);
+  const keepA = Array.from({ length: n }, () => false), keepB = Array.from({ length: m }, () => false);
   for (let i = 0, j = 0; i < n && j < m; ) {
     if (a[i]!.text === b[j]!.text && a[i]!.mark === b[j]!.mark) { keepA[i] = keepB[j] = true; i++; j++; }
     else if (table[(i + 1) * width + j]! >= table[i * width + j + 1]!) i++;
@@ -127,7 +127,7 @@ for (const [para, indexes] of byPara) {
     const untouched = runTokens.every((index) => keepB[index] && !deletedBefore.has(index));
     if (untouched) { previousInserted = false; continue; }
     const text = runText(run);
-    const status: boolean[] = new Array(text.length).fill(false); // true = inserted
+    const status: boolean[] = Array.from({ length: text.length }, () => false); // true = inserted
     for (const index of runTokens) if (!keepB[index]) for (let c = b[index]!.start; c < b[index]!.start + b[index]!.text.length; c++) status[c] = true;
     // White space goes with the word before it.
     let last = previousInserted;

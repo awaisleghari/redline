@@ -203,7 +203,7 @@ struct LopdfScan {
 fn obj_to_f32(doc: &Document, obj: &Object) -> Option<f32> {
     let resolved = resolve_obj(doc, obj)?;
     match resolved {
-        Object::Real(v) => Some(*v as f32),
+        Object::Real(v) => Some(*v),
         Object::Integer(v) => Some(*v as f32),
         _ => None,
     }
@@ -382,7 +382,7 @@ fn hash_object_brief(hasher: &mut Sha256, doc: &Document, obj: &Object, depth: u
         }
         Object::Real(v) => {
             hasher.update(b"R");
-            hasher.update_f32(*v as f32);
+            hasher.update_f32(*v);
         }
         Object::Boolean(b) => {
             hasher.update(if *b { b"T" } else { b"F" });
@@ -1221,7 +1221,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
     let mut stripped_item_keys: HashSet<(u32, usize)> = HashSet::new();
     let mut stripped_margins: u32 = 0;
     let active_pages_count = (1..=proc.page_count)
-        .filter(|p| !ocr_page_set.contains(p) && items_by_page.get(p).is_some())
+        .filter(|p| !ocr_page_set.contains(p) && items_by_page.contains_key(p))
         .count();
 
     if proc.page_count >= 2 && active_pages_count >= 2 {
@@ -1292,7 +1292,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
     let doc_typography = {
         let mut size_counts: HashMap<(i32, i32), usize> = HashMap::new();
         for p in 1..=proc.page_count {
-            if ocr_page_set.contains(&p) || items_by_page.get(&p).is_none() {
+            if ocr_page_set.contains(&p) || !items_by_page.contains_key(&p) {
                 continue;
             }
             if let Some(&(w, h)) = page_sizes.get((p - 1) as usize) {
@@ -1367,7 +1367,7 @@ pub fn analyze_pdf(bytes: &[u8]) -> Result<PdfAnalysis, String> {
             for win in plines.windows(2) {
                 let gap = win[1].y_top - win[0].y_bottom;
                 let step = win[1].y_top - win[0].y_top;
-                if gap >= -2.0 && gap <= body_font_size * 0.65 && step >= 6.0 && step <= 32.0 {
+                if gap >= -2.0 && gap <= body_font_size * 0.65 && (6.0..=32.0).contains(&step) {
                     line_step_samples.push(step);
                 }
             }

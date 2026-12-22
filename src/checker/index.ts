@@ -211,7 +211,7 @@ function inventory(text: Iterable<string>, into = new Map<string, number>()): Ma
   for (const piece of text) {
     // (A sharp s set in capitals is printed "SS" by one converter and as the capital sharp s by the other.)
     for (const c of piece.normalize('NFKC').toLowerCase().replace(/ß/g, 'ss').replace(/[\u2010\u2011\u2212]/g, '-')) {
-      if (/[\p{L}\p{N}\[\](){}¶$£€%.,\-/+=]/u.test(c)) into.set(c, (into.get(c) ?? 0) + 1);
+      if (/[\p{L}\p{N}[\](){}¶$£€%.,\-/+=]/u.test(c)) into.set(c, (into.get(c) ?? 0) + 1);
     }
   }
   return into;

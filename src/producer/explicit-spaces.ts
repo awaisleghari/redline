@@ -21,9 +21,9 @@ const isTextElement = (ns: string | undefined, local: string): boolean =>
   (ns === NS.w && ['t', 'delText', 'instrText', 'delInstrText'].includes(local)) || (ns === MATH && local === 't');
 
 /** xml:space on any element that is not named like one of those: the quick test for "this part needs looking at". */
-const OUTER_SETTING = /<(?![\w.-]+:(?:t|delText|instrText|delInstrText)[\s>\/])[^<>!?][^<>]*\sxml:space\s*=/;
+const OUTER_SETTING = /<(?![\w.-]+:(?:t|delText|instrText|delInstrText)[\s>/])[^<>!?][^<>]*\sxml:space\s*=/;
 /** Comments, CDATA, processing instructions and declarations are stepped over; tags are captured. */
-const TOKEN = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<![^>]*>|<(\/?)([^\s\/>]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g;
+const TOKEN = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<![^>]*>|<(\/?)([^\s/>]+)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g;
 const ATTRIBUTE = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const SPACE_ATTRIBUTE = /\s+xml:space\s*=\s*(?:"[^"]*"|'[^']*')/;
 

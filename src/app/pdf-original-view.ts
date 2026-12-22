@@ -582,7 +582,7 @@ export class OriginalPagesView {
     if (this.pendingRenders.size === 0) return;
     const safetyTimeout = new Promise<void>((resolve) => setTimeout(resolve, 4000));
     await Promise.race([
-      Promise.allSettled([...this.pendingRenders.values()]).then(() => undefined),
+      Promise.allSettled(this.pendingRenders.values()).then(() => undefined),
       safetyTimeout,
     ]);
   }

@@ -218,7 +218,7 @@ function joinBlockHunks(hunks: DiffHunk[]): JoinedPiece[] {
         prev.text.length > 0 &&
         !prevEndsOpenQuote &&
         !nextStartsCloseQuote &&
-        !/[\s(\[{\u201C\u2018]$/.test(prev.text) &&
+        !/[\s([{\u201C\u2018]$/.test(prev.text) &&
         !/^[\s.,;:!?)\]}\u201D\u2019]/.test(h.text);
       if (needsSpace) {
         parts.push({ op: 'equal', text: ' ' });

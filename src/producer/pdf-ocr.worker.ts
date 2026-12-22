@@ -257,7 +257,7 @@ async function runOcrPage(req: OcrWorkerPageRequest): Promise<void> {
     req.height,
   );
 
-  const recognized: { text: string; confidence: number }[] = new Array(boxes.length);
+  const recognized: { text: string; confidence: number }[] = [];
   if (boxes.length > 0) {
     const indexed = boxes.map((box, idx) => {
       const cw = Math.max(1, Math.ceil(box.x1) - Math.floor(box.x0));

@@ -93,7 +93,7 @@ describe('the changed-pages PDF, cut from OnlyOffice PDFs', () => {
     expect((await checkChangedPages({ staticRedline: redline, pdf, changedPages: all.pdf })).passed).toBe(true);
     // By hand: the first page of the header's change left out for a later one; and the right pages with a first page that does not say pages were left out.
     const later = [1, 3, ...inText];
-    const wrong = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, later, { text: lineFor(pageList(later), made.total), then: 'A change in a header or footer is shown on the first page it appears on, not on every page.', y: 300 }) });
+    const wrong = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, later, { text: lineFor(pageList(later), made.total), secondLine: 'A change in a header or footer is shown on the first page it appears on, not on every page.', y: 300 }) });
     expect(wrong.checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['changed-pages-kept']);
     expect(wrong.checks[0]!.failure?.message).toMatch(/^Page 2 of the PDF holds a marked change and is not in the changed-pages PDF/);
     const silent = await checkChangedPages({ staticRedline: redline, pdf, changedPages: await extractOf(pdf, made.kept, { text: lineFor(pageList(made.kept), made.total), y: 300 }) });

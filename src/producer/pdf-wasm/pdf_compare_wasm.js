@@ -12,7 +12,7 @@ export function analyze_pdf(bytes) {
         const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         wasm.analyze_pdf(retptr, ptr0, len0);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r0 = getDataViewMemory0().getInt32(retptr, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
@@ -61,7 +61,7 @@ export function compare_docs(orig_json, mod_json, orig_ocr_json, mod_ocr_json) {
             throw e;
         }
         wasm.compare_docs(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r0 = getDataViewMemory0().getInt32(retptr, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
@@ -112,7 +112,7 @@ function __wbg_get_imports() {
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
-            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0), ptr1, true);
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
@@ -258,11 +258,9 @@ if (!('encodeInto' in cachedTextEncoder)) {
 
 let WASM_VECTOR_LEN = 0;
 
-let wasmModule, wasmInstance, wasm;
-function __wbg_finalize_init(instance, module) {
-    wasmInstance = instance;
+let wasm;
+function __wbg_finalize_init(instance, _module) {
     wasm = instance.exports;
-    wasmModule = module;
     cachedDataViewMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
