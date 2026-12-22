@@ -262,6 +262,16 @@ export class Everything {
     return change?.page === this.page ? change : undefined;
   }
 
+  /** The first page with a change on it. */
+  get firstPage(): number {
+    return this.changes[0]?.page ?? 0;
+  }
+
+  /** Is this the change whose words are open in the panel? */
+  tells(n: number): boolean {
+    return this.opened()?.n === n;
+  }
+
   private roomy = (): boolean => window.innerWidth > 860;
   private open = (): boolean => !!this.changesOn(this.room.at).length;
   private hosts = (): { was: HTMLElement; now: HTMLElement } => ({ was: get('side-was'), now: get('side-now') });
@@ -320,6 +330,7 @@ export class Everything {
   /** main.ts says which change was gone to. */
   setCurrent(n: number): void {
     if (n === this.current && !this.place) return;
+    if (n !== this.current) this.folded = false;
     this.current = n;
     this.place = 0;
     this.closing = false;
@@ -472,6 +483,7 @@ export class Everything {
     const here = this.changesOn(page);
     if (page !== this.listed) {
       this.listed = page;
+      const focused = get('page-changes').contains(document.activeElement);
       this.telling.remove();
       this.pageRows.clear();
       get('detail-where').textContent = page ? `Page ${page}` : '';
@@ -491,6 +503,8 @@ export class Everything {
         return item;
       }));
       get('page-changes').scrollTop = 0;
+      // The row that had the keyboard is gone: its place is taken by the row now open, or the first, or the page's name.
+      if (focused) (this.pageRows.get(open?.n ?? 0) ?? this.pageRows.values().next().value ?? get('detail-where')).focus({ preventScroll: true });
     }
     for (const [n, row] of this.pageRows) {
       row.setAttribute('aria-expanded', String(n === open?.n));
@@ -499,11 +513,11 @@ export class Everything {
       else if (!this.seen.has(n)) tick?.remove();
     }
     const item = open && this.pageRows.get(open.n)?.parentElement;
-    this.telling.hidden = !item;
-    if (item && this.telling.parentElement !== item) {
+    if (item && (this.telling.hidden || this.telling.parentElement !== item)) {
       item.append(this.telling);
       this.showOpen = true;
     }
+    this.telling.hidden = !item;
   }
 
   private tell(into: HTMLElement, pieces: Piece[], none: string, kind: ChangeKind): void {

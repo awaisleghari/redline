@@ -208,6 +208,85 @@ test('the panel lists the changes on the page in front: a small scroll leaves it
   await expect(rows).toHaveCount(await pageOf(3));
 });
 
+/** Three clauses in each of which a figure changes, some pages apart, after a first page with no change. */
+async function threeApart(): Promise<{ original: Uint8Array; modified: Uint8Array }> {
+  const contract = async (days: string): Promise<Uint8Array> =>
+    new Uint8Array(await Packer.toBuffer(new Document({ sections: [{ children: Array.from({ length: 260 }, (_, i) => new Paragraph({ text: `${i + 1}. The Supplier shall deliver item ${i + 1} within ${[2, 5, 90, 180].includes(i) ? days : 'thirty'} days of the order, and shall keep a record of each delivery.` })) }] })));
+  return { original: await contract('thirty'), modified: await contract('sixty') };
+}
+const marksOf = (page: Page, n: number): ReturnType<Page['locator']> => page.locator(`#doc [data-chg="${n}"]`).first();
+
+test('on the cover page the panel waits at the first change, and a small scroll there does not turn it', { tag: '@browser-only' }, async ({ page }) => {
+  await compare(page, await threeApart());
+  await page.locator('#view-page').click();
+  await expect(page.locator('#detail-where')).toHaveText('Page 2');
+  const before = await page.locator('#detail-page').innerHTML();
+  await page.locator('#viewer').hover();
+  for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 15); await page.waitForTimeout(40); }
+  expect(await page.locator('#viewer').evaluate((viewer) => viewer.scrollTop)).toBeGreaterThan(30);
+  expect(await page.locator('#detail-page').innerHTML()).toBe(before);
+});
+
+test('scrolling on and then changing the view shows the change the counter names, and the arrows go on from it', { tag: '@browser-only' }, async ({ page }) => {
+  await compare(page, await threeApart());
+  await page.locator('#view-page').click();
+  await page.locator('.rl-change').nth(1).click();
+  await page.waitForTimeout(200);
+  const total = await page.locator('.rl-change').count();
+  await marksOf(page, total - 1).evaluate((mark) => mark.scrollIntoView({ block: 'center' }));
+  await expect(page.locator('#change-counter')).not.toHaveText(/^2 \//);
+  const at = Number((await page.locator('#change-counter').textContent())!.split(' / ')[0]);
+  await page.locator('#view-side').click();
+  await expect(page.locator('#change-counter')).toHaveText(`${at} / ${total}`);
+  await expect(page.locator('.rl-change[aria-current="true"]')).toHaveCount(1);
+  await expect(page.locator('.rl-change').nth(at - 1)).toHaveAttribute('aria-current', 'true');
+  await page.keyboard.press('k');
+  await expect(page.locator('#change-counter')).toHaveText(`${at - 1} / ${total}`);
+});
+
+test('a folded row opens again in sight, and the keyboard keeps its place when the panel turns to another page', { tag: '@browser-only' }, async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const contract = async (term: string): Promise<Uint8Array> =>
+    new Uint8Array(await Packer.toBuffer(new Document({ sections: [{ children: Array.from({ length: 100 }, (_, i) => new Paragraph({ text: `${i + 1}. The Supplier shall deliver item ${i + 1} within ${term} days of the order, and shall keep a record of each delivery.` })) }] })));
+  await compare(page, { original: await contract('ten'), modified: await contract('sixty') });
+  await page.locator('#view-page').click();
+  const rows = page.locator('.rl-onpage');
+  const last = (await rows.count()) - 1;
+  await rows.nth(last).click();
+  await rows.nth(last).click();
+  await expect(page.locator('#detail-one')).toBeHidden();
+  await page.locator('#page-changes').evaluate((list) => (list.scrollTop = 0));
+  await rows.nth(last).evaluate((row) => row.scrollIntoView({ block: 'end' }));
+  await rows.nth(last).click();
+  await expect(page.locator('#detail-now')).toBeInViewport();
+  // All of its words are in sight or, where they are taller than the list, the row is at the top with its words under it.
+  const inside = await page.locator('#detail-one').evaluate((one) => {
+    const list = document.getElementById('page-changes')!.getBoundingClientRect();
+    return one.getBoundingClientRect().bottom <= list.bottom + 1 || Math.abs(one.parentElement!.getBoundingClientRect().top - list.top) <= 1;
+  });
+  expect(inside).toBe(true);
+
+  await rows.nth(last).focus();
+  await page.keyboard.press('j');
+  await expect(page.locator('#detail-where')).toHaveText('Page 3');
+  await expect(rows.first()).toBeFocused();
+});
+
+test('on a phone the change that is gone to is never behind the panel', { tag: '@browser-only' }, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await compare(page);
+  await page.locator('#view-page').click();
+  const total = await page.locator('.rl-change').count();
+  for (let n = 2; n <= total; n++) {
+    await page.keyboard.press('j');
+    await expect(page.locator('#change-counter')).toHaveText(`${n} / ${total}`);
+    await expect.poll(() => marksOf(page, n).evaluate((mark) => {
+      const box = mark.getClientRects()[0]!;
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.id;
+    }), `change ${n}`).toBe('doc');
+  }
+});
+
 test('side by side and the panel look like a redline: struck through and underlined, not shaded', { tag: '@browser-only' }, async ({ page }) => {
   await compare(page);
   const look = (selector: string): Promise<{ line: string; background: string }[]> =>

@@ -1268,6 +1268,11 @@ const everything = new Everything(
       // The pages stay laid out behind the room: it is painted from them.
       viewer.classList.toggle('is-behind', view !== 'page');
       if (stage !== 'done') return;
+      // The other views have no scrolling of their own: they show the change the reader had come to.
+      if (view !== 'page' && toldNow !== stopNow) {
+        toldNow = stopNow;
+        renderCounter();
+      }
       // Which pages are shown, and whether they are the original ones, is a choice of the Page view alone: the other
       // two views are made from the whole redline, so it is laid out in full for them.
       syncViewerModeUi();
@@ -1450,7 +1455,12 @@ function goTo(n: number): void {
   // It is already in plain view: the page stays still, and only the ring moves.
   const seen = first.getBoundingClientRect();
   const view = pageScrolls() ? { top: 0, height: window.innerHeight } : { top: viewer.getBoundingClientRect().top, height: viewer.clientHeight };
-  if (seen.height && seen.top > view.top + view.height * 0.12 && seen.bottom < view.top + view.height * 0.75) {
+  // On a phone the panel stands over the foot of the page, and may still be on its way in.
+  const panel = element('detail');
+  const room = panel.parentElement!;
+  const foot = panel.offsetWidth >= room.clientWidth ? room.getBoundingClientRect().bottom - panel.offsetHeight : Infinity;
+  const uncovered = (y: number): boolean => document.elementFromPoint(seen.left + seen.width / 2, y) === doc;
+  if (seen.height && seen.top > view.top + view.height * 0.12 && seen.bottom < Math.min(view.top + view.height * 0.75, foot - 12) && uncovered(seen.top + 1) && uncovered(seen.bottom - 1)) {
     steeringTo = pageScrolls() ? window.scrollY : viewer.scrollTop;
     steering = false;
     return;
@@ -1494,13 +1504,21 @@ function step(by: number): void {
     return;
   }
 
-  if (model?.stops) everything.step(by, stopNow);
+  if (!model?.stops) return;
+  // The change in the counter may be one the reader has not come to yet, or has scrolled past: then it is the next one itself.
+  if (everything.view === 'page' && !everything.tells(stopNow)) {
+    const at = stopElements(stopNow)[0]?.getBoundingClientRect();
+    const top = pageScrolls() ? 0 : viewer.getBoundingClientRect().top;
+    const bottom = pageScrolls() ? window.innerHeight : top + viewer.clientHeight;
+    if (at?.height && (by > 0 ? at.top > bottom : at.bottom < top)) return everything.choose(stopNow);
+  }
+  everything.step(by, stopNow);
 }
 element('prev-change').addEventListener('click', () => step(-1));
 element('next-change').addEventListener('click', () => step(1));
 
 let pageSpans: Array<{ page: number; top: number; bottom: number }> | undefined;
-/** The page the reader is on. It stays the same while any of it is in the middle half of the view, so that a small scroll never turns the panel. */
+/** The page the reader is on. The cover page has no changes of its own: there the panel holds the first page that has. It stays the same while any of it is in the middle half of the view, so that a small scroll never turns the panel. */
 function pageInFront(origin: number, line: number): number {
   pageSpans ??= pageBoxesOf(doc)
     .filter((box) => box.offsetHeight > 0)
@@ -1513,7 +1531,8 @@ function pageInFront(origin: number, line: number): number {
   const now = pageSpans.find((span) => span.page === everything.page);
   if (now && now.bottom > from + tall / 4 && now.top < from + (tall * 3) / 4) return now.page;
   const middle = from + tall / 2;
-  return (pageSpans.find((span) => span.bottom >= middle) ?? pageSpans[pageSpans.length - 1])?.page ?? 0;
+  const front = (pageSpans.find((span) => span.bottom >= middle) ?? pageSpans[pageSpans.length - 1])?.page ?? 0;
+  return front === 1 ? everything.firstPage || 1 : front;
 }
 
 /** The reader scrolled by hand: the counter follows to the change nearest the top third of the view. No ring until an arrow is pressed. */
