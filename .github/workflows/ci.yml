@@ -17,12 +17,12 @@ concurrency:
 jobs:
   checks-and-unit:
     name: Typecheck, Build & Unit Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -34,23 +34,23 @@ jobs:
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - run: npm ci
-      - run: npm run typecheck
+      - run: npx --no-install tsc --noEmit -p worker
       - run: npm run build
       - run: npm test
 
   ooxml-schema:
     name: Word OOXML Schema
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
 
@@ -65,10 +65,10 @@ jobs:
 
   rust-core:
     name: Rust PDF Core
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -78,116 +78,17 @@ jobs:
         with:
           workspaces: crates/redline-pdf-core
 
-      - run: cargo test --manifest-path crates/redline-pdf-core/Cargo.toml
-      - run: cargo check --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml
-
-  e2e-browser:
-    name: Browser E2E (PDF, OCR & Pages)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Cache OCR models
-        uses: actions/cache@v4
-        with:
-          path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
-
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-
-      - name: Run browser-only E2E suites
-        env:
-          REDLINE_SKIP_CONTAINER: '1'
-        run: npx playwright test tests/e2e/pdf-compare.spec.ts tests/e2e/pdf-ocr-lazy.spec.ts tests/e2e/pages.spec.ts --workers=1
-
-      - name: Upload Playwright test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-browser-results
-          path: test-results/
-          retention-days: 3
-          if-no-files-found: ignore
-
-  docker-pdf-image:
-    name: PDF Converter Image
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Build OnlyOffice PDF converter image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./pdf-container
-          file: ./pdf-container/Dockerfile
-          tags: redline-pdf:latest
-          load: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=min
-
-      - name: Export compressed Docker image
-        run: docker save redline-pdf:latest | gzip -1 > /tmp/redline-pdf.tar.gz
-
-      - name: Upload PDF converter image artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: redline-pdf-image
-          path: /tmp/redline-pdf.tar.gz
-          retention-days: 1
-
-  pdf-container-tests:
-    name: PDF Converter Tests
-    needs: docker-pdf-image
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Download PDF converter image artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: redline-pdf-image
-          path: /tmp
-
-      - name: Load PDF converter image into Docker
-        run: gunzip -c /tmp/redline-pdf.tar.gz | docker load && rm -f /tmp/redline-pdf.tar.gz
-
-      - run: npm ci
-
-      - name: Run PDF converter container tests
-        env:
-          REDLINE_USE_PREBUILT_IMAGE: '1'
-        run: npm run test:pdf
+      - run: cargo test --locked --manifest-path crates/redline-pdf-core/Cargo.toml
+      - run: cargo check --locked --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml
 
   worker-tests:
     name: Cloudflare Worker Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -201,57 +102,94 @@ jobs:
       - run: npm ci
       - run: npm run test:worker
 
-  e2e-word-compare:
-    name: Browser E2E (Word & 100-Page · shard ${{ matrix.shard }}/3)
-    needs: docker-pdf-image
-    runs-on: ubuntu-latest
+  integration:
+    name: ${{ matrix.suite }} · ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        suite: [Chromium]
+        shard: [1/3, 2/3, 3/3]
+        include:
+          - suite: PDF
+            shard: all
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
 
-      - name: Cache OCR models
-        uses: actions/cache@v4
+      # Include file modes, deletions and the entire Docker build context.
+      - id: image
+        run: echo "key=converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: converter
+        with:
+          path: /tmp/redline-pdf.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Prepare converter alongside dependency installation
+        env:
+          HIT: ${{ steps.converter.outputs.cache-hit }}
+        run: |
+          (
+            if [[ "$HIT" == true ]]; then
+              docker load -i /tmp/redline-pdf.tar
+            else
+              docker build -t redline-pdf pdf-container
+            fi
+            docker image inspect redline-pdf --format '{{.Id}}'
+          ) &
+          image_pid=$!
+          npm ci
+          wait "$image_pid"
+
+      - name: Export converter on cache miss
+        if: matrix.suite == 'PDF' && steps.converter.outputs.cache-hit != 'true'
+        run: docker save -o /tmp/redline-pdf.tar redline-pdf
+      - uses: actions/cache/save@v4
+        if: matrix.suite == 'PDF' && steps.converter.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/redline-pdf.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Run converter integration tests
+        if: matrix.suite == 'PDF'
+        env:
+          REDLINE_USE_PREBUILT_IMAGE: '1'
+        run: npm run test:pdf
+
+      - uses: actions/cache@v4
+        if: matrix.suite == 'Chromium'
         with:
           path: .cache/ocr-models
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
-
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
+        if: matrix.suite == 'Chromium'
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Download PDF converter image artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: redline-pdf-image
-          path: /tmp
-
-      - name: Load PDF converter image into Docker
-        run: gunzip -c /tmp/redline-pdf.tar.gz | docker load && rm -f /tmp/redline-pdf.tar.gz
-
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-
-      - name: Run Word and large-document E2E tests (shard ${{ matrix.shard }}/3)
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install and smoke-test Chromium
+        if: matrix.suite == 'Chromium'
+        run: |
+          npx playwright install --only-shell chromium
+          smoke() { node --input-type=module -e 'import {chromium} from "playwright"; const b = await chromium.launch(); await b.close()'; }
+          if ! smoke; then
+            npx playwright install-deps chromium
+            smoke
+          fi
+      - name: Run all discovered Playwright tests across shards
+        if: matrix.suite == 'Chromium'
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
-        run: npx playwright test tests/e2e/compare.spec.ts tests/e2e/large-document.spec.ts --workers=1 --shard=${{ matrix.shard }}/3
-
-      - name: Upload Playwright test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
+          SHARD: ${{ matrix.shard }}
+        run: npx playwright test --workers=2 --shard="$SHARD"
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.suite == 'Chromium'
         with:
-          name: playwright-word-shard-${{ matrix.shard }}
+          name: playwright-${{ strategy.job-index }}
           path: test-results/
           retention-days: 3
           if-no-files-found: ignore

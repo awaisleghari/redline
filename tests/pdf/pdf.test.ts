@@ -25,6 +25,26 @@ async function staticRedline(original: Uint8Array, modified: Uint8Array): Promis
   return (await makeStaticRedline(await produceTrackedChanges(original, modified), original, COVER)).docx;
 }
 
+// Produce redlines serially (one shared Docxodus runtime). Keep at most
+// two conversions in flight, matching the converter's two slots. Drain
+// both before leaving a batch, even when a conversion fails.
+async function* convertedPairs<T extends { original: Uint8Array; modified: Uint8Array }>(documents: T[]) {
+  for (let i = 0; i < documents.length; i += 2) {
+    const batch = [];
+    for (const pair of documents.slice(i, i + 2)) {
+      const redline = await staticRedline(pair.original, pair.modified);
+      batch.push({ pair, redline });
+    }
+    const results = await Promise.allSettled(batch.map(async ({ pair, redline }) => ({
+      pair, redline, pdf: await convertToPdf(redline),
+    })));
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+      yield result.value;
+    }
+  }
+}
+
 beforeAll(async () => {
   await initialize();
 });
@@ -38,9 +58,7 @@ describe("the check the page runs (OnlyOffice): all of the redline's text and ch
       { id: 'the 100-page contract', ...(await buildLargeContract()) },
     ];
     const failures: string[] = [];
-    for (const pair of documents) {
-      const redline = await staticRedline(pair.original, pair.modified);
-      const pdf = await convertToPdf(redline);
+    for await (const { pair, redline, pdf } of convertedPairs(documents)) {
       expect(new TextDecoder().decode(pdf.subarray(0, 5)), pair.id).toBe('%PDF-');
       expect(new TextDecoder('latin1').decode(pdf), pair.id).toContain('ONLYOFFICE');
       const report = await checkPdfComplete({ staticRedline: redline, pdf });
@@ -437,9 +455,7 @@ describe('the changed-pages PDF, cut from OnlyOffice PDFs', () => {
     ];
     const failures: string[] = [];
     let cutShorter = 0;
-    for (const pair of documents) {
-      const redline = await staticRedline(pair.original, pair.modified);
-      const pdf = await convertToPdf(redline);
+    for await (const { pair, redline, pdf } of convertedPairs(documents)) {
       const made = await makeChangedPagesPdf(pdf, redline);
       const report = await checkChangedPages({ staticRedline: redline, pdf, changedPages: made.pdf });
       for (const check of report.checks) if (!check.passed) failures.push(`${pair.id}: ${check.id}: ${check.failure?.message}`);
