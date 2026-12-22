@@ -113,6 +113,7 @@ export default defineConfig({
         index: 'index.html',
         app: 'app.html',
         docs: 'docs.html',
+        'not-found': '404.html',
         addin: 'addin/index.html',
         addinDialog: 'addin/dialog.html',
       },

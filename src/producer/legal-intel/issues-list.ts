@@ -7,6 +7,7 @@
  * (skipping punctuation, whitespace, and capitalization-only edits).
  */
 import { annotateClauseLabels, projectBlockText } from './context';
+import { withOriginalNumbers } from './original-numbers';
 import type { FigureCategory, IntelSpan, LegalInsightsDoc, LegalInsightsReport } from './types';
 
 export type IssuesListFilter = 'all' | 'material';
@@ -79,8 +80,11 @@ function stripPunctAndSpaces(text: string): string {
   return text.replace(/[^\p{L}\p{N}\p{Sc}\p{Sm}%‰§°-]+/gu, '').toLowerCase();
 }
 
+/** The numbers of a text as they are written: "1.5" and "15" are two numbers, not one with a full stop more. */
+const numbersIn = (text: string): string => (text.match(/\p{N}+(?:[.,:/]\p{N}+)*/gu) ?? []).join(' ');
+
 function isMinorOnlyChange(originalText: string, modifiedText: string): boolean {
-  return stripPunctAndSpaces(originalText) === stripPunctAndSpaces(modifiedText);
+  return numbersIn(originalText) === numbersIn(modifiedText) && stripPunctAndSpaces(originalText) === stripPunctAndSpaces(modifiedText);
 }
 
 function joinWithBreak(existing: string, next: string): string {
@@ -99,7 +103,7 @@ export function buildIssuesList(
   opts: IssuesListOptions = {},
 ): IssuesListSummary {
   const filter: IssuesListFilter = opts.filter ?? 'all';
-  const annotated = annotateClauseLabels(doc.blocks);
+  const annotated = annotateClauseLabels(withOriginalNumbers(doc.blocks));
 
   // Build quick lookup sets keyed by blockIndex for PR 1 findings.
   const tagsByBlock = new Map<number, Set<IssuesListTag>>();
@@ -142,7 +146,9 @@ export function buildIssuesList(
 
   const groups: RawGroup[] = [];
 
-  for (const block of annotated) {
+  for (const labelled of annotated) {
+    // A number that Word counts itself is no text of the document, so it is not quoted: the clause column names the clause.
+    const block = { ...labelled, spans: labelled.spans.filter((span) => !span.isAutoNumber && !span.isOldNumber) };
     const proj = projectBlockText(block);
     if (!proj.hasChange) continue;
 
@@ -156,7 +162,11 @@ export function buildIssuesList(
     const blockMinor = isMinorOnlyChange(origTrim, modTrim);
 
     const prev = groups[groups.length - 1];
-    const shouldMerge = !!prev && prev.clauseLabel === clauseLabel;
+    // Words that only moved within a clause are cut in one row and added in another: in a single row they would look unchanged.
+    const shouldMerge =
+      !!prev &&
+      prev.clauseLabel === clauseLabel &&
+      joinWithBreak(prev.originalText, origTrim) !== joinWithBreak(prev.modifiedText, modTrim);
 
     if (shouldMerge) {
       prev.endPage = Math.max(prev.endPage, block.page);

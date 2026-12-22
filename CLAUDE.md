@@ -47,4 +47,5 @@ Things only a lawyer's eye can judge (does the redline look right in Word, is th
 - Never weaken a Checker test or remove a broken-output case to make something pass. If the Checker and Producer disagree, find which is wrong and fix that one.
 - The independent review you run at the end of each stage is a development step. It does not replace the Checker inside the product.
 - Documents are confidential. Nothing is sent anywhere except the PDF step described in `PLAN.md`, and nothing about document contents is logged.
+- Anything visible follows `docs/design/`. New elements follow `docs/design/3-styling-anything-new.md`.
 - Keep this file short. Details belong in `PLAN.md`.

@@ -1,10 +1,13 @@
-// Renders share-image.html to public/share-image.jpg (the link-preview picture). Run: npm run make:share-image
+// Takes the link-preview picture (public/share-image.jpg, 1200 x 630) from the real landing page.
+// Run `npm run build && npm run preview` in one window, then `npm run make:share-image` in another.
 import { chromium } from 'playwright';
 import { fileURLToPath } from 'node:url';
-const here = (name) => fileURLToPath(new URL(name, import.meta.url));
-const browser = await chromium.launch();
+const site = process.env.SITE ?? 'http://localhost:4173';
+const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
-await page.goto(`file://${here('share-image.html')}`);
-await page.evaluate(() => document.fonts.ready);
-await page.screenshot({ path: here('../../public/share-image.jpg'), type: 'jpeg', quality: 88 });
+await page.goto(site);
+await page.addStyleTag({ content: '.land-bar, .land-actions { display: none !important } #open-words h1 { font-size: 84px } #open-words p { font-size: 24px } #open-words .rl-home { margin: 0 0 26px } #open-words .rl-home img { height: 44px; margin: 0 auto }' });
+await page.evaluate(() => document.getElementById('open-words').prepend(document.querySelector('.rl-home')));
+await page.waitForTimeout(4500);
+await page.screenshot({ path: fileURLToPath(new URL('../../public/share-image.jpg', import.meta.url)), type: 'jpeg', quality: 90 });
 await browser.close();

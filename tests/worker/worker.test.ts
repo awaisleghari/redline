@@ -61,7 +61,7 @@ describe('the site, as Cloudflare serves it', () => {
     expect(engine.headers.get('Cache-Control')).toContain('max-age=0');
     expect(engine.headers.get('Cache-Control')).toContain('must-revalidate');
     await engine.arrayBuffer();
-    const font = await fetch(`${WORKER_URL}/fonts/Geist-Regular.woff2`);
+    const font = await fetch(`${WORKER_URL}/fonts/MonaSans-Variable.woff2`);
     expect(font.status).toBe(200);
     expect(font.headers.get('Cache-Control')).toContain('immutable');
     await font.arrayBuffer();

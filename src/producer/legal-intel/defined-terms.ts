@@ -308,6 +308,7 @@ export function extractDefinedTermRipples(blocks: IntelBlock[]): DefinedTermRipp
       // Never count the definition's own block as a ripple usage.
       if (bi === def.block.index) continue;
       const targetBlock = blocks[bi]!;
+      if (targetBlock.kind === 'contents') continue;
       const targetProj = projections[bi]!;
       const text = targetProj.modifiedText;
       if (!text) continue;

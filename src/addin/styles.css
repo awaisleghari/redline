@@ -7,7 +7,7 @@
   margin: 0;
   background: #0A0B0D;
   color: #F4F4F2;
-  font-family: 'Geist', system-ui, sans-serif;
+  font-family: var(--rl-sans, system-ui, sans-serif);
   font-size: 13px;
   line-height: 1.45;
 }
@@ -549,7 +549,7 @@
 }
 
 .rl-dialog-counter {
-  font-family: 'Geist Mono', ui-monospace, monospace;
+  font-family: ui-monospace, monospace;
   font-size: 11px;
   color: #C9CCD1;
   padding: 0 6px;
@@ -701,7 +701,7 @@
 .rl-pdf-spread-single { grid-template-columns: calc(740px * var(--rl-orig-zoom, 1)); }
 .rl-pdf-spread-dual { grid-template-columns: repeat(2, calc(435px * var(--rl-orig-zoom, 1))); }
 .rl-pdf-tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.rl-pdf-caption { font-size: 11px; letter-spacing: 0.04em; color: #8B9099; font-family: 'Geist', system-ui, sans-serif; }
+.rl-pdf-caption { font-size: 11px; letter-spacing: 0.04em; color: #8B9099; font-family: var(--rl-sans, system-ui, sans-serif); }
 .rl-pdf-pagebox { position: relative; width: 100%; background: #FFFFFF; border-radius: 2px; box-shadow: 0 1px 2px rgba(0,0,0,0.3), 0 14px 40px rgba(0,0,0,0.34); overflow: hidden; }
 .rl-pdf-canvasslot { width: 100%; height: 100%; display: block; }
 .rl-pdf-canvas { display: block; width: 100%; height: auto; }
@@ -728,7 +728,7 @@
 .rl-hl-mvf-caret::after { border-bottom-color: #007A33; }
 .rl-hl.rl-cur { box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.95); outline: 2px solid #F5B841; }
 .rl-pdf-placeholder { padding: 48px 18px; border-radius: 6px; border: 1px dashed rgba(139,144,153,0.4); background: rgba(19, 20, 24, 0.65); color: #8B9099; font-size: 13px; text-align: center; }
-.rl-orig-gap { box-sizing: border-box; width: min(100%, 520px); margin: 4px auto; padding: 9px 16px; border: 1px dashed rgba(139,144,153,0.5); border-radius: 8px; font: 400 12px/1.6 'Geist', system-ui, sans-serif; color: #8B9099; text-align: center; }
+.rl-orig-gap { box-sizing: border-box; width: min(100%, 520px); margin: 4px auto; padding: 9px 16px; border: 1px dashed rgba(139,144,153,0.5); border-radius: 8px; font: 400 12px/1.6 var(--rl-sans, system-ui, sans-serif); color: #8B9099; text-align: center; }
 
 @media (max-width: 960px) {
   .rl-pdf-spread-single, .rl-pdf-spread-dual { grid-template-columns: calc(min(640px, 92vw) * var(--rl-orig-zoom, 1)); }

@@ -8,6 +8,8 @@ import { defineConfig, devices } from '@playwright/test';
 // (Docker is still needed: a few tests make deliberately wrong PDFs locally.)
 const target = process.env.REDLINE_URL?.replace(/\/+$/, '');
 
+const site = target ?? 'http://localhost:4173';
+
 // Complementary filters use the same tag. New untagged tests always get
 // a converter. Local runs without a partition still exercise the full suite.
 const partition = process.env.REDLINE_E2E_PARTITION;
@@ -30,7 +32,9 @@ export default defineConfig({
   retries: 0,
   reporter: [['list']],
   use: {
-    baseURL: target ?? 'http://localhost:4173',
+    baseURL: site,
+    // These tests are about the document itself, so they start in the Page view. The room, the list and the panel are in room.spec.ts.
+    storageState: { cookies: [], origins: [{ origin: new URL(site).origin, localStorage: [{ name: 'redline.view', value: 'page' }] }] },
     trace: 'off',
     // Where this machine reaches the internet through a proxy, the browser must be told (it does not read HTTPS_PROXY).
     proxy: target && !/\/\/(localhost|127\.0\.0\.1)[:/]?/.test(target) && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined,

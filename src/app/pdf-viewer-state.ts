@@ -280,3 +280,35 @@ export function buildOriginalViewPlan(
     stops: rawStops.map((s, idx) => ({ ...s, id: idx + 1 })),
   };
 }
+
+/**
+ * Which stop on the original pages shows which change of the flowing redline. The two number their stops separately:
+ * the redline in reading order, the original pages from the top of each page down, and a change that runs over two
+ * pages stops on both. Both name a stop by the words it holds and keep the order of the comparison, so the changes with
+ * the same words are matched in that order. Where the two do not hold the same number of them, nothing is claimed.
+ */
+export function linkStops(
+  flowing: ReadonlyArray<{ stop: number; label: string }>,
+  original: ReadonlyArray<OriginalStop>,
+): { toOriginal: Map<number, number>; toFlowing: Map<number, number> } {
+  const toOriginal = new Map<number, number>();
+  const toFlowing = new Map<number, number>();
+  const hunksByLabel = new Map<string, Set<number>>();
+  for (const stop of original) {
+    if (stop.hunkIndex === undefined) continue;
+    hunksByLabel.set(stop.label, (hunksByLabel.get(stop.label) ?? new Set()).add(stop.hunkIndex));
+  }
+  for (const [label, found] of hunksByLabel) {
+    const hunks = [...found].sort((a, b) => a - b);
+    const changes = flowing.filter((one) => one.label === label).sort((a, b) => a.stop - b.stop);
+    if (changes.length !== hunks.length) continue;
+    changes.forEach(({ stop: change }, i) => {
+      for (const stop of original) {
+        if (stop.hunkIndex !== hunks[i]) continue;
+        toFlowing.set(stop.id, change);
+        if (!toOriginal.has(change)) toOriginal.set(change, stop.id);
+      }
+    });
+  }
+  return { toOriginal, toFlowing };
+}

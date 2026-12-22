@@ -42,7 +42,8 @@ function needsPdfLeadingSpace(
   const first = nextText[0]!;
   if (/\s/.test(last) || /\s/.test(first)) return false;
   if (/^[,.;:!?%)\]}\u201D\u2019]/.test(first)) return false;
-  if (/[([{\u201C'\u2018]$/.test(last)) return false;
+  // "$" and "75,000" are read from a PDF as two words, but they are one amount.
+  if (/[([{\u201C'\u2018$\u20AC\u00A3\u00A5\u20B9]$/.test(last)) return false;
   return true;
 }
 
@@ -108,6 +109,7 @@ export function fromPdfCompareOutput(
   };
 
   const pushBlock = (b: RenderedRedlineBlock, isFootnote: boolean): void => {
+    const sourceBlock = `${isFootnote ? 'footnote' : 'body'}-${b.id}`;
     const kind: IntelBlockKind = isFootnote
       ? 'footnote'
       : b.kind === 'Heading'
@@ -130,14 +132,14 @@ export function fromPdfCompareOutput(
         spans.push(...cellRes.spans);
       }
       if (spans.length > 0) {
-        blocks.push({ index: blocks.length, kind, page: rowMappedPage ?? rowPage ?? lastPage, spans });
+        blocks.push({ index: blocks.length, kind, page: rowMappedPage ?? rowPage ?? lastPage, spans, sourceBlock });
       }
       return;
     }
 
     const res = convertHunks(b.hunks);
     if (res.spans.length > 0) {
-      blocks.push({ index: blocks.length, kind, page: res.mappedPage ?? res.page, spans: res.spans });
+      blocks.push({ index: blocks.length, kind, page: res.mappedPage ?? res.page, spans: res.spans, sourceBlock });
     }
   };
 

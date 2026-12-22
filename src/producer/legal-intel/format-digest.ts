@@ -30,6 +30,17 @@ function figureTransition(before: string | null, after: string | null): string {
   return '—';
 }
 
+/** No page is given where none is known (the view then says so in words). */
+const pageNote = (page: number): string => (page > 0 ? ` (p. ${page})` : '');
+const places = (n: number): string => `other place${n === 1 ? '' : 's'}`;
+
+/** The references that no version of the document has a place for are told of, but not as findings about this revision. */
+function unfoundNote(report: LegalInsightsReport): string[] {
+  const n = report.unfoundBefore.length;
+  if (!n) return [];
+  return ['', `${n === 1 ? '1 reference' : `${n} references`} could not be checked and ${n === 1 ? 'is' : 'are'} not listed here: no such clause or schedule was found in either version. ${n === 1 ? 'It' : 'They'} may name a law or another document.`];
+}
+
 function escapeMdCell(value: string): string {
   return value.replace(/\|/g, '\\|');
 }
@@ -39,7 +50,7 @@ function figuresPlainBody(report: LegalInsightsReport): string[] {
     return ['No dollar amounts, percentages, deadlines, dates, or financial ratios were changed in this redline.'];
   }
   return report.figures.map(
-    (f) => `• [${CATEGORY_LABEL[f.category]}] ${f.clauseLabel} (p. ${f.page}): ${figureTransition(f.before, f.after)}`,
+    (f) => `• [${CATEGORY_LABEL[f.category]}] ${f.clauseLabel}${pageNote(f.page)}: ${figureTransition(f.before, f.after)}`,
   );
 }
 
@@ -52,7 +63,7 @@ function figuresMarkdownBody(report: LegalInsightsReport): string[] {
     '|---|---:|---|---|---|',
     ...report.figures.map(
       (f) =>
-        `| ${escapeMdCell(f.clauseLabel)} | ${f.page} | ${CATEGORY_LABEL[f.category]} | ${escapeMdCell(f.before ?? '—')} | ${escapeMdCell(f.after ?? '—')} |`,
+        `| ${escapeMdCell(f.clauseLabel)} | ${f.page > 0 ? f.page : '—'} | ${CATEGORY_LABEL[f.category]} | ${escapeMdCell(f.before ?? '—')} | ${escapeMdCell(f.after ?? '—')} |`,
     ),
   ];
 }
@@ -69,7 +80,7 @@ export function formatFullInsightsPlainText(report: LegalInsightsReport): string
   const lines = headerLines(report, 'Redline — Legal Insights Brief');
   if (report.counts.total === 0) {
     lines.push('', 'No findings were flagged across Figures & Dates, Defined Terms, or Cross-References.');
-    return lines.join('\n');
+    return [...lines, ...unfoundNote(report)].join('\n');
   }
 
   lines.push('', 'Figures & Dates Digest', ...figuresPlainBody(report));
@@ -77,9 +88,9 @@ export function formatFullInsightsPlainText(report: LegalInsightsReport): string
   if (report.definedTerms.length > 0) {
     lines.push('', 'Defined-Term Ripples');
     for (const t of report.definedTerms) {
-      const clauseCount = t.usages.length;
+      const usedIn = t.usages.length;
       lines.push(
-        `• "${t.term}" (${t.status}) — ${t.definitionClauseLabel} (p. ${t.definitionPage}); used in ${clauseCount} other clause${clauseCount === 1 ? '' : 's'}`,
+        `• "${t.term}" (${t.status}) — ${t.definitionClauseLabel}${pageNote(t.definitionPage)}; used in ${usedIn} ${places(usedIn)}`,
       );
     }
   }
@@ -88,18 +99,18 @@ export function formatFullInsightsPlainText(report: LegalInsightsReport): string
     lines.push('', 'Cross-Reference & Schedule Audit');
     for (const x of report.crossRefs) {
       const sev = x.severity === 'error' ? 'ERROR' : 'WARNING';
-      lines.push(`• [${sev}] ${x.referenceText} — ${x.clauseLabel} (p. ${x.page}): ${x.reason}`);
+      lines.push(`• [${sev}] ${x.referenceText} — ${x.clauseLabel}${pageNote(x.page)}: ${x.reason}`);
     }
   }
 
-  return lines.join('\n');
+  return [...lines, ...unfoundNote(report)].join('\n');
 }
 
 export function formatFullInsightsMarkdown(report: LegalInsightsReport): string {
   const lines = headerLines(report, '# Redline — Legal Insights Brief');
   if (report.counts.total === 0) {
     lines.push('', '_No findings were flagged across Figures & Dates, Defined Terms, or Cross-References._');
-    return lines.join('\n');
+    return [...lines, ...unfoundNote(report)].join('\n');
   }
 
   lines.push('', '## Figures & Dates Digest', '', ...figuresMarkdownBody(report));
@@ -107,9 +118,9 @@ export function formatFullInsightsMarkdown(report: LegalInsightsReport): string 
   if (report.definedTerms.length > 0) {
     lines.push('', '## Defined-Term Ripples', '');
     for (const t of report.definedTerms) {
-      const clauseCount = t.usages.length;
+      const usedIn = t.usages.length;
       lines.push(
-        `- **"${t.term}"** (${t.status}) — ${t.definitionClauseLabel} (p. ${t.definitionPage}); used in **${clauseCount}** other clause${clauseCount === 1 ? '' : 's'}`,
+        `- **"${t.term}"** (${t.status}) — ${t.definitionClauseLabel}${pageNote(t.definitionPage)}; used in **${usedIn}** ${places(usedIn)}`,
       );
     }
   }
@@ -118,9 +129,9 @@ export function formatFullInsightsMarkdown(report: LegalInsightsReport): string 
     lines.push('', '## Cross-Reference & Schedule Audit', '');
     for (const x of report.crossRefs) {
       const badge = x.severity === 'error' ? 'ERROR' : 'WARNING';
-      lines.push(`- **[${badge}]** ${x.referenceText} — ${x.clauseLabel} (p. ${x.page}): ${x.reason}`);
+      lines.push(`- **[${badge}]** ${x.referenceText} — ${x.clauseLabel}${pageNote(x.page)}: ${x.reason}`);
     }
   }
 
-  return lines.join('\n');
+  return [...lines, ...unfoundNote(report)].join('\n');
 }

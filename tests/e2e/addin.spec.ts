@@ -60,6 +60,9 @@ async function buildDocxWithMetadata(): Promise<Buffer> {
 }
 
 test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () => {
+  // Override playwright.config.ts's default `redline.view` seed so we verify the Add-In writes nothing to browser storage.
+  test.use({ storageState: { cookies: [], origins: [] } });
+
   test('standalone 320px Task Pane runs Word↔Word comparison, shows Summary/Checks/Insights, exports CSV, and persists nothing', async ({ page }) => {
     const errors = watchErrors(page);
     await stubOfficeCdn(page);
@@ -105,11 +108,11 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
     expect(download.suggestedFilename()).toBe('redline-issues-list.csv');
 
     // Zero document persistence in browser storage
-    const storageCounts = await page.evaluate(() => ({
-      local: window.localStorage.length,
-      session: window.sessionStorage.length,
+    const storageEntries = await page.evaluate(() => ({
+      local: Object.fromEntries(Object.entries(window.localStorage)),
+      session: Object.fromEntries(Object.entries(window.sessionStorage)),
     }));
-    expect(storageCounts).toEqual({ local: 0, session: 0 });
+    expect(storageEntries).toEqual({ local: {}, session: {} });
     expect(errors).toEqual([]);
   });
 
