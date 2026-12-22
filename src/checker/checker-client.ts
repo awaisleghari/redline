@@ -4,6 +4,7 @@ import type {
   ChangedPagesCheckInput,
   CheckInput,
   CheckReport,
+  IssuesListCheckInput,
   PdfCheckInput,
   PdfCompareCheckInput,
   StaticCheckInput,
@@ -14,6 +15,7 @@ import type {
   CheckRequest,
   CheckResponse,
   CheckerWorkerRequest,
+  IssuesListCheckRequest,
   PdfCheckRequest,
   PdfCompareCheckRequest,
 } from './protocol';
@@ -150,6 +152,23 @@ export class CheckerClient {
       expectedVisualCount: input.expectedVisualCount,
     };
     return this.sendRequest(request, [request.targetPdf, request.annotatedPdf]);
+  }
+
+  /** Independent check of Issues List DOCX and/or CSV exports against the verified static redline. */
+  async checkIssuesList(input: IssuesListCheckInput): Promise<CheckReport> {
+    const request: IssuesListCheckRequest = {
+      type: 'check-issues-list',
+      id: this.nextId++,
+      staticRedlineDocx: copy(input.staticRedlineDocx),
+      originalName: input.originalName,
+      modifiedName: input.modifiedName,
+      issuesListDocx: input.issuesListDocx ? copy(input.issuesListDocx) : undefined,
+      issuesListCsv: input.issuesListCsv ? copy(input.issuesListCsv) : undefined,
+    };
+    const transfer: Transferable[] = [request.staticRedlineDocx];
+    if (request.issuesListDocx) transfer.push(request.issuesListDocx);
+    if (request.issuesListCsv) transfer.push(request.issuesListCsv);
+    return this.sendRequest(request, transfer);
   }
 
   terminate(): void {

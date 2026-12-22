@@ -19,6 +19,12 @@ import { fileURLToPath } from 'node:url';
 import { compareDocuments, initialize } from 'docxodus/core';
 import { unzip, zip } from '../src/common/zip';
 import { buildStaticRedlineDocx } from '../src/producer/local-exporters';
+import {
+  analyzeLegalInsights,
+  buildIssuesList,
+  buildIssuesListDocx,
+  fromPdfCompareOutput,
+} from '../src/producer/legal-intel';
 import { makeStaticRedline } from '../src/producer/make-static-redline';
 import type { PdfCompareOutput } from '../src/producer/pdf-protocol';
 import { REVISION_AUTHOR } from '../src/producer/protocol';
@@ -165,12 +171,20 @@ try {
     const staticRedline = await makeStaticRedline(tracked, pair.original, { originalName: 'original.docx', modifiedName: 'modified.docx', comparedAt: '23 November 2026 at 14:05 (UTC+00:00)' });
     writeFileSync(join(folder, `${pair.id}.output-static.docx`), staticRedline.docx);
   }
-  const phase1Static = await buildStaticRedlineDocx(samplePhase1Diff(), {
+  const phase1Diff = samplePhase1Diff();
+  const phase1Meta = {
     originalName: 'original.pdf',
     modifiedName: 'modified.pdf',
     comparedAt: '14 December 2026 at 19:30 (UTC+00:00)',
-  });
+  };
+  const phase1Static = await buildStaticRedlineDocx(phase1Diff, phase1Meta);
   writeFileSync(join(folder, 'phase1-local-static.output-static.docx'), phase1Static);
+
+  const insightsDoc = fromPdfCompareOutput(phase1Diff, { meta: { ...phase1Meta, pairKind: 'pdf-pdf' } });
+  const insightsReport = analyzeLegalInsights(insightsDoc);
+  const issuesSummary = buildIssuesList(insightsDoc, insightsReport, { filter: 'all', meta: insightsDoc.meta });
+  const issuesListDocx = await buildIssuesListDocx(issuesSummary);
+  writeFileSync(join(folder, 'pillar1-issues-list.output-issues-list.docx'), issuesListDocx);
 
   // The validator must have teeth: one deliberately schema-invalid file (an
   // element Word does not define, inside a run) has to be reported as invalid.
@@ -191,9 +205,9 @@ try {
   const lines = run.stdout.split('\n');
   const verdicts = lines.filter((line) => /^(VALID  |INVALID) /.test(line));
   const control = verdicts.filter((line) => line.includes('zz-control.'));
-  if (verdicts.length !== pairs.length * 4 + 2 || control.length !== 1) {
+  if (verdicts.length !== pairs.length * 4 + 3 || control.length !== 1) {
     console.error(run.stdout, run.stderr);
-    console.error(`schema-check: expected ${pairs.length * 4 + 2} verdicts, got ${verdicts.length}`);
+    console.error(`schema-check: expected ${pairs.length * 4 + 3} verdicts, got ${verdicts.length}`);
     process.exit(2);
   }
   if (!control[0]!.startsWith('INVALID')) {
@@ -204,7 +218,7 @@ try {
   const invalidOutputs = verdicts.filter((line) => line.startsWith('INVALID') && line.includes('.output-'));
   const invalidUploads = verdicts.filter((line) => line.startsWith('INVALID') && line.includes('.upload-'));
   if (invalidOutputs.length > 0 || invalidUploads.length > 0) console.log(run.stdout);
-  console.log(`schema-check: ${verdicts.length} files validated with the Open XML SDK: ${pairs.length * 2 + 1} outputs (including Phase 1 local static redline), ${pairs.length * 2} uploads.`);
+  console.log(`schema-check: ${verdicts.length} files validated with the Open XML SDK: ${pairs.length * 2 + 2} outputs (including Phase 1 local static redline and Pillar 1 Issues List), ${pairs.length * 2} uploads.`);
   if (invalidUploads.length > 0) console.log(`schema-check: note: ${invalidUploads.length} generated upload(s) are themselves invalid (a test-fixture matter, not an output failure).`);
   if (invalidOutputs.length > 0) {
     console.error(`schema-check: FAILED: ${invalidOutputs.length} output(s) do not validate.`);
