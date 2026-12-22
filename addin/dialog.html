@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Isolated Office Add-In CSP: allows only Microsoft's hosted office.js in addition to self. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://appsforoffice.microsoft.com; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' https://appsforoffice.microsoft.com ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <title>redline — Viewer Dialog</title>
+    <link rel="icon" href="/redline-favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/addin/styles.css" />
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  </head>
+  <body class="rl-addin-body">
+    <div class="rl-dialog-shell">
+      <header class="rl-dialog-topbar">
+        <div class="rl-dialog-titlewrap">
+          <img src="/brand/redline-mark-for-dark-ui.svg" alt="redline" width="20" height="20" />
+          <span class="rl-dialog-title" id="dialog-title">Loading redline…</span>
+        </div>
+
+        <div class="rl-dialog-controls" id="dialog-controls" hidden>
+          <div class="rl-dialog-group" id="dialog-mode-switch" role="group" aria-label="View mode" hidden>
+            <button class="rl-btn rl-dialog-seg" id="dlg-view-flowing" type="button" aria-pressed="true">Flowing</button>
+            <button class="rl-btn rl-dialog-seg" id="dlg-view-original" type="button" aria-pressed="false">Original pages</button>
+          </div>
+
+          <div class="rl-dialog-group" role="group" aria-label="Pages shown">
+            <button class="rl-btn rl-dialog-seg" id="dlg-pages-all" type="button" aria-pressed="true">All pages</button>
+            <button class="rl-btn rl-dialog-seg" id="dlg-pages-changed" type="button" aria-pressed="false">Changed pages</button>
+          </div>
+
+          <div class="rl-dialog-group" role="group" aria-label="Page theme">
+            <button class="rl-btn rl-dialog-seg" id="dlg-page-light" type="button" aria-pressed="true">Light</button>
+            <button class="rl-btn rl-dialog-seg" id="dlg-page-dark" type="button" aria-pressed="false">Dark</button>
+          </div>
+
+          <div class="rl-dialog-group" role="group" aria-label="Zoom">
+            <button class="rl-btn rl-dialog-seg" id="dlg-zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button class="rl-btn rl-dialog-seg" id="dlg-zoom-reset" type="button" aria-label="Reset zoom">100%</button>
+            <button class="rl-btn rl-dialog-seg" id="dlg-zoom-in" type="button" aria-label="Zoom in">+</button>
+          </div>
+
+          <div class="rl-dialog-group" role="group" aria-label="Change navigation">
+            <span class="rl-dialog-counter" id="dlg-counter" aria-live="polite">0 / 0</span>
+            <button class="rl-btn rl-dialog-seg" id="dlg-prev" type="button" aria-label="Previous change">↑</button>
+            <button class="rl-btn rl-dialog-seg" id="dlg-next" type="button" aria-label="Next change">↓</button>
+          </div>
+
+          <button class="rl-btn rl-addin-outline rl-dialog-btn" id="dlg-insights-toggle" type="button" aria-expanded="false" aria-controls="dlg-insights-drawer">Insights</button>
+          <button class="rl-btn rl-addin-primary rl-dialog-btn" id="dlg-open-word" type="button" hidden>Open in Word</button>
+
+          <div class="rl-dialog-exportwrap">
+            <button class="rl-btn rl-addin-outline rl-dialog-btn" id="dlg-export-toggle" type="button" aria-expanded="false" aria-controls="dlg-export-menu">Export ▾</button>
+            <div class="rl-dialog-menu" id="dlg-export-menu" hidden>
+              <button class="rl-btn rl-dialog-menuitem" id="dlg-exp-static" type="button" hidden>Static Redline (.docx)</button>
+              <button class="rl-btn rl-dialog-menuitem" id="dlg-exp-tracked" type="button" hidden>Tracked Changes (.docx)</button>
+              <button class="rl-btn rl-dialog-menuitem" id="dlg-exp-pdf" type="button" hidden>Flowing Redline (.pdf)</button>
+              <button class="rl-btn rl-dialog-menuitem" id="dlg-exp-issues-docx" type="button" hidden>Issues List (.docx)</button>
+              <button class="rl-btn rl-dialog-menuitem" id="dlg-exp-issues-csv" type="button" hidden>Issues List (.csv)</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="rl-dialog-status" id="dialog-status" role="status" aria-live="polite" hidden></div>
+
+      <div class="rl-dialog-body">
+        <main class="rl-dialog-viewer rl-scroll" id="dialog-viewer" tabindex="0" aria-label="Redline viewer">
+          <p class="rl-dialog-empty" id="dialog-empty">Waiting for comparison data from the Redline task pane…</p>
+          <div class="rl-dialog-notice" id="dialog-banner" hidden></div>
+          <div id="dialog-doc"></div>
+          <div class="rl-orig-host" id="dialog-original-host" hidden></div>
+        </main>
+
+        <aside class="rl-dialog-drawer rl-scroll" id="dlg-insights-drawer" aria-label="Legal Insights" hidden>
+          <div class="rl-dialog-drawer-head">
+            <h2>Legal Insights</h2>
+            <button class="rl-btn rl-ghost rl-addin-iconbtn" id="dlg-insights-close" type="button" aria-label="Close Insights drawer">✕</button>
+          </div>
+          <div id="dlg-insights-content">
+            <p class="rl-addin-micro">Analyzing findings…</p>
+          </div>
+        </aside>
+      </div>
+    </div>
+    <script type="module" src="/src/addin/dialog.ts"></script>
+  </body>
+</html>

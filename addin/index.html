@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Isolated Office Add-In CSP: allows only Microsoft's hosted office.js in addition to self. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://appsforoffice.microsoft.com; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' https://appsforoffice.microsoft.com ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    />
+    <title>redline — Word Add-In</title>
+    <link rel="icon" href="/redline-favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/addin/styles.css" />
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  </head>
+  <body class="rl-addin-body">
+    <div class="rl-addin-shell" id="addin-shell">
+      <header class="rl-addin-header">
+        <a class="rl-home" href="/" target="_blank" rel="noopener" aria-label="redline home">
+          <img src="/brand/redline-logo-for-dark-ui.svg" alt="redline" width="96" height="20" />
+        </a>
+        <div class="rl-addin-header-right">
+          <span class="rl-addin-badge" id="host-badge">Browser Preview</span>
+          <button class="rl-btn rl-ghost rl-addin-iconbtn" id="addin-reset" type="button" aria-label="Start a new comparison" title="New comparison">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"></path></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Active Word Document bar (shown when hosted in Microsoft Word) -->
+      <section class="rl-addin-wordbar" id="word-bar" hidden aria-label="Active Word document">
+        <div class="rl-addin-wordbar-row">
+          <span class="rl-addin-wordbar-label">Active Word document</span>
+          <button class="rl-btn rl-ghost rl-addin-linkbtn" id="word-refresh" type="button">Refresh</button>
+        </div>
+        <p class="rl-addin-wordbar-status" id="word-status"></p>
+      </section>
+
+      <!-- Document slots -->
+      <section class="rl-addin-slots" aria-label="Documents to compare">
+        <div class="rl-addin-slotwrap" data-role="original">
+          <input class="sr-only" id="addin-original" type="file" accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" aria-label="Original document" />
+          <button class="rl-btn rl-addin-slot" id="pick-original" type="button">
+            <span class="rl-addin-dot rl-addin-dot-red" aria-hidden="true"></span>
+            <span class="rl-addin-slottext">
+              <span class="rl-addin-slottitle" id="title-original">Original</span>
+              <span class="rl-addin-slothint" id="hint-original">Pick or drop earlier .docx or .pdf</span>
+            </span>
+          </button>
+          <p class="rl-addin-error" id="error-original" role="alert" hidden></p>
+        </div>
+
+        <div class="rl-addin-swaprow">
+          <button class="rl-btn rl-ghost rl-addin-swapbtn" id="addin-swap" type="button" disabled aria-label="Swap Original and Modified documents">
+            ⇅ Swap Original &amp; Modified
+          </button>
+        </div>
+
+        <div class="rl-addin-slotwrap" data-role="modified">
+          <input class="sr-only" id="addin-modified" type="file" accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" aria-label="Modified document" />
+          <button class="rl-btn rl-addin-slot" id="pick-modified" type="button">
+            <span class="rl-addin-dot rl-addin-dot-blue" aria-hidden="true"></span>
+            <span class="rl-addin-slottext">
+              <span class="rl-addin-slottitle" id="title-modified">Modified</span>
+              <span class="rl-addin-slothint" id="hint-modified">Pick or drop later .docx or .pdf</span>
+            </span>
+          </button>
+          <p class="rl-addin-error" id="error-modified" role="alert" hidden></p>
+        </div>
+
+        <button class="rl-btn rl-addin-primary" id="addin-compare" type="button" disabled>
+          <span class="rl-spin" id="compare-spinner" aria-hidden="true" hidden></span>
+          <span id="compare-label">Create Redline</span>
+        </button>
+
+        <div class="rl-addin-progress" id="compare-progress" hidden>
+          <p class="rl-addin-progress-text" id="compare-progress-text"></p>
+          <button class="rl-btn rl-addin-outline" id="compare-cancel" type="button" hidden>Cancel</button>
+        </div>
+
+        <p class="rl-addin-error" id="flow-error" role="alert" hidden></p>
+        <p class="rl-addin-notice" id="tracked-notice" role="status" hidden></p>
+      </section>
+
+      <!-- Compact Results Tabs -->
+      <section class="rl-addin-results" id="results-section" hidden aria-label="Comparison results">
+        <div class="rl-addin-tabs" role="tablist" aria-label="Result sections">
+          <button class="rl-btn rl-addin-tab" id="tab-btn-summary" type="button" role="tab" aria-selected="true" aria-controls="tab-summary">Summary</button>
+          <button class="rl-btn rl-addin-tab" id="tab-btn-checks" type="button" role="tab" aria-selected="false" aria-controls="tab-checks">Checks</button>
+          <button class="rl-btn rl-addin-tab" id="tab-btn-insights" type="button" role="tab" aria-selected="false" aria-controls="tab-insights">Insights</button>
+        </div>
+
+        <!-- Summary Tab -->
+        <div class="rl-addin-tabpanel" id="tab-summary" role="tabpanel" aria-labelledby="tab-btn-summary">
+          <div class="rl-addin-cards" aria-label="Change counts">
+            <div class="rl-addin-card">
+              <span class="rl-addin-count rl-ins" id="count-ins">0</span>
+              <span class="rl-addin-cardlabel">Inserted</span>
+            </div>
+            <div class="rl-addin-card">
+              <span class="rl-addin-count rl-del" id="count-del">0</span>
+              <span class="rl-addin-cardlabel">Deleted</span>
+            </div>
+            <div class="rl-addin-card">
+              <span class="rl-addin-count rl-mvt" id="count-mov">0</span>
+              <span class="rl-addin-cardlabel">Moved</span>
+            </div>
+            <div class="rl-addin-card">
+              <span class="rl-addin-count" id="count-fmt">0</span>
+              <span class="rl-addin-cardlabel">Formatting</span>
+            </div>
+          </div>
+
+          <p class="rl-addin-verdict" id="summary-verdict"></p>
+
+          <button class="rl-btn rl-addin-primary" id="open-viewer" type="button">Open Redline Viewer</button>
+
+          <div class="rl-addin-wordactions" id="word-open-actions" hidden>
+            <button class="rl-btn rl-addin-outline" id="open-static-in-word" type="button" hidden>Open Static Redline in Word</button>
+            <button class="rl-btn rl-addin-outline" id="open-tracked-in-word" type="button" hidden>Open Tracked Changes in Word</button>
+          </div>
+
+          <div class="rl-addin-exports">
+            <h2 class="rl-addin-subhead">Exports</h2>
+            <button class="rl-btn rl-addin-outline" id="export-static" type="button" hidden>Download Static Redline (.docx)</button>
+            <button class="rl-btn rl-addin-outline" id="export-tracked" type="button" hidden>Download Tracked Changes (.docx)</button>
+            <button class="rl-btn rl-addin-outline" id="export-pdf" type="button" hidden>Download PDF</button>
+            <button class="rl-btn rl-addin-outline" id="export-pdf-changed" type="button" hidden>Download Changed-Pages PDF</button>
+            <button class="rl-btn rl-addin-outline" id="export-issues-docx" type="button" hidden>Export Issues List (.docx)</button>
+            <button class="rl-btn rl-addin-outline" id="export-issues-csv" type="button" hidden>Export Issues List (.csv)</button>
+            <p class="rl-addin-micro" id="export-pdf-note"></p>
+            <p class="rl-addin-error" id="export-status" role="status" aria-live="polite" hidden></p>
+          </div>
+        </div>
+
+        <!-- Checks Tab -->
+        <div class="rl-addin-tabpanel rl-addin-checks" id="tab-checks" role="tabpanel" aria-labelledby="tab-btn-checks" hidden>
+          <div id="checks-list"></div>
+          <button class="rl-btn rl-addin-outline" id="download-check-report" type="button" hidden>Download check report (.txt)</button>
+        </div>
+
+        <!-- Insights Tab -->
+        <div class="rl-addin-tabpanel rl-addin-insights" id="tab-insights" role="tabpanel" aria-labelledby="tab-btn-insights" hidden>
+          <div id="insights-content">
+            <p class="rl-addin-micro">Run a comparison to see Legal Insights.</p>
+          </div>
+          <button class="rl-btn rl-addin-outline" id="copy-insights-digest" type="button" hidden>Copy Insights Digest</button>
+          <p class="rl-addin-notice" id="insights-copy-status" role="status" hidden></p>
+        </div>
+      </section>
+
+      <!-- 1-Click Metadata Scrubber -->
+      <section class="rl-addin-scrub" id="scrub-section" aria-label="Metadata Scrubber">
+        <div class="rl-addin-scrub-head">
+          <h2 class="rl-addin-subhead">Metadata Scrubber</h2>
+          <p class="rl-addin-micro">Accepts tracked changes and removes comments, author/company properties, RSIDs, and unbound custom XML. Verified by the independent Checker.</p>
+        </div>
+        <label class="rl-addin-check">
+          <input id="scrub-remove-hidden" type="checkbox" />
+          <span>Also remove hidden text</span>
+        </label>
+        <input class="sr-only" id="scrub-file" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="Choose a Word document to scrub" />
+        <button class="rl-btn rl-addin-outline" id="scrub-run" type="button">Scrub Active Document</button>
+        <div class="rl-addin-scrub-result" id="scrub-result" hidden>
+          <p class="rl-addin-verdict" id="scrub-verdict"></p>
+          <p class="rl-addin-micro" id="scrub-summary"></p>
+          <div class="rl-addin-scrub-actions">
+            <button class="rl-btn rl-addin-primary" id="scrub-open-word" type="button" hidden>Open Scrubbed Copy in Word</button>
+            <button class="rl-btn rl-addin-outline" id="scrub-download" type="button" hidden>Download Clean (.docx)</button>
+          </div>
+        </div>
+        <p class="rl-addin-error" id="scrub-error" role="alert" hidden></p>
+      </section>
+
+      <footer class="rl-addin-foot">
+        <p>Compared locally in your browser. Zero AI. Zero storage. Only Word-to-PDF conversion calls our server (deleted immediately). <a href="https://github.com/awaisleghari/redline" target="_blank" rel="noopener">Source</a></p>
+      </footer>
+    </div>
+    <script type="module" src="/src/addin/taskpane.ts"></script>
+  </body>
+</html>
