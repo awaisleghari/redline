@@ -60,6 +60,51 @@ export interface OfficeUiApi {
   ): void;
 }
 
+export interface OutlookAttachmentDetails {
+  id: string;
+  name: string;
+  size: number;
+  attachmentType: string;
+  isInline?: boolean;
+  contentType?: string;
+}
+
+export interface OutlookAttachmentContent {
+  content: string;
+  format: string;
+}
+
+export interface OfficeMailboxItem {
+  itemType?: string;
+  attachments?: OutlookAttachmentDetails[];
+  getAttachmentsAsync?(
+    callback: (result: OfficeAsyncResult<OutlookAttachmentDetails[]>) => void,
+  ): void;
+  getAttachmentContentAsync?(
+    attachmentId: string,
+    callback: (result: OfficeAsyncResult<OutlookAttachmentContent>) => void,
+  ): void;
+  addFileAttachmentFromBase64Async?(
+    base64File: string,
+    attachmentName: string,
+    options: { isInline?: boolean },
+    callback: (result: OfficeAsyncResult<string>) => void,
+  ): void;
+}
+
+export interface OfficeMailboxApi {
+  item?: OfficeMailboxItem;
+}
+
+export interface OutlookAttachmentSummary {
+  id: string;
+  name: string;
+  size: number;
+  kind?: 'docx' | 'pdf';
+  status: 'supported' | 'cloud-link' | 'unsupported' | 'oversized' | 'inline';
+  reason?: string;
+}
+
 export interface OfficeGlobal {
   FileType?: {
     Compressed: string;
@@ -76,6 +121,7 @@ export interface OfficeGlobal {
   onReady(): Promise<{ host?: string | null; platform?: string | null }>;
   context?: {
     document?: OfficeDocumentApi;
+    mailbox?: OfficeMailboxApi;
     ui?: OfficeUiApi;
   };
 }
@@ -112,6 +158,10 @@ export interface OfficeHostAdapter {
   readActiveDocument?(onProgress?: (done: number, total: number) => void): Promise<HostDocument>;
   openDocxInHost(bytes: Uint8Array, fileName: string): Promise<'opened-in-word' | 'downloaded'>;
   openDialog(url: string, options?: { width?: number; height?: number }): Promise<DialogHandle>;
+  outlookMode?: 'read' | 'compose';
+  listEmailAttachments?(): Promise<OutlookAttachmentSummary[]>;
+  readEmailAttachment?(attachmentId: string): Promise<HostDocument>;
+  attachFileToEmail?(bytes: Uint8Array, fileName: string): Promise<void>;
 }
 
 /**
@@ -124,6 +174,9 @@ export interface MockOfficeBridge {
   wordApi?: WordGlobal;
   createdDocuments?: string[];
   closeAsyncCalls?: number;
+  mailboxItem?: OfficeMailboxItem;
+  outlookMode?: 'read' | 'compose';
+  attachedFiles?: Array<{ name: string; base64: string }>;
 }
 
 declare global {

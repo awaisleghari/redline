@@ -8,6 +8,7 @@
  */
 import { createDialogBroadcastChannelName, parseDialogSessionFromHash } from './dialog-channel';
 import type { AddinHostKind, DialogHandle, HostDocument, OfficeHostAdapter } from './office-types';
+import { createOutlookHostAdapter } from './outlook-host';
 import { createWordHostAdapter, openDocxInWord, readActiveWordDocument } from './word-host';
 
 export type { AddinHostKind, DialogHandle, HostDocument, OfficeHostAdapter };
@@ -114,6 +115,9 @@ export async function detectOfficeHost(timeoutMs = 1500): Promise<OfficeHostAdap
         openDialog: (url, options) => openPopupDialog(url, options),
       };
     }
+    if (mock.host === 'outlook') {
+      return createOutlookHostAdapter(mock.mailboxItem, undefined, downloadDocx, openPopupDialog, mock.outlookMode);
+    }
     return createStandaloneAdapter();
   }
 
@@ -131,8 +135,12 @@ export async function detectOfficeHost(timeoutMs = 1500): Promise<OfficeHostAdap
       }),
     ]);
     if (timer !== undefined) window.clearTimeout(timer);
-    if (info?.host && info.host.toLowerCase() === 'word') {
+    const hostName = info?.host?.toLowerCase();
+    if (hostName === 'word') {
       return createWordHostAdapter(office, window.Word, downloadDocx, openPopupDialog);
+    }
+    if (hostName === 'outlook') {
+      return createOutlookHostAdapter(office.context?.mailbox?.item, office, downloadDocx, openPopupDialog);
     }
   } catch {
     if (timer !== undefined) window.clearTimeout(timer);

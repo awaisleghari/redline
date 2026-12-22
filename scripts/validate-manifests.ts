@@ -102,33 +102,49 @@ export function validateManifestXml(xml: string, filename: string, repoRoot: str
     errors.push(`<Id> must be a valid UUID (got "${idText}")`);
   }
 
-  // Basic top-level HTTPS URL checks
+  const rootType = root.getAttribute('xsi:type');
+  const isOutlook = rootType === 'MailApp' || (!rootType && filename.toLowerCase().includes('outlook'));
+  const isWord = rootType === 'TaskPaneApp' || (!rootType && filename.toLowerCase().includes('word'));
+
+  // Basic top-level HTTPS URL checks (and presence checks for required elements)
   for (const tag of ['IconUrl', 'HighResolutionIconUrl', 'SupportUrl']) {
-    for (const el of localElements(root, tag)) {
+    const els = localElements(root, tag);
+    if ((tag === 'IconUrl' || tag === 'HighResolutionIconUrl') && els.length === 0) {
+      errors.push(`Missing required <${tag}> element`);
+    }
+    for (const el of els) {
       const val = el.getAttribute('DefaultValue') ?? '';
       checkHttpsNonLocalUrl(val, `<${tag}>`, errors);
       if ((tag === 'IconUrl' || tag === 'HighResolutionIconUrl') && val.startsWith(ADDIN_ORIGIN_PREFIX)) {
-        const expectedSize = tag === 'IconUrl' ? 32 : 64;
+        const expectedSize = isOutlook ? (tag === 'IconUrl' ? 64 : 128) : tag === 'IconUrl' ? 32 : 64;
         checkIconFile(val, expectedSize, repoRoot, errors, `<${tag}>`);
       }
     }
   }
 
-  // DefaultSettings SourceLocation
-  for (const el of localElements(root, 'SourceLocation')) {
+  // DefaultSettings SourceLocation (at least one must exist)
+  const sourceLocations = localElements(root, 'SourceLocation');
+  if (sourceLocations.length === 0) {
+    errors.push('Missing required <SourceLocation> element');
+  }
+  for (const el of sourceLocations) {
     const defaultVal = el.getAttribute('DefaultValue');
     if (defaultVal !== null && defaultVal !== '') {
       checkHttpsNonLocalUrl(defaultVal, '<SourceLocation>', errors);
     }
   }
 
-  // AppDomains entries must also be HTTPS and non-localhost.
-  for (const el of localElements(root, 'AppDomain')) {
+  // AppDomains entries must be present, HTTPS, and non-localhost.
+  const appDomains = localElements(root, 'AppDomain');
+  if (appDomains.length === 0) {
+    errors.push('Missing required <AppDomain> entry under <AppDomains>');
+  }
+  for (const el of appDomains) {
     checkHttpsNonLocalUrl(el.textContent?.trim() ?? '', '<AppDomain>', errors);
   }
 
   // Word-specific requirements
-  if (filename.toLowerCase().includes('word')) {
+  if (isWord) {
     const hosts = localElements(root, 'Host').map((h) => h.getAttribute('Name'));
     if (!hosts.includes('Document')) {
       errors.push('Word manifest must declare <Host Name="Document"/>');
@@ -136,6 +152,36 @@ export function validateManifestXml(xml: string, filename: string, repoRoot: str
     const permText = localElements(root, 'Permissions')[0]?.textContent?.trim() ?? '';
     if (permText !== 'ReadWriteDocument') {
       errors.push(`Word manifest must declare <Permissions>ReadWriteDocument</Permissions> (got "${permText}")`);
+    }
+  }
+
+  // Outlook-specific requirements
+  if (isOutlook) {
+    if (rootType !== 'MailApp') {
+      errors.push(`Outlook manifest root must declare xsi:type="MailApp" (got "${rootType}")`);
+    }
+    const hosts = localElements(root, 'Host').map((h) => h.getAttribute('Name'));
+    if (!hosts.includes('Mailbox')) {
+      errors.push('Outlook manifest must declare <Host Name="Mailbox"/>');
+    }
+    const permText = localElements(root, 'Permissions')[0]?.textContent?.trim() ?? '';
+    if (permText !== 'ReadWriteItem') {
+      errors.push(`Outlook manifest must declare <Permissions>ReadWriteItem</Permissions> (got "${permText}")`);
+    }
+    const rules = localElements(root, 'Rule');
+    const hasEditRule = rules.some((r) => r.getAttribute('FormType') === 'Edit');
+    if (hasEditRule) {
+      const formTypes = localElements(root, 'Form').map((f) => f.getAttribute('xsi:type'));
+      if (!formTypes.includes('ItemEdit')) {
+        errors.push('Outlook manifest declares FormType="Edit" rule without a matching <Form xsi:type="ItemEdit"> in <FormSettings>');
+      }
+    }
+    const extTypes = localElements(root, 'ExtensionPoint').map((e) => e.getAttribute('xsi:type'));
+    if (!extTypes.includes('MessageReadCommandSurface')) {
+      errors.push('Outlook manifest must declare MessageReadCommandSurface extension point');
+    }
+    if (!extTypes.includes('MessageComposeCommandSurface')) {
+      errors.push('Outlook manifest must declare MessageComposeCommandSurface extension point');
     }
   }
 
@@ -235,6 +281,19 @@ function checkIconFile(
   }
 }
 
+function extractManifestId(xml: string): string | undefined {
+  try {
+    const parser = new DOMParser({ onError: () => {} });
+    const doc = parser.parseFromString(xml, 'text/xml');
+    const root = doc.documentElement;
+    if (!root) return undefined;
+    const idText = localElements(root, 'Id')[0]?.textContent?.trim();
+    return idText || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function validateManifestFile(filePath: string, repoRoot: string): string[] {
   const xml = readFileSync(filePath, 'utf8');
   return validateManifestXml(xml, filePath, repoRoot).map((err) => `${filePath}: ${err}`);
@@ -253,10 +312,21 @@ export function validateAllManifests(repoRoot: string): { checked: string[]; err
   }
   const checked: string[] = [];
   const errors: string[] = [];
+  const seenIds = new Map<string, string>();
   for (const file of files) {
     const full = join(dir, file);
     checked.push(join('public', 'addin', file));
     errors.push(...validateManifestFile(full, repoRoot));
+    const rawId = extractManifestId(readFileSync(full, 'utf8'));
+    if (rawId) {
+      const id = rawId.toLowerCase();
+      const prev = seenIds.get(id);
+      if (prev) {
+        errors.push(`Duplicate manifest <Id> "${rawId}" found in ${prev} and ${file}`);
+      } else {
+        seenIds.set(id, file);
+      }
+    }
   }
   return { checked, errors };
 }
