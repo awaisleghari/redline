@@ -466,6 +466,26 @@ test.describe('reading the redline', () => {
     expect(await page.locator('#doc [data-legend][data-chg]').count()).toBe(0);
   });
 
+  test('a delayed scroll event cannot undo Next for changes on the same line', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const pair = await buildPair(pairById('one-word-change'));
+    await compare(page, pair.original, pair.modified);
+    const counter = page.locator('#change-counter');
+    await expect(counter).toHaveText('1 / 2');
+    await page.getByRole('button', { name: 'Next change' }).click();
+    const second = page.locator('#doc [data-chg="2"]').first();
+    await expect(second).toBeInViewport();
+    await page.locator('#viewer').evaluate(async (viewer) => {
+      const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await frame();
+      viewer.dispatchEvent(new Event('scrollend'));
+      viewer.dispatchEvent(new Event('scroll'));
+      await frame();
+    });
+    await expect(counter).toHaveText('2 / 2');
+    await expect(second).toHaveClass(/rl-cur/);
+  });
+
   test('a move is one change, and both of its ends are ringed', async ({ page }) => {
     const pair = await buildPair(pairById('moved-paragraph'));
     await compare(page, pair.original, pair.modified);
