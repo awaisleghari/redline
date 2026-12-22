@@ -49,7 +49,7 @@ Modern Microsoft Word Add-ins are web apps hosted inside a built-in side panel. 
 | `src/addin/dialog.ts` | 85%×85% Viewer Dialog (Word/PDF viewer, Original Pages, Insights drawer jump, exports, Open in Word) |
 | `src/addin/styles.css` | Dark legal styling reusing `src/app/styles/base.css` tokens (`.rl-addin-*`, `.rl-dialog-*`) |
 | `public/addin/word-manifest.xml` | Classic XML Word Add-In manifest (Home tab ribbon button + PNG icon refs) |
-| `public/addin/icons/icon-*.png` | 16, 32, 64, 80, 128 px PNG icons rendered from `public/brand/redline-app-icon-dark.svg` |
+| `public/addin/icons/icon-*.png` | 16, 32, 64, 80, 128 px PNG icons rendered from `src/app/brand/redline-app-icon-dark.svg` |
 | `scripts/make-addin-icons.mjs` | Reproducible icon generator via Playwright Chromium |
 | `scripts/validate-manifests.ts` | Strict XML, UUID, HTTPS, resource ID, string length, and PNG dimension validator |
 | `tests/unit/addin-*.test.ts` | Unit tests for base64, word-host, dialog-channel, and manifests |

@@ -108,6 +108,9 @@ function pageRoutes(): Plugin {
 export default defineConfig({
   plugins: [localPdfRoute(), productionPolicy(), pageRoutes()],
   build: {
+    // Logos stay files of their own, under a name made from what is in them: a changed logo has a new address, so no
+    // copy of the old one, at the host or in a browser, can be shown in its place.
+    assetsInlineLimit: (file) => (file.endsWith('.svg') ? false : undefined),
     rollupOptions: {
       input: {
         index: 'index.html',

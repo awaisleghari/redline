@@ -30,6 +30,7 @@ import {
   type PairKind,
 } from './app/validate-meta';
 import { OUTPUT_NAME, reportAsText, type CheckReport } from './checker/report';
+import { pageBoxesOf } from './app/room-paint';
 import { CheckerClient } from './checker/checker-client';
 import { CompareClient } from './producer/compare-client';
 import { PdfCompareClient } from './producer/pdf-compare-client';
@@ -1336,6 +1337,8 @@ new ResizeObserver(([tools]) => {
 }).observe(element('viewer-tools'));
 
 let stopNow = 0;
+/** The change the reader went to: the panel tells this one. Scrolling moves `stopNow` along, and leaves this alone. */
+let toldNow = 0;
 let ringed = false;
 let positions: number[] | undefined;
 /** True while the viewer is scrolling because an arrow was pressed, not because the reader scrolled. */
@@ -1356,7 +1359,15 @@ function activeStopsTotal(): number {
   return model?.stops ?? 0;
 }
 
+/** Where the reader is among the changes, and what the panel tells. */
 function renderCounter(): void {
+  renderPlace();
+  // The list and the panel tell the redline's own numbered changes.
+  everything.setCurrent(onOriginals() ? origTells : model?.stops ? toldNow : 0);
+}
+
+/** The count alone, as the reader scrolls. */
+function renderPlace(): void {
   const total = activeStopsTotal();
   let current = 0;
   if (total > 0) {
@@ -1371,8 +1382,6 @@ function renderCounter(): void {
   counter.textContent = `${current} / ${total}`;
   element<HTMLButtonElement>('prev-change').disabled = !total;
   element<HTMLButtonElement>('next-change').disabled = !total;
-  // The list and the panel tell the redline's own numbered changes.
-  everything.setCurrent(onOriginals() ? origTells : current);
 }
 
 function renderRing(): void {
@@ -1384,7 +1393,7 @@ function renderRing(): void {
 function setOrigStop(n: number, tells = links.toFlowing.get(n) ?? 0): void {
   origStopNow = n;
   origTells = tells;
-  if (tells) stopNow = tells;
+  if (tells) stopNow = toldNow = tells;
 }
 
 /** Go to a place in the redline that Insights speaks of: a change, or a clause that did not change. */
@@ -1432,12 +1441,20 @@ function goTo(n: number): void {
     renderCounter();
     return;
   }
-  stopNow = n;
+  stopNow = toldNow = n;
   ringed = true;
   renderCounter();
   renderRing();
   const first = stopElements(stopNow)[0];
   if (!first || everything.view !== 'page') return;
+  // It is already in plain view: the page stays still, and only the ring moves.
+  const seen = first.getBoundingClientRect();
+  const view = pageScrolls() ? { top: 0, height: window.innerHeight } : { top: viewer.getBoundingClientRect().top, height: viewer.clientHeight };
+  if (seen.height && seen.top > view.top + view.height * 0.12 && seen.bottom < view.top + view.height * 0.75) {
+    steeringTo = pageScrolls() ? window.scrollY : viewer.scrollTop;
+    steering = false;
+    return;
+  }
   steering = true;
   window.clearTimeout(steeringTimer);
   steeringTimer = window.setTimeout(() => (steering = false), 2000);
@@ -1477,10 +1494,27 @@ function step(by: number): void {
     return;
   }
 
-  if (model?.stops) everything.step(by);
+  if (model?.stops) everything.step(by, stopNow);
 }
 element('prev-change').addEventListener('click', () => step(-1));
 element('next-change').addEventListener('click', () => step(1));
+
+let pageSpans: Array<{ page: number; top: number; bottom: number }> | undefined;
+/** The page the reader is on. It stays the same while any of it is in the middle half of the view, so that a small scroll never turns the panel. */
+function pageInFront(origin: number, line: number): number {
+  pageSpans ??= pageBoxesOf(doc)
+    .filter((box) => box.offsetHeight > 0)
+    .map((box) => {
+      const { top, bottom } = box.getBoundingClientRect();
+      return { page: Number(box.dataset.page), top: top - origin, bottom: bottom - origin };
+    });
+  const tall = pageScrolls() ? window.innerHeight : viewer.clientHeight;
+  const from = line - tall / 3;
+  const now = pageSpans.find((span) => span.page === everything.page);
+  if (now && now.bottom > from + tall / 4 && now.top < from + (tall * 3) / 4) return now.page;
+  const middle = from + tall / 2;
+  return (pageSpans.find((span) => span.bottom >= middle) ?? pageSpans[pageSpans.length - 1])?.page ?? 0;
+}
 
 /** The reader scrolled by hand: the counter follows to the change nearest the top third of the view. No ring until an arrow is pressed. */
 let scrollQueued = false;
@@ -1498,13 +1532,17 @@ function onScroll(): void {
     const origin = whole ? -window.scrollY : viewer.getBoundingClientRect().top - viewer.scrollTop;
     positions ??= measureStopPositions(contentOf(doc).querySelectorAll<HTMLElement>('[data-chg]'), total, origin);
     const line = whole ? window.scrollY + window.innerHeight / 3 : viewer.scrollTop + viewer.clientHeight / 3;
+    everything.setPlace(pageInFront(origin, line));
+    // While the change that was gone to is still in view, the reader is still at it.
+    const told = stopElements(toldNow)[0]?.getBoundingClientRect();
+    if (stopNow === toldNow && told?.height && told.bottom > origin + line - (whole ? window.innerHeight : viewer.clientHeight) / 3 && told.top < origin + line + ((whole ? window.innerHeight : viewer.clientHeight) * 2) / 3) return;
     let nearest = 0;
     for (let i = 1; i < total; i++) if (Math.abs(positions[i]! - line) < Math.abs(positions[nearest]! - line)) nearest = i;
     if (nearest + 1 === stopNow && !ringed) return;
     if (nearest + 1 !== stopNow) {
       stopNow = nearest + 1;
       ringed = false;
-      renderCounter();
+      renderPlace();
       renderRing();
     }
   });
@@ -1518,7 +1556,14 @@ for (const target of [viewer, window]) {
     if (Math.abs((pageScrolls() ? window.scrollY : viewer.scrollTop) - steeringTo) < 2) steering = false;
   });
 }
-new ResizeObserver(() => (positions = undefined)).observe(doc);
+new ResizeObserver(() => (positions = pageSpans = undefined)).observe(doc);
+// A change pressed on the page itself opens in the panel. The page stays where it is.
+doc.addEventListener('click', (event) => {
+  const mark = (event.composedPath()[0] as Element | undefined)?.closest?.<HTMLElement>('[data-chg]');
+  const n = Number(mark?.dataset.chg);
+  if (!n || everything.view !== 'page' || window.getSelection()?.toString()) return;
+  everything.choose(n);
+});
 
 /** Dark or light paper styling only; avoids rebuilding page-gap elements when toggled. */
 function applyPaper(): void {
@@ -1551,7 +1596,7 @@ function applyView(): void {
   applyPaper();
   if (!pages) return;
   showPages(doc, pages, everything.view === 'page' ? pagesShown : 'all');
-  positions = undefined;
+  positions = pageSpans = undefined;
   renderRing();
 }
 
@@ -1823,7 +1868,7 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
     element('withheld-title').textContent = 'redline withheld';
     viewerMessage.textContent = `The ${OUTPUT_NAME['static-redline'].toLowerCase()} did not pass its checks, so it is not shown. The checks say which one failed and where.`;
   }
-  stopNow = model?.stops ? 1 : 0;
+  stopNow = toldNow = model?.stops ? 1 : 0;
   ringed = !!model?.stops;
   viewer.setAttribute('aria-label', `Redline of ${chosen.modified ? baseName(chosen.modified.file) : 'the document'}`);
 }
@@ -2001,7 +2046,7 @@ async function showPhase1Result(
     viewerMessage.textContent = 'The redline passed its checks but could not be displayed here. You can still download it.';
   }
 
-  stopNow = model?.stops ? 1 : 0;
+  stopNow = toldNow = model?.stops ? 1 : 0;
   ringed = !!model?.stops;
   viewer.setAttribute('aria-label', `Redline of ${chosen.modified ? baseName(chosen.modified.file) : 'the document'}`);
 }

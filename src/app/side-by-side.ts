@@ -1,6 +1,7 @@
 /**
  * The page a change is on, twice: on the left with the words that were, on the right with the words that are.
  * Both are copies of the redline's own page, each with the other side's marks left out. Nothing is compared again.
+ * What changed looks as it does in the redline: struck through on the left, underlined on the right. No shading.
  */
 import { contentOf } from './redline-view';
 
@@ -9,10 +10,6 @@ const SIDE_CSS = `
 .page-box { position: relative; margin: 0 !important; border-radius: 3px; box-shadow: none !important; }
 .rl-pagelabel, .rl-gap { display: none; }
 .is-was :is(.rl-ins, .rl-mvt):not([data-legend]), .is-now :is(.rl-del, .rl-mvf):not([data-legend]) { display: none !important; }
-:is(.rl-ins, .rl-del, .rl-mvf, .rl-mvt):not([data-legend]) { text-decoration: none !important; border-radius: 2px; }
-.rl-ins:not([data-legend]) { background-color: rgb(47 85 200 / .14) !important; }
-.rl-del:not([data-legend]) { background-color: rgb(176 52 74 / .14) !important; }
-:is(.rl-mvf, .rl-mvt):not([data-legend]) { background-color: rgb(28 110 84 / .14) !important; }
 [data-chg] { cursor: auto !important; }
 [data-here] { box-shadow: 0 0 0 2px currentColor; }
 `;

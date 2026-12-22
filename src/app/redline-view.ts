@@ -374,7 +374,7 @@ const VIEW_CSS = `
 .rl-pagelabel:last-child { margin-bottom: 0; }
 .rl-gap { box-sizing: border-box; width: min(100%, 520px); margin: 2px 0 28px; padding: 9px 16px; font: 400 15.5px/1.5 'Mona Sans', Arial, sans-serif; color: var(--rl-soft, #8B9099); text-align: center; user-select: none; }
 .rl-here { border-radius: 2px; box-shadow: 0 0 0 6px rgb(23 24 29 / .1); background-color: rgb(23 24 29 / .1); }
-.rl-cur { border-radius: 2px; background-color: rgb(23 24 29 / .07) !important; box-shadow: 0 0 0 2px rgb(23 24 29 / .72); }
+:is(.rl-cur, .rl-dialog-highlight) { border-radius: 2px; background-color: rgb(23 24 29 / .07) !important; box-shadow: 0 0 0 2px rgb(23 24 29 / .72); }
 :host(.rl-dark) .page-box { filter: invert(0.91) hue-rotate(180deg); }
 :host(.rl-dark) .page-box img { filter: invert(1) hue-rotate(180deg); }
 `;

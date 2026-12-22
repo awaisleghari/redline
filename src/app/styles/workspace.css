@@ -182,18 +182,29 @@
 .rl-ribs [data-kind] { height: 26px; background: var(--kind); opacity: 1; }
 
 /* ---------- one change ---------- */
-.rl-detail { position: absolute; z-index: 3; right: 0; top: 0; bottom: 0; width: var(--rl-detail); box-sizing: border-box; padding: 92px 28px 22px; background: var(--rl-panel); display: flex; flex-direction: column; justify-content: space-between; gap: 22px; overflow: auto; transform: translateX(102%); visibility: hidden; transition: transform var(--rl-panel-in) var(--rl-drawer), visibility 0s var(--rl-panel-in); }
+.rl-detail { position: absolute; z-index: 3; right: 0; top: 0; bottom: 0; width: var(--rl-detail); box-sizing: border-box; padding: 92px 28px 22px; background: var(--rl-panel); display: flex; flex-direction: column; justify-content: space-between; gap: 16px; overflow: hidden; transform: translateX(102%); visibility: hidden; transition: transform var(--rl-panel-in) var(--rl-drawer), visibility 0s var(--rl-panel-in); }
 .rl-main[data-detail] .rl-detail { transform: none; visibility: visible; transition: transform var(--rl-panel-in) var(--rl-drawer), visibility 0s; }
 /* In the page and side-by-side views the panel is simply there. */
 .rl-main:not([data-view='everything']) .rl-detail { transition: none; }
 .rl-kind { margin: 0; font-weight: 600; color: var(--kind); }
-.rl-detail .rl-head-type { margin: 4px 0; overflow-wrap: anywhere; }
+.rl-detailpage { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#detail-all { overflow: auto; }
+.rl-detail .rl-head-type { margin: 0 0 2px; }
+.rl-onpages { list-style: none; min-height: 0; overflow: auto; margin: 14px -16px 0; padding: 0 4px; }
+.rl-onpage .rl-chev { flex: none; color: var(--rl-soft); }
+.rl-onpage[aria-expanded='true'] { font-weight: 500; }
+.rl-onpage[aria-expanded='true'] .rl-chev { transform: rotate(180deg); }
+.rl-onechange { padding: 4px 12px 18px 26px; }
+.rl-onechange h3 { font-weight: 400; overflow-wrap: anywhere; }
 .rl-where { margin: 0; font-size: var(--rl-t-ui); color: var(--rl-soft); }
 .rl-sidelabel { margin: 22px 0 4px; font-size: 15px; color: var(--rl-soft); }
 .rl-words { margin: 0; font: 400 18px/1.5 var(--rl-serif); letter-spacing: 0; overflow-wrap: anywhere; }
 .rl-words.is-none { font-style: normal; color: var(--rl-soft); }
-.rl-lit { border-radius: 3px; background: color-mix(in srgb, var(--kind) 22%, transparent); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-#detail-was .rl-lit { text-decoration: line-through 1px var(--kind); }
+/* What changed looks as it does in a redline: struck through, or underlined twice. Only a change of formatting is shaded, there as here. */
+.rl-lit { color: var(--kind); }
+#detail-was .rl-lit { text-decoration: line-through 1.5px; }
+#detail-now .rl-lit { text-decoration: underline double 1px; text-underline-offset: 3px; }
+#detail-one .rl-lit[data-kind='formatting'] { color: inherit; text-decoration: none; border-radius: 3px; background: color-mix(in srgb, var(--kind) 22%, transparent); }
 #detail-same { margin-top: 18px; }
 .rl-alldone { font-size: 34px; line-height: 1.05; }
 #detail-all .rl-where { margin: 14px 0 8px; }
@@ -254,7 +265,7 @@
 /* The download button and what is said of it stay in sight, however long the list: the list scrolls behind them. */
 .rl-sheetfoot { position: sticky; z-index: 1; bottom: -28px; margin: 0 -30px; padding: 2px 30px 14px; background: var(--rl-panel); }
 .rl-sheetfoot::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 20px; background: linear-gradient(to top, var(--rl-panel), transparent); pointer-events: none; }
-@media (max-height: 560px) { .rl-sheetfoot { position: static; } }
+@media (max-height: 560px) { .rl-sheetfoot, .rl-sheet .rl-sheetsend { position: static; } }
 .rl-menuhead { margin: 14px 14px 4px; font-size: var(--rl-t-small); line-height: 1.4; color: var(--rl-soft); }
 .rl-options { margin: 14px 0 0; }
 .rl-options .rl-switch { background: var(--rl-lift); }
@@ -368,10 +379,13 @@
   .rl-uses { padding-left: 12px; }
   .rl-findempty, .rl-findcaution { margin-inline: 10px; }
   .rl-detail { left: 0; top: auto; width: auto; max-height: 44vh; padding: 18px 20px 12px; gap: 10px; border-radius: 16px 16px 0 0; transform: translateY(102%); }
-  .rl-detail .rl-head-type { font-size: 20px; }
+  .rl-pagehead { display: flex; align-items: baseline; gap: 10px; }
+  .rl-detail .rl-pagehead .rl-head-type { flex: none; margin: 0; font-size: 18px; }
+  .rl-onpages { margin-top: 6px; }
+  .rl-onechange { padding-bottom: 10px; }
   .rl-sidelabel { margin-top: 10px; }
   .rl-words { font-size: 16px; }
-  .rl-detailfoot { position: sticky; bottom: -12px; margin-bottom: -12px; padding: 8px 0 12px; background: var(--rl-panel); flex-direction: row; }
+  .rl-detailfoot { flex: none; flex-direction: row; }
   .rl-detailfoot .rl-primary { flex: 1; padding: 0 14px; }
   .rl-counter { padding: 0 2px; }
   .rl-main .rl-tools, .rl-main[data-detail] .rl-tools { top: 118px; bottom: auto; right: 0; gap: 6px; padding: 0 8px; }
@@ -387,7 +401,10 @@
   .rl-main[data-detail] :is(.rl-toast, .rl-busy-overlay) { margin-left: 0; }
   .rl-working { padding: 120px 18px 28px; }
   .rl-sheet { padding: 24px 20px; }
-  .rl-sheetfoot { bottom: -24px; margin: 0 -20px; padding: 2px 20px 14px; }
+  /* A phone has room for the button and the privacy note, or for the list: what can be ticked scrolls with the list. */
+  .rl-sheetfoot { display: contents; }
+  .rl-sheetsend { position: sticky; z-index: 1; bottom: -24px; margin: 0 -20px; padding: 2px 20px 12px; background: var(--rl-panel); }
+  .rl-sheetsend .rl-menunote { font-size: 13.5px; line-height: 1.4; }
 }
 /* Four views side by side leave no room for their total on the narrowest phones; the three parts carry their own. */
 @media (max-width: 380px) { #insights-total { display: none; } .rl-insightsbar .rl-seg, .rl-views .rl-seg { padding: 0 4px; font-size: var(--rl-t-small); } }

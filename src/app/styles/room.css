@@ -5,9 +5,11 @@
 .room-page { position: absolute; border-radius: 2px; background: var(--rl-sheet); backface-visibility: hidden; transition: transform .7s var(--rl-arrive), opacity .7s ease; animation: room-come .9s var(--rl-arrive) calc(.1s + var(--away) * 45ms) backwards; }
 @keyframes room-come { from { opacity: 0; } }
 .room-page.is-out { visibility: hidden; }
-/* Lit: what is the same steps back, what changed stays bright. */
-.room[data-lit] .room-page { opacity: .1; }
-.room[data-lit] .room-page.is-changed { opacity: 1; }
+.room[data-over] { cursor: pointer; }
+/* Lit: what is the same steps back, what changed stays bright. A page that stepped back can still be read and opened, and says so under the pointer. */
+.room[data-lit] .room-page { opacity: .46; }
+.room[data-lit] .room-page.is-near { opacity: .82; }
+.room[data-lit] .room-page:is(.is-changed, .is-open) { opacity: 1; }
 /* One page open: everything else steps back. */
 .room[data-open] .room-page:not(.is-open) { opacity: .07; }
 .room-fog { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(74% 92% at 50% 50%, rgb(var(--rl-fog) / 0) 34%, rgb(var(--rl-fog) / .9) 100%); transition: opacity .6s ease; }

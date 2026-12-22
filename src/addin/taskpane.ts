@@ -233,7 +233,7 @@ function renderChecksPanel(): void {
     title.textContent = OUTPUT_NAME[report.output];
     const verdict = document.createElement('span');
     verdict.textContent = report.passed ? 'Passed' : 'Failed';
-    verdict.style.color = report.passed ? '#2CC285' : '#FF8E90';
+    verdict.dataset.passed = String(report.passed);
     head.append(title, verdict);
 
     const ul = document.createElement('ul');
@@ -245,8 +245,6 @@ function renderChecksPanel(): void {
       if (!check.passed && check.failure?.message) {
         const detail = document.createElement('div');
         detail.textContent = check.failure.message;
-        detail.style.fontSize = '11px';
-        detail.style.opacity = '0.9';
         li.append(detail);
       }
       ul.append(li);
