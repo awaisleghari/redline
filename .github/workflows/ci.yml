@@ -102,10 +102,22 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          toolchain: 1.100.1
-          targets: wasm32-unknown-unknown
+      - &rust
+        name: Select pinned compiler and WASM target
+        shell: bash
+        run: |
+          version=1.100.1
+          toolchain="$version"
+          if [[ "$(rustc +stable --version)" == "rustc $version "* ]]; then
+            toolchain=stable
+          else
+            rustup toolchain install "$version" --profile minimal --no-self-update
+          fi
+          rustup default "$toolchain"
+          rustup target add wasm32-unknown-unknown
+          rustup component add clippy
+          rustc --version
+          [[ "$(rustc --version)" == "rustc $version "* ]]
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.BENCHMARK_COLD != 'true'
         with:
@@ -141,11 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          toolchain: 1.100.1
-          components: clippy
-          targets: wasm32-unknown-unknown
+      - *rust
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: env.BENCHMARK_COLD != 'true'

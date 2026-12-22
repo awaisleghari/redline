@@ -309,7 +309,7 @@ test('the viewer keeps the words, structure and look of what the engine hands it
   expect(errors.filter((error) => !/Content Security Policy/.test(error))).toEqual([]);
 });
 
-test('a page from the engine that is not laid out for pages is not shown at all, and the files can still be downloaded', async ({ page, baseURL }) => {
+test('a page from the engine that is not laid out for pages is not shown at all, and the files can still be downloaded', { tag: '@browser-only' }, async ({ page, baseURL }) => {
   const outside: string[] = [];
   const site = new URL(baseURL!).origin + '/';
   page.on('request', (request) => {
@@ -331,7 +331,7 @@ test('a page from the engine that is not laid out for pages is not shown at all,
   expect(outside).toEqual([]);
 });
 
-test('showing the redline in the page never changes its words', async ({ page }) => {
+test('showing the redline in the page never changes its words', { tag: '@browser-only' }, async ({ page }) => {
   // Words that look like link attributes must survive untouched in the viewer.
   const sentence = 'The corrective action = termination; set href="none" and ping=5 within thirty days.';
   const block = (text: string) => ({ blocks: [{ kind: 'p' as const, text: 'Schedule of remedies.' }, { kind: 'p' as const, text }] });
@@ -1177,7 +1177,7 @@ test('the Producer and the Checker each run in their own Web Worker, not on the 
   expect(await page.evaluate(loadedEngine)).toBe(false);
 });
 
-test.describe('refusals, in plain English, under the slot the file was added to', () => {
+test.describe('refusals, in plain English, under the slot the file was added to', { tag: '@browser-only' }, () => {
   const refuse = async (page: Page, original: { name: string; buffer: Buffer }, expected: RegExp): Promise<void> => {
     const pair = await buildPair(PAIR_SPECS[0]!);
     await page.goto('/app');
