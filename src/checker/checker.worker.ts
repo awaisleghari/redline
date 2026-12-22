@@ -3,7 +3,7 @@
  * The Checker's own Web Worker, separate from the one that produces outputs.
  * It receives the two uploads and an output as raw bytes and returns a report.
  */
-import { checkAnnotatedOriginalPdf, checkChangedPages, checkIssuesList, checkPdfCompare, checkPdfComplete, checkStaticRedline, checkTrackedChanges, createUploadCache, type UploadCache } from './index';
+import { checkAnnotatedOriginalPdf, checkChangedPages, checkIssuesList, checkPdfCompare, checkPdfComplete, checkScrubbedDocx, checkStaticRedline, checkTrackedChanges, createUploadCache, type UploadCache } from './index';
 import type { CheckRequest, CheckResponse, CheckerWorkerRequest } from './protocol';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -23,6 +23,25 @@ function uploadsFor(request: CheckRequest): UploadCache | undefined {
 
 self.addEventListener('message', async (event: MessageEvent<CheckerWorkerRequest>) => {
   const request = event.data;
+  if (request.type === 'check-scrubbed-docx') {
+    cached = undefined;
+    let reply: CheckResponse;
+    try {
+      reply = {
+        type: 'checked',
+        id: request.id,
+        report: await checkScrubbedDocx({
+          originalDocx: new Uint8Array(request.originalDocx),
+          scrubbedDocx: new Uint8Array(request.scrubbedDocx),
+          removeHiddenText: request.removeHiddenText,
+        }),
+      };
+    } catch (error) {
+      reply = { type: 'check-crashed', id: request.id, message: error instanceof Error ? error.message : String(error) };
+    }
+    self.postMessage(reply);
+    return;
+  }
   if (request.type === 'check-issues-list') {
     cached = undefined;
     let reply: CheckResponse;

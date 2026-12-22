@@ -21,7 +21,10 @@ export type CheckId =
   | 'pdf-cmp-consistency'
   | 'pdf-cmp-boxes'
   | 'issues-list-structure'
-  | 'issues-list-fidelity';
+  | 'issues-list-fidelity'
+  | 'scrub-content-intact'
+  | 'scrub-metadata-clean'
+  | 'scrub-structure';
 
 export type OutputKind =
   | 'tracked-changes'
@@ -30,7 +33,8 @@ export type OutputKind =
   | 'changed-pages-pdf'
   | 'pdf-compare'
   | 'annotated-original-pdf'
-  | 'issues-list';
+  | 'issues-list'
+  | 'scrubbed-docx';
 
 export const PDF_COMPARE_TIER = 'Verified Character Coverage (Layout Reconstructed)';
 
@@ -50,6 +54,7 @@ export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
   'pdf-compare': [...PDF_COMPARE_CHECKS],
   'annotated-original-pdf': ['pdf-cmp-boxes'],
   'issues-list': ['issues-list-structure', 'issues-list-fidelity'],
+  'scrubbed-docx': ['scrub-content-intact', 'scrub-metadata-clean', 'scrub-structure'],
 };
 
 /**
@@ -66,6 +71,7 @@ export const OUTPUT_NAME: Record<OutputKind, string> = {
   'pdf-compare': 'PDF comparison redline and exports',
   'annotated-original-pdf': 'Annotated original PDF',
   'issues-list': 'Issues List export',
+  'scrubbed-docx': 'Scrubbed Word file (metadata removed)',
 };
 
 export interface CheckFailure {
@@ -119,6 +125,9 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   'pdf-cmp-boxes': 'Every page highlight box stays inside its page and matches its word',
   'issues-list-structure': 'The Issues List file is structurally sound, has no tracked changes, and uses the required columns',
   'issues-list-fidelity': 'Every quoted word and figure in the Issues List matches the verified redline',
+  'scrub-content-intact': 'Every visible word, figure, link, and formatting attribute matches the accepted document',
+  'scrub-metadata-clean': 'No targeted metadata, comments, tracked changes, or revision IDs remain',
+  'scrub-structure': 'The scrubbed Word file is structurally sound',
 };
 
 /** Render a report as the short text file a user can keep with the redline. */
