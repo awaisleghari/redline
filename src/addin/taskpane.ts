@@ -126,6 +126,12 @@ let scrubDocxName = 'clean-scrubbed.docx';
 let activeDialog: DialogHandle | undefined;
 let activeAbort: AbortController | undefined;
 let running = false;
+let outlookAttachSeq = 0;
+let scrubAttachSeq = 0;
+let outlookRefreshSeq = 0;
+let outlookAttachBusy = false;
+let scrubAttachBusy = false;
+const slotLoadSeq: Record<Role, number> = { original: 0, modified: 0 };
 
 function setError(id: string, message?: string): void {
   const node = el(id);
@@ -159,22 +165,30 @@ function switchTab(tab: TabId): void {
   }
 }
 
-async function ingestBytes(role: Role, name: string, bytes: Uint8Array, fromWord = false): Promise<boolean> {
+async function ingestBytes(
+  role: Role,
+  name: string,
+  bytes: Uint8Array,
+  fromWord = false,
+  expectedSeq?: number,
+): Promise<boolean> {
+  const seq = expectedSeq ?? ++slotLoadSeq[role];
   setError(`error-${role}`);
   const metaError = refusalForMeta({ name, size: bytes.byteLength }, role);
   if (metaError) {
-    setError(`error-${role}`, metaError);
+    if (slotLoadSeq[role] === seq) setError(`error-${role}`, metaError);
     return false;
   }
   const kind = fileKindOf(name);
   if (!kind) {
-    setError(`error-${role}`, `Only .docx and .pdf files are supported.`);
+    if (slotLoadSeq[role] === seq) setError(`error-${role}`, `Only .docx and .pdf files are supported.`);
     return false;
   }
 
   let hasTrackedChanges = false;
   if (kind === 'docx') {
     const inspect = await producer.inspectUpload(bytes);
+    if (slotLoadSeq[role] !== seq) return false;
     if (!inspect.valid) {
       setError(`error-${role}`, invalidDocxMessage(role));
       return false;
@@ -182,33 +196,41 @@ async function ingestBytes(role: Role, name: string, bytes: Uint8Array, fromWord
     hasTrackedChanges = inspect.hasTrackedChanges;
   } else {
     const inspect = await inspectPdfUpload(bytes, role);
+    if (slotLoadSeq[role] !== seq) return false;
     if (!inspect.valid) {
       setError(`error-${role}`, inspect.refusal);
       return false;
     }
   }
 
+  if (slotLoadSeq[role] !== seq) return false;
   slots[role] = { name: displayName(name), kind, bytes, hasTrackedChanges, fromWord };
   renderSlot(role);
   return true;
 }
 
 async function handleFileInput(role: Role, file: File): Promise<void> {
+  const seq = ++slotLoadSeq[role];
   const bytes = new Uint8Array(await file.arrayBuffer());
-  await ingestBytes(role, file.name, bytes, false);
+  if (slotLoadSeq[role] !== seq) return;
+  await ingestBytes(role, file.name, bytes, false, seq);
 }
 
 async function refreshActiveWordDoc(): Promise<void> {
   if (!host.readActiveDocument) return;
+  const seq = ++slotLoadSeq.modified;
   const statusEl = el('word-status');
   statusEl.textContent = 'Reading active Word document…';
   try {
     const doc = await host.readActiveDocument((done, total) => {
-      statusEl.textContent = `Reading slice ${done} of ${total}…`;
+      if (slotLoadSeq.modified === seq) statusEl.textContent = `Reading slice ${done} of ${total}…`;
     });
-    const ok = await ingestBytes('modified', doc.name, doc.bytes, true);
+    if (slotLoadSeq.modified !== seq) return;
+    const ok = await ingestBytes('modified', doc.name, doc.bytes, true, seq);
+    if (slotLoadSeq.modified !== seq) return;
     statusEl.textContent = ok ? `Loaded "${doc.name}" (${formatBytes(doc.bytes.byteLength)}) into Modified.` : 'Could not validate active Word document.';
   } catch (error) {
+    if (slotLoadSeq.modified !== seq) return;
     statusEl.textContent = error instanceof Error ? error.message : String(error);
   }
 }
@@ -354,6 +376,17 @@ function renderResults(): void {
   setHidden('export-issues-docx', !state.staticRedline);
   setHidden('export-issues-csv', !state.staticRedline);
 
+  const isOutlookCompose = host.kind === 'outlook' && host.outlookMode === 'compose';
+  const hasIssuesList = Boolean(state.staticRedline && state.insightsDoc && state.insights);
+  const hasAnyAttach = Boolean(state.staticRedline || state.tracked || state.pdfCompare?.flowingPdf);
+  setHidden('outlook-attach-actions', !isOutlookCompose || !hasAnyAttach);
+  setHidden('attach-static-email', !isOutlookCompose || !state.staticRedline);
+  setHidden('attach-tracked-email', !isOutlookCompose || !state.tracked);
+  setHidden('attach-pdf-email', !isOutlookCompose || !(state.staticRedline || state.pdfCompare?.flowingPdf));
+  setHidden('attach-issues-docx-email', !isOutlookCompose || !hasIssuesList);
+  setHidden('attach-issues-csv-email', !isOutlookCompose || !hasIssuesList);
+  setHidden('outlook-attach-status', true);
+
   const pdfNote = el('export-pdf-note');
   if (state.pairKind === 'docx-docx') {
     pdfNote.textContent = 'Making a PDF for a Word comparison sends the checked static redline to our server, where it is deleted immediately after conversion.';
@@ -377,6 +410,8 @@ function setRunning(active: boolean, text = ''): void {
 
 async function runAddinComparison(): Promise<void> {
   if (!slots.original || !slots.modified || running) return;
+  outlookAttachSeq++;
+  resetOutlookAttachBusy();
   activeDialog?.close();
   const orig = slots.original;
   const mod = slots.modified;
@@ -773,8 +808,11 @@ async function handleDownloadPdf(changedOnly: boolean): Promise<void> {
 }
 
 async function runActiveDocScrub(provided?: { name: string; bytes: Uint8Array }): Promise<void> {
+  scrubAttachSeq++;
+  resetScrubAttachBusy();
   setError('scrub-error');
   setHidden('scrub-result', true);
+  setScrubAttachStatus();
   scrubDocxBytes = undefined;
 
   let target = provided;
@@ -832,9 +870,13 @@ async function runActiveDocScrub(provided?: { name: string; bytes: Uint8Array })
       const stem = target.name.replace(/\.docx$/i, '');
       scrubDocxName = `${stem}-clean.docx`;
       setHidden('scrub-open-word', host.kind !== 'word');
+      setHidden('scrub-attach-email', !(host.kind === 'outlook' && host.outlookMode === 'compose'));
+      setHidden('scrub-attach-status', true);
       setHidden('scrub-download', false);
     } else {
       setHidden('scrub-open-word', true);
+      setHidden('scrub-attach-email', true);
+      setHidden('scrub-attach-status', true);
       setHidden('scrub-download', true);
       const firstFail = result.checkReport.checks.find((c) => !c.passed)?.failure?.message;
       if (firstFail) setError('scrub-error', firstFail);
@@ -845,6 +887,299 @@ async function runActiveDocScrub(provided?: { name: string; bytes: Uint8Array })
     btn.disabled = false;
     btn.textContent = host.kind === 'word' ? 'Scrub Active Document' : 'Scrub Word Document';
   }
+}
+
+function setOutlookAttachStatus(message?: string): void {
+  const node = el('outlook-attach-status');
+  node.textContent = message ?? '';
+  node.hidden = !message;
+}
+
+function setScrubAttachStatus(message?: string): void {
+  const node = el('scrub-attach-status');
+  node.textContent = message ?? '';
+  node.hidden = !message;
+}
+
+const OUTLOOK_ATTACH_BUTTON_IDS = [
+  'attach-static-email',
+  'attach-tracked-email',
+  'attach-pdf-email',
+  'attach-issues-docx-email',
+  'attach-issues-csv-email',
+] as const;
+
+function setOutlookAttachButtonsDisabled(disabled: boolean): void {
+  for (const id of OUTLOOK_ATTACH_BUTTON_IDS) {
+    el<HTMLButtonElement>(id).disabled = disabled;
+  }
+}
+
+function resetOutlookAttachBusy(): void {
+  outlookAttachBusy = false;
+  setOutlookAttachButtonsDisabled(false);
+}
+
+function resetScrubAttachBusy(): void {
+  scrubAttachBusy = false;
+  el<HTMLButtonElement>('scrub-attach-email').disabled = false;
+}
+
+async function attachVerifiedBytes(
+  bytes: Uint8Array,
+  fileName: string,
+  channel: 'outlook' | 'scrub',
+  existingSeq?: number,
+): Promise<void> {
+  const onStatus = channel === 'outlook' ? setOutlookAttachStatus : setScrubAttachStatus;
+  if (!host.attachFileToEmail) {
+    onStatus('Attaching files is only available in Outlook Compose mode.');
+    return;
+  }
+  const ownsBusy = existingSeq === undefined;
+  if (ownsBusy) {
+    if (channel === 'outlook') {
+      if (outlookAttachBusy) return;
+      outlookAttachBusy = true;
+      setOutlookAttachButtonsDisabled(true);
+    } else {
+      if (scrubAttachBusy) return;
+      scrubAttachBusy = true;
+      el<HTMLButtonElement>('scrub-attach-email').disabled = true;
+    }
+  }
+  const seq = existingSeq ?? (channel === 'outlook' ? ++outlookAttachSeq : ++scrubAttachSeq);
+  const isCurrent = (): boolean =>
+    channel === 'outlook' ? outlookAttachSeq === seq : scrubAttachSeq === seq;
+  onStatus(`Attaching "${fileName}"…`);
+  try {
+    await host.attachFileToEmail(bytes, fileName);
+    if (!isCurrent()) return;
+    onStatus(`Attached "${fileName}" to your email draft.`);
+  } catch (error) {
+    if (!isCurrent()) return;
+    onStatus(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (ownsBusy && isCurrent()) {
+      if (channel === 'outlook') resetOutlookAttachBusy();
+      else resetScrubAttachBusy();
+    }
+  }
+}
+
+async function handleAttachIssuesList(format: 'docx' | 'csv'): Promise<void> {
+  const currentState = state;
+  if (outlookAttachBusy || !currentState?.staticRedline || !currentState.insightsDoc || !currentState.insights) return;
+  const seq = ++outlookAttachSeq;
+  outlookAttachBusy = true;
+  setOutlookAttachButtonsDisabled(true);
+  setOutlookAttachStatus(`Building and checking Issues List (.${format})…`);
+  try {
+    const summary = buildIssuesList(currentState.insightsDoc, currentState.insights, {
+      filter: 'all',
+      meta: {
+        originalName: currentState.details.originalName,
+        modifiedName: currentState.details.modifiedName,
+        comparedAt: currentState.details.comparedAt,
+      },
+    });
+    const result = await runIssuesListExport(
+      {
+        staticRedlineDocx: currentState.staticRedline,
+        originalName: currentState.details.originalName,
+        modifiedName: currentState.details.modifiedName,
+        format,
+        summary,
+      },
+      {
+        buildDocx: (s) => buildIssuesListDocx(s),
+        buildCsv: (s) => buildIssuesListCsvBytes(s),
+        checkIssuesList: (input) => checker.checkIssuesList(input),
+      },
+    );
+    if (state !== currentState || outlookAttachSeq !== seq) return;
+    currentState.reports['issues-list'] = result.report;
+    renderChecksPanel();
+
+    const fileBytes = format === 'docx' ? result.docx : result.csv;
+    const fileName = format === 'docx' ? 'redline-issues-list.docx' : 'redline-issues-list.csv';
+    if (!fileBytes) {
+      setOutlookAttachStatus('Issues List withheld by the independent Checker. See Checks tab.');
+      return;
+    }
+    await attachVerifiedBytes(fileBytes, fileName, 'outlook', seq);
+  } catch (error) {
+    if (state !== currentState || outlookAttachSeq !== seq) return;
+    setOutlookAttachStatus(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (outlookAttachSeq === seq) resetOutlookAttachBusy();
+  }
+}
+
+async function handleAttachPdf(): Promise<void> {
+  const currentState = state;
+  if (outlookAttachBusy || !currentState) return;
+  if (currentState.pdfCompare?.flowingPdf) {
+    await attachVerifiedBytes(currentState.pdfCompare.flowingPdf, 'redline-flowing.pdf', 'outlook');
+    return;
+  }
+  if (currentState.pdf) {
+    await attachVerifiedBytes(currentState.pdf, 'redline.pdf', 'outlook');
+    return;
+  }
+  if (!currentState.staticRedline) return;
+  const seq = ++outlookAttachSeq;
+  outlookAttachBusy = true;
+  setOutlookAttachButtonsDisabled(true);
+  setOutlookAttachStatus('Converting static redline to PDF…');
+  try {
+    const result = await runPdf(currentState.staticRedline, {
+      convert: async (docx) => {
+        const printCopy = await producer.makePrintCopy(docx);
+        const response = await fetch(PDF_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': DOCX_MIME },
+          body: new Blob([printCopy.slice().buffer]),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        return new Uint8Array(await response.arrayBuffer());
+      },
+      check: (input) => checker.checkPdfComplete(input),
+    });
+    if (state !== currentState || outlookAttachSeq !== seq) return;
+    currentState.reports.pdf = result.report;
+    renderChecksPanel();
+    if (!result.file) {
+      setOutlookAttachStatus(result.report.checks[0]?.failure?.message || 'PDF conversion failed.');
+      return;
+    }
+    currentState.pdf = result.file;
+    setHidden('export-pdf-changed', false);
+    await attachVerifiedBytes(result.file, 'redline.pdf', 'outlook', seq);
+  } catch (error) {
+    if (state !== currentState || outlookAttachSeq !== seq) return;
+    setOutlookAttachStatus(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (outlookAttachSeq === seq) resetOutlookAttachBusy();
+  }
+}
+
+async function loadOutlookAttachmentIntoSlot(attachmentId: string, role: Role): Promise<boolean> {
+  if (!host.readEmailAttachment) return false;
+  const seq = ++slotLoadSeq[role];
+  const statusEl = el('outlook-status');
+  statusEl.textContent = `Loading attachment into ${role === 'original' ? 'Original' : 'Modified'}…`;
+  try {
+    const doc = await host.readEmailAttachment(attachmentId);
+    if (slotLoadSeq[role] !== seq) return false;
+    const ok = await ingestBytes(role, doc.name, doc.bytes, false, seq);
+    if (slotLoadSeq[role] !== seq) return false;
+    statusEl.textContent = ok
+      ? `Loaded "${doc.name}" into ${role === 'original' ? 'Original' : 'Modified'}.`
+      : `Could not validate "${doc.name}".`;
+    return ok;
+  } catch (error) {
+    if (slotLoadSeq[role] !== seq) return false;
+    statusEl.textContent = error instanceof Error ? error.message : String(error);
+    return false;
+  }
+}
+
+async function refreshOutlookAttachments(): Promise<void> {
+  if (!host.listEmailAttachments) return;
+  const myRefreshSeq = ++outlookRefreshSeq;
+  const statusEl = el('outlook-status');
+  const listEl = el('outlook-attachments-list');
+  const compareTwoBtn = el<HTMLButtonElement>('outlook-compare-two');
+  listEl.replaceChildren();
+  compareTwoBtn.hidden = true;
+  compareTwoBtn.disabled = false;
+
+  let all;
+  try {
+    all = await host.listEmailAttachments();
+  } catch (error) {
+    if (myRefreshSeq !== outlookRefreshSeq) return;
+    statusEl.textContent = error instanceof Error ? error.message : String(error);
+    return;
+  }
+  if (myRefreshSeq !== outlookRefreshSeq) return;
+
+  const visible = all.filter((a) => a.status !== 'inline');
+  const supported = visible.filter((a) => a.status === 'supported');
+
+  for (const att of visible) {
+    const li = document.createElement('li');
+    li.className = 'rl-addin-att-item';
+    li.dataset.status = att.status;
+
+    const meta = document.createElement('div');
+    meta.className = 'rl-addin-att-meta';
+    const name = document.createElement('span');
+    name.className = 'rl-addin-att-name';
+    name.textContent = att.size > 0 ? `${att.name} (${formatBytes(att.size)})` : att.name;
+    meta.append(name);
+
+    if (att.reason) {
+      const warn = document.createElement('span');
+      warn.className = 'rl-addin-att-warn';
+      warn.textContent = att.reason;
+      meta.append(warn);
+    }
+    li.append(meta);
+
+    if (att.status === 'supported') {
+      const actions = document.createElement('div');
+      actions.className = 'rl-addin-att-actions';
+      for (const role of ['original', 'modified'] as const) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rl-btn rl-addin-outline';
+        btn.textContent = role === 'original' ? 'Use as Original' : 'Use as Modified';
+        btn.addEventListener('click', () => void loadOutlookAttachmentIntoSlot(att.id, role));
+        actions.append(btn);
+      }
+      li.append(actions);
+    }
+    listEl.append(li);
+  }
+
+  if (supported.length === 0) {
+    statusEl.textContent = 'No .docx or .pdf attachments found on this email. Drop or pick files below to compare.';
+    return;
+  }
+
+  if (supported.length === 1) {
+    const single = supported[0]!;
+    const ok = await loadOutlookAttachmentIntoSlot(single.id, 'modified');
+    if (myRefreshSeq !== outlookRefreshSeq) return;
+    if (ok) {
+      statusEl.textContent = `Loaded "${single.name}" into Modified. Drop or pick your Original draft below.`;
+    }
+    return;
+  }
+
+  if (supported.length === 2) {
+    const [first, second] = supported as [typeof supported[number], typeof supported[number]];
+    statusEl.textContent = `Found 2 supported attachments: "${first.name}" and "${second.name}".`;
+    compareTwoBtn.hidden = false;
+    compareTwoBtn.onclick = async () => {
+      if (running || myRefreshSeq !== outlookRefreshSeq) return;
+      compareTwoBtn.disabled = true;
+      try {
+        const ok1 = await loadOutlookAttachmentIntoSlot(first.id, 'original');
+        if (!ok1 || running || myRefreshSeq !== outlookRefreshSeq) return;
+        const ok2 = await loadOutlookAttachmentIntoSlot(second.id, 'modified');
+        if (!ok2 || running || myRefreshSeq !== outlookRefreshSeq) return;
+        await runAddinComparison();
+      } finally {
+        if (myRefreshSeq === outlookRefreshSeq) compareTwoBtn.disabled = false;
+      }
+    };
+    return;
+  }
+
+  statusEl.textContent = `Found ${supported.length} supported attachments. Assign one as Original and one as Modified.`;
 }
 
 function wireEvents(): void {
@@ -872,6 +1207,8 @@ function wireEvents(): void {
   }
 
   el('addin-swap').addEventListener('click', () => {
+    slotLoadSeq.original++;
+    slotLoadSeq.modified++;
     const tmp = slots.original;
     slots.original = slots.modified;
     slots.modified = tmp;
@@ -885,6 +1222,14 @@ function wireEvents(): void {
   el('addin-reset').addEventListener('click', () => {
     activeAbort?.abort();
     activeDialog?.close();
+    slotLoadSeq.original++;
+    slotLoadSeq.modified++;
+    outlookRefreshSeq++;
+    outlookAttachSeq++;
+    scrubAttachSeq++;
+    resetOutlookAttachBusy();
+    resetScrubAttachBusy();
+    el<HTMLButtonElement>('outlook-compare-two').disabled = false;
     slots.original = undefined;
     slots.modified = undefined;
     state = undefined;
@@ -894,6 +1239,8 @@ function wireEvents(): void {
     setError('flow-error');
     setError('export-status');
     setError('scrub-error');
+    setOutlookAttachStatus();
+    setScrubAttachStatus();
     setHidden('tracked-notice', true);
     setHidden('scrub-result', true);
     renderSlot('original');
@@ -902,6 +1249,7 @@ function wireEvents(): void {
   });
 
   el('word-refresh').addEventListener('click', () => void refreshActiveWordDoc());
+  el('outlook-refresh').addEventListener('click', () => void refreshOutlookAttachments());
 
   for (const tab of ['summary', 'checks', 'insights'] as const) {
     el(`tab-btn-${tab}`).addEventListener('click', () => switchTab(tab));
@@ -925,6 +1273,16 @@ function wireEvents(): void {
   el('export-pdf-changed').addEventListener('click', () => void handleDownloadPdf(true));
   el('export-issues-docx').addEventListener('click', () => void handleExportIssuesList('docx'));
   el('export-issues-csv').addEventListener('click', () => void handleExportIssuesList('csv'));
+
+  el('attach-static-email').addEventListener('click', () => {
+    if (state?.staticRedline) void attachVerifiedBytes(state.staticRedline, 'redline-static.docx', 'outlook');
+  });
+  el('attach-tracked-email').addEventListener('click', () => {
+    if (state?.tracked) void attachVerifiedBytes(state.tracked, 'redline-tracked.docx', 'outlook');
+  });
+  el('attach-pdf-email').addEventListener('click', () => void handleAttachPdf());
+  el('attach-issues-docx-email').addEventListener('click', () => void handleAttachIssuesList('docx'));
+  el('attach-issues-csv-email').addEventListener('click', () => void handleAttachIssuesList('csv'));
 
   el('download-check-report').addEventListener('click', () => {
     if (!state) return;
@@ -959,6 +1317,9 @@ function wireEvents(): void {
   el('scrub-open-word').addEventListener('click', async () => {
     if (scrubDocxBytes) await host.openDocxInHost(scrubDocxBytes, scrubDocxName);
   });
+  el('scrub-attach-email').addEventListener('click', () => {
+    if (scrubDocxBytes) void attachVerifiedBytes(scrubDocxBytes, scrubDocxName, 'scrub');
+  });
   el('scrub-download').addEventListener('click', () => {
     if (scrubDocxBytes) browserDownload(scrubDocxBytes, DOCX_MIME, scrubDocxName);
   });
@@ -981,6 +1342,10 @@ async function init(): Promise<void> {
     setHidden('word-bar', false);
     el('scrub-run').textContent = 'Scrub Active Document';
     await refreshActiveWordDoc();
+  } else if (host.kind === 'outlook') {
+    setHidden('outlook-bar', false);
+    el('scrub-run').textContent = 'Scrub Word Document';
+    await refreshOutlookAttachments();
   } else {
     el('scrub-run').textContent = 'Scrub Word Document';
   }

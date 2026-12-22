@@ -1,0 +1,50 @@
+<!--
+section: reference
+label: word & Outlook add-in
+title: Word & Outlook add-in
+intro: Use <code>redline</code> right inside Microsoft Word and Outlook on Windows, Mac, and the web — with the same local comparison engine, independent Checker, Legal Insights, Issues List, and Metadata Scrubber.
+order: 10
+icon: compass
+-->
+<h2 id="addin-downloads">Download the manifest files</h2>
+<p>Redline ships as two small Microsoft Office manifest files (XML). Download the one(s) you need — both work across Windows, Mac, and Office on the web, and point straight to <code>https://useredline.dev/addin/</code>.</p>
+<ul>
+  <li><a href="/addin/word-manifest.xml" download="word-manifest.xml"><b>Download Word add-in manifest</b></a> (<code>word-manifest.xml</code>)</li>
+  <li><a href="/addin/outlook-manifest.xml" download="outlook-manifest.xml"><b>Download Outlook add-in manifest</b></a> (<code>outlook-manifest.xml</code>)</li>
+</ul>
+
+<h2 id="addin-web">Word and Outlook on the web</h2>
+<ol>
+  <li><b>Word on the web:</b> Open any document → click <b>Add-ins</b> → <b>More Add-ins</b> → <b>My Add-ins</b> → <b>Upload My Add-in</b> → select <code>word-manifest.xml</code>.</li>
+  <li><b>Outlook on the web:</b> Open <b>Settings</b> (or click <b>Apps</b> / <b>Get Add-ins</b>) → <b>My add-ins</b> → <b>Add a custom add-in</b> → <b>Add from file</b> → select <code>outlook-manifest.xml</code>.</li>
+</ol>
+<p>Once installed, click <b>Redline</b> on Word’s <b>Home</b> tab or on any email in Outlook (while reading or replying).</p>
+
+<h2 id="addin-mac">Word and Outlook on Mac</h2>
+<ul>
+  <li><b>Word for Mac:</b> Copy <code>word-manifest.xml</code> into <code>~/Library/Containers/com.microsoft.Word/Data/Documents/wef/</code> (create the <code>wef</code> folder if it does not exist), then restart Word. Click <b>Home → Add-ins → Redline</b>.</li>
+  <li><b>Outlook for Mac:</b> Upload <code>outlook-manifest.xml</code> once in Outlook on the web (above). Microsoft automatically syncs it to your Outlook for Mac toolbar.</li>
+</ul>
+
+<h2 id="addin-windows">Word and Outlook on Windows</h2>
+<ul>
+  <li><b>Word for Windows:</b> Place <code>word-manifest.xml</code> in a shared folder, add that folder under <b>File → Options → Trust Center → Trust Center Settings → Trusted Add-in Catalogs</b> (tick <b>Show in Menu</b>), restart Word, and open <b>Insert / Home → Add-ins → Shared Folder → Redline</b>.</li>
+  <li><b>Outlook for Windows:</b> Upload <code>outlook-manifest.xml</code> once in Outlook on the web (above). It syncs automatically to desktop Outlook for Windows.</li>
+</ul>
+
+<h2 id="addin-admin" data-toc="Firm-wide deployment">Firm-wide deployment (Microsoft 365 Admin Center)</h2>
+<p>IT admins can deploy Redline to an entire practice group or firm in under two minutes:</p>
+<ol>
+  <li>Open the <b>Microsoft 365 Admin Center</b> → <b>Settings → Integrated apps</b>.</li>
+  <li>Click <b>Upload custom apps</b> → choose <b>Office Add-in</b> → upload <code>word-manifest.xml</code> and/or <code>outlook-manifest.xml</code>.</li>
+  <li>Assign the add-in to yourself, a pilot team, or the whole organization and click <b>Deploy</b>.</li>
+</ol>
+
+<h2 id="addin-privacy">Privacy and verification</h2>
+<ul>
+  <li><b>Runs locally in Office’s webview:</b> Word and Outlook load Redline directly from <code>https://useredline.dev/addin/</code>. Your documents stay in memory on your device and are never saved to browser storage or our servers.</li>
+  <li><b>Independent Checker enforced:</b> Every Word file, Changed-Pages PDF, Issues List, and scrubbed clean copy is checked before it can be opened in Word, downloaded, or attached to an email.</li>
+  <li><b>One optional server step:</b> Converting a Word-to-Word static redline to PDF sends that checked static redline to our converter and deletes it immediately. PDF-to-PDF and Word-to-PDF comparisons stay 100% on your device.</li>
+  <li><b>Cloud-link attachments in Outlook:</b> If an email includes a OneDrive or SharePoint link instead of a real attachment, download the file first and drop it into Redline’s slot.</li>
+  <li><b>Zero AI:</b> No generative AI or language model is used anywhere.</li>
+</ul>

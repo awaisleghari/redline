@@ -322,4 +322,172 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
     expect(cleanCore ?? '').not.toContain('Confidential Partner');
     expect(errors).toEqual([]);
   });
+
+  test('mock Outlook Read host flags cloud links and runs 1-click compare on 2 attachments', async ({ page, context }) => {
+    const errors = watchErrors(page);
+    await stubOfficeCdn(page);
+    const pair = await buildPair(pairById('several-changes'));
+    const origB64 = Buffer.from(pair.original).toString('base64');
+    const modB64 = Buffer.from(pair.modified).toString('base64');
+
+    await page.addInitScript(
+      ({ orig, mod }) => {
+        const contentMap: Record<string, string> = { 'att-1': orig, 'att-2': mod };
+        (window as any).__REDLINE_MOCK_OFFICE__ = {
+          host: 'outlook',
+          outlookMode: 'read',
+          mailboxItem: {
+            attachments: [
+              { id: 'att-1', name: 'MSA_v1.docx', size: orig.length, attachmentType: 'file' },
+              { id: 'att-2', name: 'MSA_v2.docx', size: mod.length, attachmentType: 'file' },
+              { id: 'att-cloud', name: 'SharePointDraft.docx', size: 0, attachmentType: 'cloud' },
+            ],
+            getAttachmentContentAsync(id: string, cb: (r: any) => void) {
+              const content = contentMap[id];
+              if (content) cb({ status: 'succeeded', value: { content, format: 'base64' } });
+              else cb({ status: 'failed', value: { content: '', format: 'url' }, error: { message: 'Cloud link' } });
+            },
+          },
+        };
+      },
+      { orig: origB64, mod: modB64 },
+    );
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.goto('/addin');
+
+    await expect(page.locator('#host-badge')).toHaveText('Microsoft Outlook');
+    await expect(page.locator('#outlook-bar')).toBeVisible();
+    await expect(page.locator('#outlook-attachments-list')).toContainText('OneDrive/SharePoint cloud link');
+    await expect(page.locator('#outlook-compare-two')).toBeVisible();
+
+    await page.locator('#outlook-compare-two').click();
+    await expect(page.locator('#results-section')).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('#summary-verdict')).toHaveAttribute('data-passed', 'true');
+
+    const popupPromise = context.waitForEvent('page');
+    await page.locator('#open-viewer').click();
+    const dialog = await popupPromise;
+    await stubOfficeCdn(dialog);
+    await expect(dialog.locator('#dialog-controls')).toBeVisible({ timeout: 30_000 });
+    await dialog.close();
+    expect(errors).toEqual([]);
+  });
+
+  test('mock Outlook Read host auto-loads single attachment into Modified slot', async ({ page }) => {
+    const errors = watchErrors(page);
+    await stubOfficeCdn(page);
+    const pair = await buildPair(pairById('several-changes'));
+    const modB64 = Buffer.from(pair.modified).toString('base64');
+
+    await page.addInitScript((mod) => {
+      (window as any).__REDLINE_MOCK_OFFICE__ = {
+        host: 'outlook',
+        outlookMode: 'read',
+        mailboxItem: {
+          attachments: [{ id: 'only-1', name: 'Counterparty_Rev.docx', size: mod.length, attachmentType: 'file' }],
+          getAttachmentContentAsync(_id: string, cb: (r: any) => void) {
+            cb({ status: 'succeeded', value: { content: mod, format: 'base64' } });
+          },
+        },
+      };
+    }, modB64);
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.goto('/addin');
+
+    await expect(page.locator('#outlook-bar')).toBeVisible();
+    await expect(page.locator('#title-modified')).toHaveText('Counterparty_Rev.docx');
+
+    await page.locator('#addin-original').setInputFiles({
+      name: 'PriorDraft.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.original),
+    });
+    await page.locator('#addin-compare').click();
+    await expect(page.locator('#results-section')).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('#summary-verdict')).toHaveAttribute('data-passed', 'true');
+    expect(errors).toEqual([]);
+  });
+
+  test('mock Outlook Compose host attaches verified Static Redline, Issues List CSV, and Scrubbed Clean Copy to draft', async ({ page }) => {
+    const errors = watchErrors(page);
+    await stubOfficeCdn(page);
+    const pair = await buildPair(pairById('several-changes'));
+    const dirtyDocx = await buildDocxWithMetadata();
+
+    await page.addInitScript(() => {
+      const state = {
+        host: 'outlook' as const,
+        outlookMode: 'compose' as const,
+        attachedFiles: [] as Array<{ name: string; base64: string }>,
+        mailboxItem: {
+          getAttachmentsAsync(cb: (r: any) => void) {
+            cb({ status: 'succeeded', value: [] });
+          },
+          addFileAttachmentFromBase64Async(
+            base64: string,
+            name: string,
+            _opts: { isInline?: boolean },
+            cb: (r: any) => void,
+          ) {
+            state.attachedFiles.push({ name, base64 });
+            cb({ status: 'succeeded', value: `att-${state.attachedFiles.length}` });
+          },
+        },
+      };
+      (window as any).__REDLINE_MOCK_OFFICE__ = state;
+    });
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.goto('/addin');
+    await expect(page.locator('#host-badge')).toHaveText('Microsoft Outlook (Compose)');
+    // Nothing runs past the edge of the narrow pane.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
+    await page.locator('#addin-original').setInputFiles({
+      name: 'v1.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.original),
+    });
+    await page.locator('#addin-modified').setInputFiles({
+      name: 'v2.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.modified),
+    });
+    await page.locator('#addin-compare').click();
+    await expect(page.locator('#results-section')).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('#outlook-attach-actions')).toBeVisible();
+
+    await page.locator('#attach-static-email').click();
+    await expect(page.locator('#outlook-attach-status')).toContainText('Attached "redline-static.docx"');
+
+    await page.locator('#attach-issues-csv-email').click();
+    await expect(page.locator('#outlook-attach-status')).toContainText('Attached "redline-issues-list.csv"');
+
+    // Scrub dirty doc and attach verified clean copy
+    await page.locator('#addin-modified').setInputFiles({
+      name: 'client-dirty.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: dirtyDocx,
+    });
+    await page.locator('#scrub-run').click();
+    await expect(page.locator('#scrub-verdict')).toHaveText('3 / 3 checks passed — ready', { timeout: 30_000 });
+    await expect(page.locator('#scrub-attach-email')).toBeVisible();
+    await page.locator('#scrub-attach-email').click();
+    await expect(page.locator('#scrub-attach-status')).toContainText('clean.docx');
+
+    const attached: Array<{ name: string; base64: string }> = await page.evaluate(
+      () => (window as any).__REDLINE_MOCK_OFFICE__.attachedFiles,
+    );
+    expect(attached.map((a) => a.name)).toEqual([
+      'redline-static.docx',
+      'redline-issues-list.csv',
+      'client-dirty-clean.docx',
+    ]);
+    expect(Buffer.from(attached[0]!.base64, 'base64').subarray(0, 2).toString('latin1')).toBe('PK');
+    expect(Buffer.from(attached[1]!.base64, 'base64').toString('utf8')).toContain('Item');
+    expect(Buffer.from(attached[2]!.base64, 'base64').subarray(0, 2).toString('latin1')).toBe('PK');
+    expect(errors).toEqual([]);
+  });
 });
