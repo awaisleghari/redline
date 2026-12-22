@@ -11,6 +11,17 @@ import { unzip } from '../../src/common/zip';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { PAIR_SPECS, buildPair } from '../fixtures/pairs';
 
+/** The formats, the download button and the checks are in the Export panel; the rest of the workspace waits while it is open. */
+async function openExport(page: Page): Promise<void> {
+  if (await page.locator('#export-sheet').evaluate((sheet: HTMLElement) => sheet.inert)) await page.locator('#export-open').click();
+  await expect(page.locator('#export-close')).toBeInViewport({ ratio: 1 });
+}
+async function closeExport(page: Page): Promise<void> {
+  if (!(await page.locator('#export-sheet').evaluate((sheet: HTMLElement) => sheet.inert))) await page.locator('#export-close').click();
+  await expect(page.locator('#export-sheet')).toBeHidden();
+}
+
+
 const PDF_MIME = 'application/pdf';
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -42,9 +53,8 @@ async function pickPhase1Format(
   page: Page,
   format: 'pdf' | 'pdf-changed' | 'pdf-annotated' | 'static' | 'tracked',
 ): Promise<void> {
-  await page.locator('#download-more').click();
+  await openExport(page);
   await page.locator(`#download-menu [data-format="${format}"]`).click();
-  await expect(page.locator('#download-menu')).toBeHidden();
   await expect(page.locator('#download')).toHaveAttribute('data-format', format);
 }
 
@@ -56,8 +66,10 @@ async function downloadPhase1(
     await pickPhase1Format(page, format);
   }
   const downloadPromise = page.waitForEvent('download', { timeout: 60_000 });
+  await openExport(page);
   await page.locator('#download').click();
   const dl = await downloadPromise;
+  await closeExport(page);
   return {
     name: dl.suggestedFilename(),
     bytes: new Uint8Array(await readFile(await dl.path())),
@@ -226,6 +238,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
     await expect(page.locator('#meta-original')).toContainText('original · pdf · 2 pages');
     await expect(page.locator('#meta-modified')).toContainText('modified · pdf · 2 pages');
 
+    await closeExport(page);
     await page.locator('#create').click();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 90_000 });
 
@@ -250,7 +263,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
     );
 
     // Export menu shows the 3 digital local options and hides both Word tracked-changes and Annotated Original PDF
-    await page.locator('#download-more').click();
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="tracked"]')).toBeHidden();
     await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeHidden();
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeVisible();
@@ -260,30 +273,28 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
     await expect(page.locator('#pdf-note')).toContainText('Nothing is sent to any server.');
     await page.keyboard.press('Escape');
 
-    // Verify topbar legend never overlaps title/subtitle even at 980px width in Flowing mode
-    const assertNoLegendOverlap = async () => {
+    // The controls on top of the document never overlap one another, even at 980px width.
+    const assertNoOverlap = async () => {
       const overlap = await page.evaluate(() => {
-        const leg = document.querySelector('.rl-legend')?.getBoundingClientRect();
-        const title = document.querySelector('#viewer-title')?.getBoundingClientRect();
-        const sub = document.querySelector('#viewer-subtitle')?.getBoundingClientRect();
-        if (!leg || leg.width === 0) return false;
-        const hits = (a: DOMRect, b: DOMRect | undefined) =>
-          !!b && b.width > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-        return hits(leg, title) || hits(leg, sub);
+        const one = document.querySelector('#view-switch')!.getBoundingClientRect();
+        const two = document.querySelector('#export-open')!.getBoundingClientRect();
+        return one.left < two.right && one.right > two.left && one.top < two.bottom && one.bottom > two.top;
       });
       expect(overlap).toBe(false);
     };
-    await assertNoLegendOverlap();
+    await assertNoOverlap();
     await page.setViewportSize({ width: 980, height: 760 });
-    await assertNoLegendOverlap();
+    await assertNoOverlap();
     await page.setViewportSize({ width: 1280, height: 720 });
 
     // Zoom controls work on Flowing Redline
     const baseZoom = await page.locator('#doc').evaluate((el) => el.style.getPropertyValue('--rl-zoom'));
+    await closeExport(page);
     await page.locator('#zoom-in').click();
     await expect(page.locator('#zoom-reset')).toHaveText('115%');
     const inZoom = await page.locator('#doc').evaluate((el) => el.style.getPropertyValue('--rl-zoom'));
     expect(Number(inZoom)).toBeGreaterThan(Number(baseZoom || '1') * 1.05);
+    await closeExport(page);
     await page.locator('#zoom-reset').click();
     await expect(page.locator('#zoom-reset')).toHaveText('100%');
 
@@ -294,12 +305,14 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
     await expect(page.locator('#doc .rl-inspect-pill')).toHaveCount(0);
 
     // Toggle All pages / Changed pages in Flowing Redline with busy overlay settling cleanly
+    await closeExport(page);
     await page.locator('#pages-changed').click();
     await expect(page.locator('#pages-changed')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#viewer-busy')).toBeHidden();
     await expect(page.locator('#viewer-toast')).toContainText('Showing 1 of 2 changed pages');
     await expect(page.locator('#doc .rl-gap')).toHaveCount(0);
 
+    await closeExport(page);
     await page.locator('#pages-all').click();
     await expect(page.locator('#pages-all')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#viewer-busy')).toBeHidden();
@@ -320,6 +333,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
     expect(Buffer.from(staticDocx.bytes.subarray(0, 2)).toString('ascii')).toBe('PK');
     expect((await unzip(staticDocx.bytes)).has('word/document.xml')).toBe(true);
 
+    await openExport(page);
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#group-pdfcompare')).toBeVisible();
     await expect(page.locator('#group-changed')).toBeVisible();
@@ -378,6 +392,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
 
     await uploadSlot(page, 'original', 'draft.docx', DOCX_MIME, origDocx);
     await uploadSlot(page, 'modified', 'signed.pdf', PDF_MIME, modPdf);
+    await closeExport(page);
     await page.locator('#create').click();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 90_000 });
 
@@ -387,7 +402,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
     await expect(page.locator('#view-mode-switch')).toBeHidden();
     await expect(page.locator('#doc .page-box').first()).toBeVisible();
 
-    await page.locator('#download-more').click();
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeHidden();
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -403,9 +418,11 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
     ]);
     const trackedDocx = await produceTrackedChanges(origDocx, altDocx);
 
+    await closeExport(page);
     await page.locator('#new-redline').click();
     await uploadSlot(page, 'original', 'signed.pdf', PDF_MIME, modPdf);
     await uploadSlot(page, 'modified', 'counter.docx', DOCX_MIME, trackedDocx);
+    await closeExport(page);
     await page.locator('#create').click();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 90_000 });
     await expect(page.locator('#tracked-notice')).toBeVisible();
@@ -463,6 +480,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       await uploadSlot(page, 'original', 'mixed-orig.pdf', PDF_MIME, coldOrig);
       await uploadSlot(page, 'modified', 'mixed-mod.pdf', PDF_MIME, coldMod);
 
+      await closeExport(page);
       await page.locator('#create').click();
       await expect(page.locator('#loading-ocr-notice')).toBeVisible({ timeout: 30_000 });
       await expect(page.locator('#loading-ocr-text')).toContainText('2 of 4 pages are scanned images');
@@ -521,16 +539,20 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       await page.locator('#orig-layout-single').click();
 
       // Zoom controls work on Original Pages
+      await closeExport(page);
       await page.locator('#zoom-in').click();
       await expect(page.locator('#zoom-reset')).toHaveText('115%');
+      await closeExport(page);
       await page.locator('#zoom-reset').click();
       await expect(page.locator('#zoom-reset')).toHaveText('100%');
 
       // Toggle All pages / Changed pages in Original view with centered loading window & toast
+      await closeExport(page);
       await page.locator('#pages-changed').click();
       await expect(page.locator('#viewer-busy')).toBeHidden();
       await expect(page.locator('#pdf-original-host .rl-orig-gap')).toHaveCount(1);
       await expect(page.locator('#viewer-toast')).toContainText('Showing 1 of 2 changed pages');
+      await closeExport(page);
       await page.locator('#pages-all').click();
       await expect(page.locator('#viewer-busy')).toBeHidden();
       await expect(page.locator('#pdf-original-host .rl-orig-gap')).toHaveCount(0);
@@ -540,6 +562,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       expect(annotatedPdf.name).toBe('redline-annotated-original.pdf');
       expect(Buffer.from(annotatedPdf.bytes.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
       await expect(page.locator('#viewer-busy')).toBeHidden();
+      await openExport(page);
       await page.locator('#checks-toggle').click();
       await expect(page.locator('#group-annotated')).toBeVisible();
       await expect(page.locator('#verdict-annotated')).toHaveText('all passed');
@@ -569,9 +592,11 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       });
 
       const fetchesBeforeWarm = ocrModelFetches;
+      await closeExport(page);
       await page.locator('#new-redline').click();
       await uploadSlot(page, 'original', 'sig-orig.pdf', PDF_MIME, warmOrig);
       await uploadSlot(page, 'modified', 'sig-mod.pdf', PDF_MIME, warmMod);
+      await closeExport(page);
       await page.locator('#create').click();
       await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 120_000 });
 
@@ -585,7 +610,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       await expect(page.locator('#change-counter')).toHaveText('0 / 0');
 
       // Changed-pages PDF disabled on 0 changes, Annotated Original PDF stays enabled
-      await page.locator('#download-more').click();
+      await openExport(page);
       await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
       await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeEnabled();
       await page.keyboard.press('Escape');
@@ -634,6 +659,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
 
       await uploadSlot(page, 'original', 'scan-a.pdf', PDF_MIME, scanA);
       await uploadSlot(page, 'modified', 'scan-b.pdf', PDF_MIME, scanB);
+      await closeExport(page);
       await page.locator('#create').click();
 
       await expect(page.locator('#create-cancel')).toBeVisible({ timeout: 30_000 });
@@ -651,6 +677,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       const docxPair = await buildPair(PAIR_SPECS[0]!);
       await uploadSlot(page, 'original', 'orig.docx', DOCX_MIME, docxPair.original);
       await uploadSlot(page, 'modified', 'mod.docx', DOCX_MIME, docxPair.modified);
+      await closeExport(page);
       await page.locator('#create').click();
       await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
 
@@ -665,7 +692,7 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
         'Compared in your browser. Nothing is uploaded, except to make a PDF, which is deleted at once. No AI is used.',
       );
 
-      await page.locator('#download-more').click();
+      await openExport(page);
       await expect(page.locator('#download-menu [data-format="tracked"]')).toBeVisible();
       await expect(page.locator('#download-menu [data-format="pdf-annotated"]')).toBeHidden();
       await expect(page.locator('#pdf-note')).toContainText(

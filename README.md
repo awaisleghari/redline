@@ -23,8 +23,10 @@ npm run dev
 Then open the address it prints (normally http://localhost:5173). The site has
 three screens: the landing page (`/`), the workspace (`/app`) and the docs
 (`/docs`). In the workspace, add an original and a modified `.docx` and press
-create redline. The page shows the redline, a summary of the changes and the
-checks, and offers four downloads from one button: a PDF, a PDF of the changed
+create redline. The workspace opens on every page of the redline at once, with
+the pages that changed lit, a list of the changes, and what each one was and is
+now. The Page view shows the redline as it downloads; Side by side shows one
+page before and after. The Export panel holds the checks and four downloads: a PDF, a PDF of the changed
 pages only, a Word file with the static (Litera-style) redline, and a Word file
 with tracked changes. Each is offered only if every check on it passed.
 
@@ -37,8 +39,9 @@ header or footer keeps the first page it appears on, not every page.
 
 The docs articles are plain files, one per article, in
 `src/app/docs/articles/` (see the README there). The design the screens are
-built to is recorded in the status log in `PLAN.md` (2026-11-25, interface
-redesign).
+built to is in `docs/design/`: open `docs/design/palette.html` to see every
+colour and component working. Anything new follows
+`docs/design/3-styling-anything-new.md`.
 
 The comparison engine is [docxodus](https://www.npmjs.com/package/docxodus), a
 .NET engine compiled to WebAssembly. `npm run dev` and `npm run build` copy its
@@ -239,6 +242,10 @@ this repository's own code:
 - Fonts: Liberation, Carlito, Caladea and DejaVu from Ubuntu's packages, the
   fonts OnlyOffice ships, and Gelasio (SIL Open Font License; the licence is in
   `pdf-container/fonts/gelasio/OFL.txt`).
+
+The site's own typefaces (`public/fonts/`): Mona Sans and Source Serif 4, as
+packaged for the web by Fontsource (Latin characters), under the SIL Open Font
+License; the licences are beside them.
 
 Fonts the site itself serves to the viewer, for documents whose fonts the
 reader's computer lacks (`public/fonts/standins/`): Liberation Sans, Serif and

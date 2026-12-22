@@ -363,17 +363,17 @@ function numberChanges(master: HTMLElement): number {
 
 /** The viewer's own few rules inside the sealed root. They come after the document's, and win where both speak. */
 const VIEW_CSS = `
-:host { all: initial; display: block; contain: layout style; }
+:host { all: initial; visibility: inherit; display: block; contain: layout style; }
 .${ROOT_CLASS} { display: block; position: relative; overflow: visible; contain: layout style; }
 .page-staging { position: absolute !important; left: -9999px !important; top: 0 !important; visibility: hidden !important; }
 .page-container { display: flex !important; flex-direction: column !important; align-items: center !important; gap: 0 !important; padding: 0 !important; margin: 0 !important; background: transparent !important; min-height: 0 !important; }
-.page-box { flex: none; zoom: var(--rl-zoom, 1); border-radius: 2px; box-shadow: 0 1px 2px rgba(0,0,0,0.3), 0 14px 40px rgba(0,0,0,0.34) !important; }
+.page-box { flex: none; zoom: var(--rl-zoom, 1); border-radius: 3px; box-shadow: none !important; }
 .page-box[hidden], .rl-pagelabel[hidden] { display: none !important; }
 .page-box a { pointer-events: none; cursor: text; }
-.rl-pagelabel { margin: 10px 0 26px; font: 400 11px/1.6 'Geist', system-ui, sans-serif; letter-spacing: 0.04em; color: #8B9099; text-align: center; user-select: none; }
+.rl-pagelabel { margin: 10px 0 26px; font: 400 14px/1.5 'Mona Sans', Arial, sans-serif; color: var(--rl-soft, #8B9099); text-align: center; user-select: none; }
 .rl-pagelabel:last-child { margin-bottom: 0; }
-.rl-gap { box-sizing: border-box; width: min(100%, 520px); margin: 2px 0 28px; padding: 9px 16px; border: 1px dashed rgba(139,144,153,0.5); border-radius: 8px; font: 400 12px/1.6 'Geist', system-ui, sans-serif; color: #8B9099; text-align: center; user-select: none; }
-.rl-cur { border-radius: 2px; background-color: rgba(255, 213, 79, 0.42) !important; box-shadow: 0 0 0 2px rgba(255, 193, 7, 0.85); }
+.rl-gap { box-sizing: border-box; width: min(100%, 520px); margin: 2px 0 28px; padding: 9px 16px; font: 400 15.5px/1.5 'Mona Sans', Arial, sans-serif; color: var(--rl-soft, #8B9099); text-align: center; user-select: none; }
+.rl-cur { border-radius: 2px; background-color: rgb(23 24 29 / .07) !important; box-shadow: 0 0 0 2px rgb(23 24 29 / .72); }
 :host(.rl-dark) .page-box { filter: invert(0.91) hue-rotate(180deg); }
 :host(.rl-dark) .page-box img { filter: invert(1) hue-rotate(180deg); }
 `;
@@ -512,12 +512,18 @@ export function clear(host: HTMLElement): void {
 /** Where the changes and pages are to be looked for: the sealed root, once there is one. */
 export const contentOf = (host: HTMLElement): ParentNode => host.shadowRoot ?? host;
 
+/**
+ * How wide a page is before it is zoomed. Browsers disagree on whether `offsetWidth` already leaves the zoom out:
+ * the ones that have `currentCSSZoom` do. Dividing by the zoom a second time made pages narrower than the room for them.
+ */
+export const naturalWidth = (box: HTMLElement, zoom: number): number => ('currentCSSZoom' in box ? box.offsetWidth : (box as HTMLElement).offsetWidth / zoom);
+
 /** Pages are shown at their real size, scaled by user zoom and shrunk where the viewer is narrower than a page. */
 export function fit(host: HTMLElement, userZoom = 1): void {
   const boxes = pageBoxes(contentOf(host));
   if (!boxes.length || !host.clientWidth) return;
   const now = Number(host.style.getPropertyValue('--rl-zoom')) || 1;
-  const widest = Math.max(...boxes.map((box) => box.offsetWidth)) / now;
+  const widest = Math.max(...boxes.map((box) => naturalWidth(box, now)));
   const base = Math.min(1, host.clientWidth / widest);
   const zoom = Math.max(0.4, Math.min(2.5, base * userZoom));
   host.style.setProperty('--rl-zoom', zoom.toFixed(4));

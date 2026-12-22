@@ -7,13 +7,14 @@
  */
 import { ProducerError, runAnnotatedOriginalPdf, runChangedPages, runComparison, runPdf, runPdfComparison, type FlowResult, type PdfFlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
-import { bandGrid, type GridHandle } from './app/grid';
+import { Everything, VIEWS } from './app/everything';
 import type { StopPageHint } from './app/pdf-flowing-view';
 import type { OriginalLayout, OriginalPagesView } from './app/pdf-original-view';
 import {
   resolvePhase1Banner,
   resolvePhase1ExportAvailability,
 } from './app/pdf-viewer-state';
+import { wireTheme } from './app/theme';
 import { buildRedline, clear, contentOf, fit, layOut, measureStopPositions, showPages, type PagesView, type RedlineModel } from './app/redline-view';
 import {
   estimateOcrRemainingSeconds,
@@ -67,9 +68,7 @@ const flowError = element<HTMLParagraphElement>('flow-error');
 const viewer = element<HTMLDivElement>('viewer');
 const doc = element<HTMLDivElement>('doc');
 const viewerMessage = element<HTMLParagraphElement>('viewer-message');
-const mainPanel = document.querySelector<HTMLElement>('.rl-main')!;
 const downloadButton = element<HTMLButtonElement>('download');
-const moreButton = element<HTMLButtonElement>('download-more');
 const menu = element<HTMLDivElement>('download-menu');
 const pdfStatus = element<HTMLParagraphElement>('pdf-status');
 const checksToggle = element<HTMLButtonElement>('checks-toggle');
@@ -281,25 +280,12 @@ let format = recall('redline.format', FORMATS, 'pdf');
 // The page is the document's own, white, unless the reader asks for a dark one.
 let paper = recall('redline.paper', ['dark', 'light'] as const, 'light');
 
-// ---------- status, stages and the bitmap band ----------
+// ---------- status and stages ----------
 
 function say(state: string, text: string): void {
   status.dataset.state = state;
   status.textContent = text;
 }
-
-let band: GridHandle | undefined;
-function restartBand(): void {
-  band?.stop();
-  band = bandGrid(element<HTMLCanvasElement>('band'), stage === 'loading');
-}
-window.addEventListener('pagehide', () => {
-  band?.stop();
-  band = undefined;
-});
-window.addEventListener('pageshow', () => {
-  if (!band) restartBand();
-});
 
 const baseName = (file: File): string => displayName(file.name).replace(/\.(docx?|pdf)$/i, '');
 const sizeOf = (bytes: number): string => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
@@ -342,17 +328,21 @@ function render(): void {
   setHidden('idle', stage !== 'idle');
   setHidden('loading', !loading);
   setHidden('withheld', !(done && !model));
-  setHidden('side-hint', done);
+  setHidden('side-hint', stage !== 'idle');
   for (const id of ['section-export', 'section-checks']) setHidden(id, !done);
   if (!done) setHidden('section-changes', true);
-  mainPanel.classList.toggle('is-loading', loading);
+  // The two drafts stand in the middle of the room until a comparison starts, then at the top of the list.
+  const home = element(stage === 'idle' ? 'pair-idle' : 'pair-side');
+  const pair = element('pair');
+  if (pair.parentElement !== home) home.append(pair);
+  if (stage === 'idle') closeExport(false);
 }
 
 function setStage(next: Stage): void {
-  const bandChanges = (stage === 'loading') !== (next === 'loading');
   stage = next;
   render();
-  if (bandChanges) restartBand();
+  if (next === 'idle') everything.empty();
+  else if (next === 'loading') everything.working();
 }
 
 // ---------- the two documents ----------
@@ -410,7 +400,6 @@ function clearResults(): void {
   setHidden('withheld-note', true);
   flowError.hidden = true;
   flowError.textContent = '';
-  closeMenu(false);
   setChecksOpen(false);
 }
 
@@ -427,7 +416,6 @@ async function choose(role: Role, file: File | undefined): Promise<void> {
   let refusal: string | undefined;
   let entry: ChosenFile | undefined;
   validating++;
-  closeMenu(false);
   render();
   renderExport();
   try {
@@ -527,19 +515,19 @@ interface FormatCopy {
 }
 
 const WORD_FORMAT_COPY: Record<Format, FormatCopy> = {
-  pdf: { title: 'pdf', sub: 'Static redline, ready to share', label: 'download pdf' },
-  'pdf-changed': { title: 'pdf · changed pages', sub: 'Cover page and the pages with changes', label: 'download pdf · changed pages' },
-  'pdf-annotated': { title: 'pdf · annotated original', sub: 'Actual PDF pages marked up in your browser', label: 'download pdf · annotated' },
-  static: { title: 'word · static redline', sub: 'Marked up, no tracked changes', label: 'download word · static' },
-  tracked: { title: 'word · tracked changes', sub: 'Accept or reject each change in Word', label: 'download word · tracked' },
+  pdf: { title: 'PDF', sub: 'The full redline, with a cover page', label: 'Download PDF' },
+  'pdf-changed': { title: 'PDF, changed pages', sub: 'The cover page and only the pages with changes', label: 'Download PDF, changed pages' },
+  'pdf-annotated': { title: 'PDF, annotated original', sub: 'Your own PDF pages, marked up', label: 'Download PDF, annotated' },
+  static: { title: 'Word, static redline', sub: 'Marked up, with no tracked changes inside', label: 'Download Word, static' },
+  tracked: { title: 'Word, tracked changes', sub: 'Accept or reject each change in Word', label: 'Download Word, tracked' },
 };
 
 const PHASE1_FORMAT_COPY: Record<Format, FormatCopy> = {
-  pdf: { title: 'pdf · flowing redline', sub: 'Made locally in your browser', label: 'download pdf · flowing' },
-  'pdf-changed': { title: 'pdf · flowing · changed pages', sub: 'Cover page and flowing pages with changes', label: 'download pdf · changed pages' },
-  'pdf-annotated': { title: 'pdf · annotated original', sub: 'Actual PDF pages marked up in your browser', label: 'download pdf · annotated' },
-  static: { title: 'word · static redline', sub: 'Marked up, no tracked changes', label: 'download word · static' },
-  tracked: { title: 'word · tracked changes', sub: 'Accept or reject each change in Word', label: 'download word · tracked' },
+  pdf: { title: 'PDF, flowing redline', sub: 'Made locally in your browser', label: 'Download PDF, flowing' },
+  'pdf-changed': { title: 'PDF, flowing, changed pages', sub: 'Cover page and flowing pages with changes', label: 'Download PDF, changed pages' },
+  'pdf-annotated': { title: 'PDF, annotated original', sub: 'Your own PDF pages, marked up', label: 'Download PDF, annotated' },
+  static: { title: 'Word, static redline', sub: 'Marked up, with no tracked changes inside', label: 'Download Word, static' },
+  tracked: { title: 'Word, tracked changes', sub: 'Accept or reject each change in Word', label: 'Download Word, tracked' },
 };
 
 const WORD_FORMATS = ['pdf', 'pdf-changed', 'static', 'tracked'] as const;
@@ -630,55 +618,33 @@ function renderExport(): void {
     sub.dataset.sub = copyMap[which].sub;
     item.disabled = blocked(which);
     item.setAttribute('aria-checked', String(which === current));
+    item.tabIndex = which === current ? 0 : -1;
     sub.textContent = blocked(which) ? whyBlocked(which) : sub.dataset.sub!;
   }
   downloadButton.disabled = !current || running || validating > 0;
-  moreButton.disabled = running || validating > 0;
   setHidden('download-icon', makingPdf || cuttingPages || annotatingPdf);
   setHidden('download-spinner', !(makingPdf || cuttingPages || annotatingPdf));
   element('download-label').textContent = makingPdf
-    ? `preparing pdf${pdfCountdown ? ` · ${pdfCountdown}` : ''}`
+    ? `Preparing PDF${pdfCountdown ? ` · ${pdfCountdown}` : ''}`
     : cuttingPages
-      ? 'preparing changed pages'
+      ? 'Preparing changed pages'
       : annotatingPdf
-        ? 'preparing annotated pdf'
+        ? 'Preparing annotated PDF'
         : copyMap[current ?? format].label;
   downloadButton.dataset.format = current ?? '';
 }
 
-function openMenu(): void {
-  menu.hidden = false;
-  moreButton.setAttribute('aria-expanded', 'true');
-  const items = visibleFormats().map(menuItem).filter((item) => !item.disabled);
-  (items.find((item) => item.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
-}
-function closeMenu(returnFocus: boolean): void {
-  if (menu.hidden) return;
-  menu.hidden = true;
-  moreButton.setAttribute('aria-expanded', 'false');
-  if (returnFocus) moreButton.focus();
-}
-moreButton.addEventListener('click', () => (menu.hidden ? openMenu() : closeMenu(true)));
-document.addEventListener('click', (event) => {
-  if (!menu.hidden && !menu.contains(event.target as Node) && !moreButton.contains(event.target as Node)) closeMenu(false);
-});
 menu.addEventListener('keydown', (event) => {
   const items = visibleFormats().map(menuItem).filter((item) => !item.disabled);
   const at = items.indexOf(document.activeElement as HTMLButtonElement);
-  if (event.key === 'Escape') closeMenu(true);
-  else if (event.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
+  if (event.key === 'ArrowDown') items[(at + 1) % items.length]?.focus();
   else if (event.key === 'ArrowUp') items[(at - 1 + items.length) % items.length]?.focus();
   else if (event.key === 'Home') items[0]?.focus();
   else if (event.key === 'End') items[items.length - 1]?.focus();
-  else if (event.key === 'Tab') closeMenu(false);
   else return;
-  if (event.key !== 'Tab') event.preventDefault();
-});
-moreButton.addEventListener('keydown', (event) => {
-  if (event.key === 'ArrowDown' && menu.hidden) {
-    event.preventDefault();
-    openMenu();
-  } else if (event.key === 'Escape') closeMenu(true);
+  event.preventDefault();
+  // As in any group of choices, the arrows choose as they move.
+  (document.activeElement as HTMLButtonElement).click();
 });
 for (const which of FORMATS) {
   menuItem(which).addEventListener('click', () => {
@@ -686,7 +652,6 @@ for (const which of FORMATS) {
     format = which;
     remember('redline.format', which);
     renderExport();
-    closeMenu(true);
   });
 }
 
@@ -830,7 +795,7 @@ function pdfEstimateSeconds(characters: number): number {
 }
 
 /**
- * While the PDF is being made: a countdown. The download button reads "preparing pdf · 6s" and counts down the
+ * While the PDF is being made: a countdown. The download button reads "Preparing PDF · 6s" and counts down the
  * seconds the PDF usually takes for a document of this size; the line under it says the same once (so a screen
  * reader is told once, not every second). At nought the button says "almost done"; well past the estimate, the
  * line says the converter may be starting up. Returns how to stop.
@@ -845,7 +810,7 @@ function startPdfClock(): () => void {
     const seconds = Math.floor((performance.now() - started) / 1000);
     const left = estimate - seconds;
     pdfCountdown = left > 0 ? `${left}s` : 'almost done';
-    element('download-label').textContent = `preparing pdf · ${pdfCountdown}`;
+    element('download-label').textContent = `Preparing PDF · ${pdfCountdown}`;
     if (!late && seconds > estimate * 1.5 + 3) {
       late = true;
       pdfStatus.textContent = 'Preparing the PDF. This is taking longer than usual: the converter may be starting up after a quiet spell.';
@@ -973,8 +938,8 @@ downloadButton.addEventListener('click', async () => {
 
 // ---------- the checks ----------
 
-const TICK = '<svg width="14" height="14" viewBox="0 0 14 14" role="img" aria-label="Passed"><path d="M3 7.25 5.75 10 11 4.25" fill="none" stroke="#2CC285" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
-const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" role="img" aria-label="Failed"><path d="M3.75 3.75l6.5 6.5M10.25 3.75l-6.5 6.5" fill="none" stroke="#FF5A5C" stroke-width="1.7" stroke-linecap="round"></path></svg>';
+const TICK = '<svg width="14" height="14" viewBox="0 0 14 14" role="img" aria-label="Passed"><path d="M3 7.25 5.75 10 11 4.25" fill="none" stroke="var(--rl-mov)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" role="img" aria-label="Failed"><path d="M3.75 3.75l6.5 6.5M10.25 3.75l-6.5 6.5" fill="none" stroke="var(--rl-del)" stroke-width="1.7" stroke-linecap="round"></path></svg>';
 
 /** The reports of the current comparison, for the list and for the downloadable check report. */
 let reports: CheckReport[] = [];
@@ -1044,7 +1009,6 @@ function setChecksOpen(open: boolean): void {
   setHidden('rl-checklist', !open);
 }
 checksToggle.addEventListener('click', () => {
-  closeMenu(false);
   setChecksOpen(checksToggle.getAttribute('aria-expanded') !== 'true');
 });
 
@@ -1057,6 +1021,53 @@ function refreshReportLink(): void {
   link.href = URL.createObjectURL(new Blob([parts.join('\n')], { type: 'text/plain;charset=utf-8' }));
   link.hidden = false;
 }
+
+// ---------- the room, the three views, and the export sheet ----------
+
+const everything = new Everything(
+  {
+    goTo,
+    viewChanged: (view) => {
+      remember('redline.view', view);
+      // The pages stay laid out behind the room: it is painted from them.
+      viewer.classList.toggle('is-behind', view !== 'page');
+      if (view !== 'page') return;
+      applyZoom();
+      if (stage === 'done' && everything.touched) goTo(stopNow);
+    },
+  },
+  recall('redline.view', VIEWS, 'everything'),
+);
+wireTheme(() => everything.repaint());
+
+const exportSheet = element('export-sheet');
+function openExport(): void {
+  document.body.setAttribute('data-export', '');
+  exportSheet.inert = false;
+  element('workspace').inert = true;
+  element('export-close').focus({ preventScroll: true });
+}
+function closeExport(returnFocus: boolean): void {
+  if (exportSheet.inert) return;
+  document.body.removeAttribute('data-export');
+  exportSheet.inert = true;
+  element('workspace').inert = false;
+  if (returnFocus) element('export-open').focus();
+}
+element('export-open').addEventListener('click', openExport);
+element('export-close').addEventListener('click', () => closeExport(true));
+element('export-veil').addEventListener('click', () => closeExport(true));
+element('withheld-checks').addEventListener('click', () => {
+  openExport();
+  setChecksOpen(true);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  closeExport(true);
+  document.body.removeAttribute('data-drawer');
+});
+element('drawer-open').addEventListener('click', () => document.body.setAttribute('data-drawer', ''));
+element('drawer-veil').addEventListener('click', () => document.body.removeAttribute('data-drawer'));
 
 // ---------- the viewer: layout, page colour, change navigation ----------
 
@@ -1096,11 +1107,44 @@ function renderCounter(): void {
   counter.textContent = `${current} / ${total}`;
   element<HTMLButtonElement>('prev-change').disabled = !total;
   element<HTMLButtonElement>('next-change').disabled = !total;
+  // The list and the panel tell the redline's own numbered changes.
+  everything.setCurrent(viewMode === 'original' && total !== model?.stops ? 0 : current);
 }
 
 function renderRing(): void {
   for (const old of Array.from(contentOf(doc).querySelectorAll('.rl-cur'))) old.classList.remove('rl-cur');
   if (ringed) for (const part of stopElements(stopNow)) part.classList.add('rl-cur');
+}
+
+/** Make change `n` the current one, and bring it into view. Going from change to change happens all day: it jumps, it does not glide. */
+function goTo(n: number): void {
+  if (viewMode === 'original' && originalView) {
+    origStopNow = n;
+    originalView.focusStop(n, true);
+    renderCounter();
+    return;
+  }
+  stopNow = n;
+  ringed = true;
+  renderCounter();
+  renderRing();
+  const first = stopElements(stopNow)[0];
+  if (!first || everything.view !== 'page') return;
+  steering = true;
+  window.clearTimeout(steeringTimer);
+  steeringTimer = window.setTimeout(() => (steering = false), 2000);
+  const from = pageScrolls() ? window.scrollY : viewer.scrollTop;
+  if (pageScrolls()) {
+    const top = first.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3;
+    steeringTo = Math.max(0, Math.min(top, document.documentElement.scrollHeight - window.innerHeight));
+    window.scrollTo({ top: steeringTo });
+  } else {
+    const top = first.getBoundingClientRect().top - viewer.getBoundingClientRect().top + viewer.scrollTop - viewer.clientHeight / 3;
+    steeringTo = Math.max(0, Math.min(top, viewer.scrollHeight - viewer.clientHeight));
+    viewer.scrollTo({ top: steeringTo });
+  }
+  // Already there: nothing will scroll, so nothing will say that it has stopped.
+  if (Math.abs(from - steeringTo) < 1) steering = false;
 }
 
 function step(by: number): void {
@@ -1123,29 +1167,7 @@ function step(by: number): void {
     return;
   }
 
-  const total = model?.stops ?? 0;
-  if (!total) return;
-  stopNow = ((stopNow - 1 + by + total) % total) + 1;
-  ringed = true;
-  renderCounter();
-  renderRing();
-  const first = stopElements(stopNow)[0];
-  if (!first) return;
-  const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  steering = true;
-  window.clearTimeout(steeringTimer);
-  steeringTimer = window.setTimeout(() => (steering = false), 2000);
-  if (pageScrolls()) {
-    const top = first.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3;
-    steeringTo = Math.max(0, Math.min(top, document.documentElement.scrollHeight - window.innerHeight));
-    window.scrollTo({ top: steeringTo, behavior: smooth ? 'smooth' : 'auto' });
-  } else {
-    const top = first.getBoundingClientRect().top - viewer.getBoundingClientRect().top + viewer.scrollTop - viewer.clientHeight / 3;
-    steeringTo = Math.max(0, Math.min(top, viewer.scrollHeight - viewer.clientHeight));
-    viewer.scrollTo({ top: steeringTo, behavior: smooth ? 'smooth' : 'auto' });
-  }
-  // Already there: nothing will scroll, so nothing will say that it has stopped.
-  if (Math.abs((pageScrolls() ? window.scrollY : viewer.scrollTop) - steeringTo) < 1) steering = false;
+  if (model?.stops) everything.step(by);
 }
 element('prev-change').addEventListener('click', () => step(-1));
 element('next-change').addEventListener('click', () => step(1));
@@ -1496,7 +1518,7 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
     }
   } else {
     element('withheld-title').textContent = 'redline withheld';
-    viewerMessage.textContent = `The ${OUTPUT_NAME['static-redline'].toLowerCase()} did not pass its checks, so it is not shown. The checks on the left say which one failed and where.`;
+    viewerMessage.textContent = `The ${OUTPUT_NAME['static-redline'].toLowerCase()} did not pass its checks, so it is not shown. The checks say which one failed and where.`;
   }
   stopNow = model?.stops ? 1 : 0;
   ringed = !!model?.stops;
@@ -1557,7 +1579,7 @@ async function showPhase1Result(
     element('withheld-title').textContent = 'redline withheld';
     viewerMessage.textContent =
       result.report.checks.find((c) => !c.passed)?.failure?.message ??
-      'The comparison did not pass its independent checks, so it is not shown. See the checks on the left.';
+      'The comparison did not pass its independent checks, so it is not shown. See the checks.';
     return;
   }
 
@@ -1853,6 +1875,8 @@ async function createPhase1(
       syncViewerModeUi();
       renderExport();
       viewer.scrollTop = 0;
+      everything.ready(doc, model ? pages : undefined, model?.stops ?? 0, released?.pairKind === 'docx-docx' ? Number(element('changes-total').textContent) : undefined);
+      renderCounter();
       if (result.released) {
         say('done', 'Done. Every check passed.');
       } else {
@@ -1942,6 +1966,8 @@ async function create(): Promise<void> {
       renderCounter();
       renderExport();
       viewer.scrollTop = 0;
+      everything.ready(doc, model ? pages : undefined, model?.stops ?? 0, released?.pairKind === 'docx-docx' ? Number(element('changes-total').textContent) : undefined);
+      renderCounter();
       const count = [result.tracked.file, result.staticRedline.file].filter(Boolean).length;
       if (count === 2) say('done', 'Done. Every check passed.');
       else {
@@ -2024,4 +2050,3 @@ document.addEventListener('keydown', (event) => {
 render();
 renderExport();
 applyView();
-restartBand();

@@ -20,6 +20,17 @@ import { buildLargeContract } from '../fixtures/large';
 import { ALL_PAIR_SPECS, PAIR_SPECS, buildDocx, buildPair, pairById } from '../fixtures/pairs';
 import { fullExpectation, readTrackedChanges } from '../helpers/tracked-changes';
 
+/** The formats, the download button and the checks are in the Export panel; the rest of the workspace waits while it is open. */
+async function openExport(page: Page): Promise<void> {
+  if (await page.locator('#export-sheet').evaluate((sheet: HTMLElement) => sheet.inert)) await page.locator('#export-open').click();
+  await expect(page.locator('#export-close')).toBeInViewport({ ratio: 1 });
+}
+async function closeExport(page: Page): Promise<void> {
+  if (!(await page.locator('#export-sheet').evaluate((sheet: HTMLElement) => sheet.inert))) await page.locator('#export-close').click();
+  await expect(page.locator('#export-sheet')).toBeHidden();
+}
+
+
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 type Format = 'pdf' | 'pdf-changed' | 'static' | 'tracked';
@@ -33,9 +44,8 @@ async function chooseFiles(page: Page, original: Uint8Array | Buffer, modified: 
 
 /** Choose a format in the export menu. */
 async function pickFormat(page: Page, format: Format): Promise<void> {
-  await page.locator('#download-more').click();
+  await openExport(page);
   await page.locator(`#download-menu [data-format="${format}"]`).click();
-  await expect(page.locator('#download-menu')).toBeHidden();
   await expect(page.locator('#download')).toHaveAttribute('data-format', format);
 }
 
@@ -43,12 +53,15 @@ async function pickFormat(page: Page, format: Format): Promise<void> {
 async function download(page: Page, format: Format): Promise<{ name: string; bytes: Uint8Array }> {
   if ((await page.locator('#download').getAttribute('data-format')) !== format) await pickFormat(page, format);
   const downloadPromise = page.waitForEvent('download', { timeout: 90_000 });
+  await openExport(page);
   await page.locator('#download').click();
   const file = await downloadPromise;
+  await closeExport(page);
   return { name: file.suggestedFilename(), bytes: new Uint8Array(await readFile(await file.path())) };
 }
 
 async function downloadReport(page: Page): Promise<string> {
+  await openExport(page);
   if ((await page.locator('#checks-toggle').getAttribute('aria-expanded')) !== 'true') await page.locator('#checks-toggle').click();
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#download-report').click();
@@ -60,6 +73,7 @@ async function downloadReport(page: Page): Promise<string> {
 async function compare(page: Page, original: Uint8Array, modified: Uint8Array, expectedState = 'done'): Promise<void> {
   await page.goto('/app');
   await chooseFiles(page, original, modified);
+  await closeExport(page);
   await page.getByRole('button', { name: 'create redline' }).click();
   await expect(page.locator('#status')).toHaveAttribute('data-state', expectedState, { timeout: 60_000 });
 }
@@ -90,13 +104,13 @@ function watchForErrors(page: Page): string[] {
 test('the workspace opens empty, with create disabled until both files are added, and works from the keyboard', { tag: '@browser-only' }, async ({ page }) => {
   const errors = watchForErrors(page);
   await page.goto('/app');
-  await expect(page.getByRole('heading', { name: 'create a redline' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bring two drafts.' })).toBeVisible();
   await expect(page.locator('#viewer-title')).toHaveText('new redline');
-  await expect(page.getByText('.docx or .pdf, up to 25 MB each')).toBeVisible();
-  await expect(page.getByText('Changes, downloads and checks appear here once the redline is made.')).toBeVisible();
+  await expect(page.getByText('Word or PDF, up to 25 MB each')).toBeVisible();
+  await expect(page.getByText('Your changes will be listed here, in the order they appear.')).toBeVisible();
   // Two empty slots of the same size.
-  await expect(page.getByRole('button', { name: /original\s*Drop the earlier version, or browse/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /modified\s*Drop the later version, or browse/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Original\s*Drop the earlier draft, or choose a file/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Modified\s*Drop the later draft, or choose a file/ })).toBeVisible();
   const button = page.locator('#create');
   await expect(button).toBeDisabled();
   const pair = await buildPair(PAIR_SPECS[0]!);
@@ -110,7 +124,7 @@ test('the workspace opens empty, with create disabled until both files are added
   await expect(page.locator('#name-original')).toHaveAttribute('title', 'Services Agreement v1.docx');
   await expect(page.locator('#file-original .rl-filemeta')).toHaveText(/^original · docx · \d+ KB$/);
   const [first, second] = [await page.locator('#file-original').boundingBox(), await page.locator('#file-modified').boundingBox()];
-  expect(first!.height).toBe(64);
+  expect(first!.height).toBeGreaterThanOrEqual(148);
   expect([second!.width, second!.height]).toEqual([first!.width, first!.height]);
   // The footer links to the source and says where the comparison happens.
   await expect(page.getByRole('link', { name: 'Source code' })).toHaveAttribute('href', /github\.com\/awaisleghari\/redline/);
@@ -122,8 +136,9 @@ test('the workspace opens empty, with create disabled until both files are added
   await expect(page.getByRole('button', { name: 'create redline again' })).toBeVisible();
   await expect(page.locator('#viewer-title')).toHaveText('A very long name for the second version of the Services Agreement, as marked up by the other side');
   // The + button starts again from nothing.
+  await closeExport(page);
   await page.getByRole('button', { name: 'Start a new redline' }).click();
-  await expect(page.getByRole('heading', { name: 'create a redline' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bring two drafts.' })).toBeVisible();
   await expect(page.locator('#pick-original')).toBeVisible();
   await expect(page.locator('#pick-modified')).toBeVisible();
   await expect(page.locator('#doc')).toBeEmpty();
@@ -136,6 +151,7 @@ test('while the redline is created the button and the creating screen count the 
   await chooseFiles(page, pair.original, pair.modified);
   // The page's clock is held, so the creating screen stays up until it is moved on.
   await page.clock.install();
+  await closeExport(page);
   await page.locator('#create').click();
   await expect(page.locator('#create-label')).toHaveText('creating redline · 3s');
   await expect(page.locator('#create-countdown')).toHaveText('about 3 seconds left');
@@ -153,6 +169,7 @@ test('the creating screen is shown while the redline is made', { tag: '@browser-
   const pair = await buildPair(PAIR_SPECS[0]!);
   await page.goto('/app');
   await chooseFiles(page, pair.original, pair.modified);
+  await closeExport(page);
   await page.locator('#create').click();
   await expect(page.getByRole('status').filter({ hasText: 'Comparing two documents in your browser' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'creating redline' })).toBeVisible();
@@ -369,6 +386,7 @@ test('files cannot be changed while a comparison runs, and choosing a new file c
   const pair = await buildPair(PAIR_SPECS[0]!);
   await page.goto('/app');
   await chooseFiles(page, pair.original, pair.modified);
+  await closeExport(page);
   await page.locator('#create').click();
   // While it runs: both file inputs, the remove buttons and the create button are disabled.
   await expect(page.locator('#original')).toBeDisabled();
@@ -377,11 +395,12 @@ test('files cannot be changed while a comparison runs, and choosing a new file c
   await expect(page.locator('#create')).toBeDisabled();
   await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
   await expect(page.locator('#viewer')).toBeVisible();
+  await openExport(page);
   await expect(page.locator('#section-export')).toBeVisible();
   // Choosing a different file afterwards: the previous results, links and status go.
   await page.locator('#original').setInputFiles({ name: 'another.docx', mimeType: DOCX_MIME, buffer: Buffer.from(pair.modified) });
   await expect(page.locator('#viewer')).toBeHidden();
-  await expect(page.getByRole('heading', { name: 'create a redline' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bring two drafts.' })).toBeVisible();
   await expect(page.locator('#status')).toHaveText('');
   await expect(page.locator('#section-export')).toBeHidden();
   await expect(page.locator('#section-checks')).toBeHidden();
@@ -397,8 +416,7 @@ test('the workspace fits a narrow phone screen without scrolling sideways, befor
   const pair = await buildPair(pairById('several-changes'));
   await compare(page, pair.original, pair.modified);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  // The legend gives way; every control is still on the screen.
-  await expect(page.locator('.rl-legend')).toBeHidden();
+  // Every control is still on the screen.
   for (const id of ['pages-all', 'pages-changed', 'page-dark', 'page-light', 'prev-change', 'next-change']) {
     const box = (await page.locator(`#${id}`).boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
@@ -410,6 +428,7 @@ test('the workspace fits a narrow phone screen without scrolling sideways, befor
   expect(sheet.x + sheet.width).toBeLessThanOrEqual(360);
   expect(sheet.height / sheet.width).toBeGreaterThan(1.25);
   // The arrows still find the change: the whole page scrolls to it.
+  await closeExport(page);
   await page.locator('#next-change').click();
   await expect(page.locator('#change-counter')).toHaveText(/^2 \/ \d+$/);
   await expect(page.locator('#doc .rl-cur').first()).toBeInViewport();
@@ -418,6 +437,7 @@ test('the workspace fits a narrow phone screen without scrolling sideways, befor
 test('the checks read in plain English, open and close, and can be downloaded as a text file', async ({ page }) => {
   const pair = await buildPair(PAIR_SPECS[0]!);
   await compare(page, pair.original, pair.modified);
+  await openExport(page);
   const toggle = page.getByRole('button', { name: '15 of 15 checks passed' });
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#rl-checklist')).toBeHidden();
@@ -450,14 +470,18 @@ test.describe('reading the redline', { tag: '@browser-only' }, () => {
     expect(total).toBe(16);
     await expect(counter).toHaveText(`1 / ${total}`);
     await expect(page.locator('#doc [data-chg="1"]')).toHaveClass(/rl-cur/);
+    await closeExport(page);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(counter).toHaveText(`2 / ${total}`);
     await expect(page.locator('#doc .rl-cur')).toHaveCount(1);
     await expect(page.locator('#doc [data-chg="2"]')).toHaveClass(/rl-cur/);
+    await closeExport(page);
     await page.getByRole('button', { name: 'Previous change' }).click();
+    await closeExport(page);
     await page.getByRole('button', { name: 'Previous change' }).click();
     await expect(counter).toHaveText(`${total} / ${total}`);
     await expect(page.locator(`#doc [data-chg="${total}"]`)).toBeInViewport();
+    await closeExport(page);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(counter).toHaveText(`1 / ${total}`);
     // The marks carry the design's classes, and the legend on the cover page is not a change.
@@ -500,6 +524,7 @@ test.describe('reading the redline', { tag: '@browser-only' }, () => {
     const contract = await buildLargeContract();
     await page.goto('/app');
     await chooseFiles(page, contract.original, contract.modified);
+    await closeExport(page);
     await page.locator('#create').click();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 90_000 });
     const counter = page.locator('#change-counter');
@@ -537,6 +562,7 @@ test.describe('reading the redline', { tag: '@browser-only' }, () => {
     await expect.poll(async () => (await shown()) - (await nearest())).toBe(0);
     const here = await shown();
     expect(here).toBeGreaterThan(10);
+    await closeExport(page);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(counter).toHaveText(new RegExp(`^${here + 1} /`));
     await expect(page.locator(`#doc [data-chg="${here + 1}"]`).first()).toHaveClass(/rl-cur/);
@@ -557,62 +583,59 @@ test.describe('reading the redline', { tag: '@browser-only' }, () => {
     await expect(page.locator('#doc .rl-del[data-chg]').first()).toHaveCSS('color', 'rgb(255, 0, 0)');
     await expect(page.locator('#doc .rl-del[data-chg]').first()).toHaveCSS('text-decoration-line', 'line-through');
     // The dark page is the same page with its colours turned over; the document underneath is not changed.
+    await closeExport(page);
     await page.getByRole('button', { name: 'Dark page' }).click();
     await expect(sheet).not.toHaveCSS('filter', 'none');
     await expect(sheet).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(page.locator('#doc .rl-ins[data-chg]').first()).toHaveCSS('color', 'rgb(0, 0, 255)');
-    await expect(page.locator('.rl-main')).toHaveCSS('background-color', 'rgb(17, 18, 21)');
-    // The legend in the bar stays in its dark-mode colours.
-    await expect(page.locator('.rl-legend .rl-ins')).toHaveCSS('color', 'rgb(169, 193, 255)');
+    await expect(page.locator('.rl-main')).toHaveCSS('color', 'rgb(244, 241, 238)');
     await pickFormat(page, 'static');
-    await expect(page.locator('#download')).toHaveText('download word · static');
+    await expect(page.locator('#download')).toHaveText('Download Word, static');
 
     await page.reload();
     await chooseFiles(page, pair.original, pair.modified);
+    await closeExport(page);
     await page.locator('#create').click();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
     await expect(page.getByRole('button', { name: 'Dark page' })).toHaveAttribute('aria-pressed', 'true');
     await expect(sheets(page).first()).not.toHaveCSS('filter', 'none');
-    await expect(page.locator('#download')).toHaveText('download word · static');
+    await expect(page.locator('#download')).toHaveText('Download Word, static');
+    await closeExport(page);
     await page.getByRole('button', { name: 'Light page' }).click();
     await expect(sheets(page).first()).toHaveCSS('filter', 'none');
   });
 
-  test('the export menu opens and closes from the keyboard, and shows which format is chosen', async ({ page }) => {
+  test('the export panel opens and closes from the keyboard, and shows which format is chosen', async ({ page }) => {
     const pair = await buildPair(PAIR_SPECS[0]!);
     await compare(page, pair.original, pair.modified);
-    const more = page.getByRole('button', { name: 'More download formats' });
-    const menu = page.getByRole('menu', { name: 'Download formats' });
-    await expect(page.locator('#download')).toHaveText('download pdf');
-    await expect(more).toHaveAttribute('aria-expanded', 'false');
-    await more.focus();
+    const opener = page.locator('#export-open');
+    const sheet = page.getByRole('dialog', { name: 'Export' });
+    const formats = page.getByRole('radiogroup', { name: 'Format' });
+    await expect(page.locator('#download')).toHaveText('Download PDF');
+    await expect(sheet).toBeHidden();
+    await opener.focus();
     await page.keyboard.press('Enter');
-    await expect(menu).toBeVisible();
-    await expect(more).toHaveAttribute('aria-expanded', 'true');
-    await expect(menu.getByRole('menuitemradio')).toHaveText([/pdf\s*Static redline, ready to share/, /pdf · changed pages\s*Cover page and the pages with changes/, /word · static redline\s*Marked up, no tracked changes/, /word · tracked changes\s*Accept or reject each change in Word/]);
-    await expect(menu).toContainText('Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
-    await expect(menu.getByRole('menuitemradio', { name: /^PDF|^pdf/ }).first()).toBeFocused();
+    await expect(sheet).toBeVisible();
+    await expect(page.locator('#export-close')).toBeFocused();
+    await expect(formats.getByRole('radio')).toHaveText([/PDF\s*The full redline, with a cover page/, /PDF, changed pages\s*The cover page and only the pages with changes/, /Word, static redline\s*Marked up, with no tracked changes inside/, /Word, tracked changes\s*Accept or reject each change in Word/]);
+    // What is sent, and when, stands beside the button that sends it.
+    await expect(sheet).toContainText('Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
+    await page.keyboard.press('Tab');
+    await expect(formats.getByRole('radio', { name: /^PDF/ }).first()).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await expect(menu.getByRole('menuitemradio', { name: /pdf · changed pages/ })).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('ArrowDown');
-    await expect(menu.getByRole('menuitemradio', { name: /word · tracked changes/ })).toBeFocused();
+    await expect(formats.getByRole('radio', { name: /Word, static redline/ })).toHaveAttribute('aria-checked', 'true');
     await page.keyboard.press('Escape');
-    await expect(menu).toBeHidden();
-    await expect(more).toBeFocused();
-    // An outside click closes it too.
-    await more.click();
-    await expect(menu).toBeVisible();
-    await page.locator('#viewer-title').click();
-    await expect(menu).toBeHidden();
-    // Choosing a row makes it the button's format.
-    await more.click();
-    await menu.getByRole('menuitemradio', { name: /word · tracked changes/ }).click();
-    await expect(menu).toBeHidden();
-    await expect(page.locator('#download')).toHaveText('download word · tracked');
-    await more.click();
-    await expect(menu.getByRole('menuitemradio', { name: /word · tracked changes/ })).toHaveAttribute('aria-checked', 'true');
-    await expect(menu.getByRole('menuitemradio', { name: /word · static redline/ })).toHaveAttribute('aria-checked', 'false');
+    await expect(sheet).toBeHidden();
+    await expect(opener).toBeFocused();
+    // A press outside closes it too.
+    await opener.click();
+    await page.mouse.click(40, 700);
+    await expect(sheet).toBeHidden();
+    await opener.click();
+    await formats.getByRole('radio', { name: /Word, tracked changes/ }).click();
+    await expect(page.locator('#download')).toHaveText('Download Word, tracked');
+    await expect(formats.getByRole('radio', { name: /Word, static redline/ })).toHaveAttribute('aria-checked', 'false');
   });
 });
 
@@ -658,6 +681,8 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
   const contract = (changed: number[]) => ({ blocks: Array.from({ length: 300 }, (_, i) => ({ kind: 'p' as const, text: clause(i + 1, changed.includes(i + 1) ? 'sixty' : 'thirty') })) });
 
   test('the redline is shown as the pages of the document, in its own font and size, with the cover page first', async ({ page }) => {
+    // Wide enough for the page, at its real size, between the list and the panel.
+    await page.setViewportSize({ width: 1720, height: 900 });
     const errors = watchForErrors(page);
     const pair = await buildPair(pairById('several-changes'));
     await compare(page, pair.original, pair.modified);
@@ -676,6 +701,8 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
   });
 
   test('the words are in the document\'s own font and size, and a document in a larger font takes more pages', async ({ page }) => {
+    // Wide enough for the page, at its real size, between the list and the panel.
+    await page.setViewportSize({ width: 1720, height: 900 });
     const pair = await buildPair(pairById('several-changes'));
     const sizes: number[] = [];
     for (const [font, points] of [['Courier New', 9], ['Georgia', 15]] as const) {
@@ -686,7 +713,7 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
       expect(await body.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeCloseTo(points * (96 / 72), 1);
       // The site's own words are not in the document's font, and the document's are not in the site's.
       expect(await page.locator('#viewer-title').evaluate((el) => getComputedStyle(el).fontFamily)).not.toContain(font);
-      expect(await body.evaluate((el) => getComputedStyle(el).fontFamily)).not.toContain('Geist');
+      expect(await body.evaluate((el) => getComputedStyle(el).fontFamily)).not.toContain('Mona Sans');
       sizes.push((await body.boundingBox())!.height);
     }
     expect(sizes[1]!).toBeGreaterThan(sizes[0]! * 1.4);
@@ -785,12 +812,14 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
     const stops = Number((await page.locator('#change-counter').textContent())!.split(' / ')[1]);
     expect(stops).toBeGreaterThanOrEqual(3);
     for (let pressed = 1; pressed <= stops; pressed++) {
+      await closeExport(page);
       await page.getByRole('button', { name: 'Next change' }).click();
       const n = (pressed % stops) + 1;
       await expect(page.locator('#change-counter')).toHaveText(`${n} / ${stops}`);
       await expect(page.locator(`#doc [data-chg="${n}"]`).first()).toBeInViewport();
     }
     // Back to all pages: everything is shown again, and nothing was sent or downloaded.
+    await closeExport(page);
     await page.getByRole('button', { name: 'all pages' }).click();
     await expect(page.locator('#viewer-busy')).toBeHidden();
     expect((await readSheets(page)).every((one) => one.shown)).toBe(true);
@@ -801,6 +830,7 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
     // A new comparison starts on all pages again.
     await switchTo.click();
     await expect(page.locator('#viewer-busy')).toBeHidden();
+    await closeExport(page);
     await page.locator('#create-again').click();
     await expect(page.locator('#loading')).toBeVisible();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
@@ -845,6 +875,7 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
     const stops = Number((await page.locator('#change-counter').textContent())!.split(' / ')[1]);
     expect(stops).toBe(Number(await page.locator('#changes-total').textContent()));
     for (let pressed = 1; pressed <= stops; pressed++) {
+      await closeExport(page);
       await page.getByRole('button', { name: 'Next change' }).click();
       const n = (pressed % stops) + 1;
       await expect(page.locator('#change-counter')).toHaveText(`${n} / ${stops}`);
@@ -859,7 +890,7 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
     await expect(page.getByRole('button', { name: 'changed pages', exact: true })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'changed pages', exact: true })).toHaveText('changed pages');
     // Nor is there a changed-pages PDF to download: the other three formats are offered as ever.
-    await page.locator('#download-more').click();
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toContainText('Not offered: the redline has no changes');
     for (const format of ['pdf', 'static', 'tracked']) await expect(page.locator(`#download-menu [data-format="${format}"]`)).toBeEnabled();
@@ -909,6 +940,8 @@ test.describe('the pages', { tag: '@browser-only' }, () => {
   }
 
   test('a single paragraph in a table that is taller than the paper runs on over the pages, and its last words can be read', async ({ page }) => {
+    // Wide enough for the page, at its real size, between the list and the panel.
+    await page.setViewportSize({ width: 1720, height: 900 });
     const sentence = (n: number): string => `Item ${n}: the Supplier shall deliver the services described in schedule ${n} within ${n + 10} Business Days of the request. `;
     const long = Array.from({ length: 140 }, (_, i) => sentence(i + 1)).join('');
     const blocks = (last: string) => ({ blocks: [{ kind: 'p' as const, text: 'Schedule of services.' }, { kind: 'table' as const, rows: [['Services', 'Notes'], [long + last, '']] }, { kind: 'p' as const, text: 'End of schedule.' }] });
@@ -978,14 +1011,15 @@ test.describe('the PDF', () => {
     const pair = await buildPair(pairById('several-changes'));
     await compare(page, pair.original, pair.modified);
     await expect(page.locator('#download')).toBeEnabled();
-    await expect(page.locator('#download')).toHaveText('download pdf');
+    await expect(page.locator('#download')).toHaveText('Download PDF');
     // The notice is in view, whole, before the button is pressed, even in a short window.
     await page.setViewportSize({ width: 1366, height: 650 });
     await expect(page.locator('.rl-foot')).toBeInViewport({ ratio: 1 });
     await expect(page.locator('.rl-foot').getByText('Compared in your browser. Nothing is uploaded, except to make a PDF, which is deleted at once. No AI is used.')).toBeVisible();
+    // The fuller sentence is right under the button, in the same view.
+    await openExport(page);
     await expect(page.locator('#download')).toBeInViewport({ ratio: 1 });
-    // The fuller sentence is in the menu the button opens.
-    await page.locator('#download-more').click();
+    await expect(page.locator('#pdf-note')).toBeInViewport({ ratio: 1 });
     await expect(page.locator('#pdf-note')).toBeVisible();
     await expect(page.locator('#pdf-note')).toContainText('Making a PDF sends the static redline to our server, where it is deleted straight after conversion.');
     await page.keyboard.press('Escape');
@@ -994,6 +1028,7 @@ test.describe('the PDF', () => {
     await expect(sheets(page)).toHaveCount(2);
     await page.getByRole('button', { name: /^changed pages/ }).click();
     await expect(page.locator('#viewer-busy')).toBeHidden();
+    await closeExport(page);
     await page.getByRole('button', { name: 'all pages' }).click();
     await expect(page.locator('#viewer-busy')).toBeHidden();
     // Both Word files: still nothing has left the browser.
@@ -1053,8 +1088,8 @@ test.describe('the PDF', () => {
     await expect(page.locator('#verdict-pdf')).toHaveText('text may be missing');
     await expect(page.locator('#checks-summary')).toHaveText('15 of 15 checks passed');
     // The PDF stays on offer.
-    await expect(page.locator('#download')).toHaveText('download pdf');
-    await page.locator('#download-more').click();
+    await expect(page.locator('#download')).toHaveText('Download PDF');
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeEnabled();
     await page.keyboard.press('Escape');
     // The check report that can be downloaded says the same.
@@ -1073,16 +1108,17 @@ test.describe('the PDF', () => {
     const pair = await buildPair(pairById('one-word-change'));
     await compare(page, pair.original, pair.modified);
     const downloaded = page.waitForEvent('download', { timeout: 90_000 });
+    await openExport(page);
     await page.locator('#download').click();
     await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF: about 6 seconds.');
     await expect(page.locator('#pdf-status')).toBeVisible();
-    await expect(page.locator('#download-label')).toHaveText('preparing pdf · 6s');
-    await expect(page.locator('#download-label')).toHaveText('preparing pdf · 4s', { timeout: 10_000 });
+    await expect(page.locator('#download-label')).toHaveText('Preparing PDF · 6s');
+    await expect(page.locator('#download-label')).toHaveText('Preparing PDF · 4s', { timeout: 10_000 });
     // The estimate is announced once; the line itself does not change every second.
     await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF: about 6 seconds.');
     expect((await downloaded).suggestedFilename()).toBe('redline.pdf');
     await expect(page.locator('#pdf-status')).toHaveText('The PDF is ready.');
-    await expect(page.locator('#download-label')).toHaveText('download pdf');
+    await expect(page.locator('#download-label')).toHaveText('Download PDF');
   });
 
   test('a PDF that takes longer than the estimate: the button says "almost done", then the page says the converter may be starting up', async ({ page }) => {
@@ -1094,10 +1130,11 @@ test.describe('the PDF', () => {
     });
     const pair = await buildPair(pairById('one-word-change'));
     await compare(page, pair.original, pair.modified);
+    await openExport(page);
     await page.locator('#download').click();
-    await expect(page.locator('#download-label')).toHaveText('preparing pdf · 6s');
+    await expect(page.locator('#download-label')).toHaveText('Preparing PDF · 6s');
     await page.clock.runFor(7000);
-    await expect(page.locator('#download-label')).toHaveText('preparing pdf · almost done');
+    await expect(page.locator('#download-label')).toHaveText('Preparing PDF · almost done');
     await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF: about 6 seconds.');
     await page.clock.runFor(7000);
     await expect(page.locator('#pdf-status')).toHaveText('Preparing the PDF. This is taking longer than usual: the converter may be starting up after a quiet spell.');
@@ -1112,6 +1149,7 @@ test.describe('the PDF', () => {
     page.on('download', () => downloads++);
     const pair = await buildPair(pairById('one-word-change'));
     await compare(page, pair.original, pair.modified);
+    await openExport(page);
     await page.locator('#download').click();
     await expect(page.locator('#pdf-status')).toHaveText('The PDF could not be made. (The converter did not return a PDF.) You can try again.');
     await expect(page.locator('#group-pdf')).toBeHidden();
@@ -1124,6 +1162,7 @@ test.describe('the PDF', () => {
     page.on('download', () => downloads++);
     const pair = await buildPair(pairById('one-word-change'));
     await compare(page, pair.original, pair.modified);
+    await openExport(page);
     await page.locator('#download').click();
     await expect(page.locator('#pdf-status')).toHaveText('The PDF could not be made. (The document could not be converted to PDF.) You can try again.');
     await expect(page.locator('#pdf-status')).toBeVisible();
@@ -1133,7 +1172,7 @@ test.describe('the PDF', () => {
     expect(downloads).toBe(0);
     // Trying again, with the server working: the PDF is made, checked and downloaded.
     await page.unroute('**/api/pdf');
-    await expect(page.locator('#download')).toHaveText('download pdf');
+    await expect(page.locator('#download')).toHaveText('Download PDF');
     expect((await download(page, 'pdf')).name).toBe('redline.pdf');
     await expect(page.locator('#verdict-pdf')).toHaveText('all passed');
   });
@@ -1154,7 +1193,7 @@ test.describe('the PDF', () => {
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeDisabled();
     await expect(page.locator('#download-menu [data-format="static"]')).toBeDisabled();
     // The button offers the one file that passed, and pressing it asks the server for nothing.
-    await expect(page.locator('#download')).toHaveText('download word · tracked');
+    await expect(page.locator('#download')).toHaveText('Download Word, tracked');
     expect((await download(page, 'tracked')).name).toBe('redline-tracked-changes.docx');
     expect(asked).toBe(false);
   });
@@ -1186,7 +1225,7 @@ test.describe('refusals, in plain English, under the slot the file was added to'
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'refused');
     await expect(page.locator('#error-original')).toBeVisible();
     await expect(page.locator('#error-original')).toHaveText(expected);
-    await expect(page.locator('#error-original')).toHaveCSS('color', 'rgb(255, 142, 144)');
+    await expect(page.locator('#error-original')).toHaveCSS('color', 'rgb(238, 154, 163)');
     // The file is not kept, so nothing can be created from it.
     await expect(page.locator('#pick-original')).toBeVisible();
     await expect(page.locator('#file-original')).toBeHidden();
@@ -1289,7 +1328,7 @@ test.describe('the PDF of the changed pages only', () => {
       if (request.method() !== 'GET') sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
     });
     await compare(page, await contract([]), await contract([4, 150, 300]));
-    await page.locator('#download-more').click();
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeEnabled();
     await expect(page.locator('#pdf-note')).toContainText('The changed-pages PDF is cut from that PDF in your browser.');
     await page.keyboard.press('Escape');
@@ -1297,12 +1336,13 @@ test.describe('the PDF of the changed pages only', () => {
 
     const changed = await download(page, 'pdf-changed');
     expect(changed.name).toBe('redline-changed-pages.pdf');
-    await expect(page.locator('#download')).toHaveText('download pdf · changed pages');
+    await expect(page.locator('#download')).toHaveText('Download PDF, changed pages');
     // The one thing sent is the static redline, to make the PDF the pages are cut from. The cutting sends nothing.
     expect(sent).toEqual(['POST /api/pdf']);
     await expect(page.locator('#pdf-status')).toHaveText(/^The PDF of the changed pages is ready: 4 of the PDF's \d\d pages\.$/);
 
     // Its checks are listed with the others, and both passed.
+    await openExport(page);
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#group-changed')).toBeVisible();
     await expect(page.locator('#heading-changed')).toHaveText('pdf · changed pages');
@@ -1355,6 +1395,7 @@ test.describe('the PDF of the changed pages only', () => {
     let downloads = 0;
     page.on('download', () => downloads++);
     await pickFormat(page, 'pdf-changed');
+    await openExport(page);
     await page.locator('#download').click();
     await expect(page.locator('#pdf-status')).toHaveText('The PDF of the changed pages was withheld, because a check on it failed (see the checks). The full PDF is still offered.');
     await expect(page.locator('#pdf-status')).toBeVisible();
@@ -1368,7 +1409,7 @@ test.describe('the PDF of the changed pages only', () => {
     await expect(page.locator('#verdict-changed')).toHaveText('1 failed');
     await expect(page.locator('#checks-summary')).toHaveText('17 of 18 checks passed');
     // It is no longer offered, and pressing again makes and downloads nothing.
-    await page.locator('#download-more').click();
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toContainText('Not offered: a check failed');
     await page.keyboard.press('Escape');
@@ -1389,13 +1430,14 @@ test.describe('the PDF of the changed pages only', () => {
     let downloads = 0;
     page.on('download', () => downloads++);
     await pickFormat(page, 'pdf-changed');
+    await openExport(page);
     await page.locator('#download').click();
     await expect(page.locator('#pdf-status')).toHaveText('The PDF of the changed pages is not offered, because some text may be missing from the PDF: the page of a change in that text could then be left out. The full PDF and the Word files are still offered.');
     await expect(page.locator('#pdf-status')).toBeVisible();
     expect(downloads).toBe(0);
     // Nothing was cut or checked; the note about the full PDF stands.
     await expect(page.locator('#group-changed')).toBeHidden();
-    await page.locator('#download-more').click();
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toContainText('Not offered: text may be missing from the PDF');
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeEnabled();
@@ -1421,6 +1463,7 @@ test.describe('the PDF of the changed pages only', () => {
     await expect(sign).toHaveText('¶ break added');
     expect(await sign.evaluate((element) => element.closest('p')?.textContent ?? '')).toBe(`${first}¶ break added`);
     expect(await sign.evaluate((element) => element.closest('p')!.querySelectorAll('.rl-ins, .rl-del').length)).toBe(0);
+    await closeExport(page);
     await page.getByRole('button', { name: 'Next change' }).click();
     await expect(page.locator('#change-counter')).toHaveText('1 / 1');
     await expect(sign).toBeInViewport();
@@ -1440,6 +1483,7 @@ test.describe('the PDF of the changed pages only', () => {
     const kept = extract.chars.filter((char) => char.page === 2).map((char) => char.c).join('');
     expect(kept.replace(/\s+/g, '')).toContain('¶breakadded');
     expect(kept.replace(/\s+/g, '')).toContain(first.replace(/\s+/g, ''));
+    await openExport(page);
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#rl-checklist [data-passed="false"]')).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -1457,6 +1501,7 @@ test.describe('the PDF of the changed pages only', () => {
     let downloads = 0;
     page.on('download', () => downloads++);
     await pickFormat(page, 'pdf-changed');
+    await openExport(page);
     await page.locator('#download').click();
     await expect(page.locator('#pdf-status')).toHaveText('No page of the PDF has a change marked on it, so there is no changed-pages PDF to make. The full PDF is still offered.', { timeout: 90_000 });
     await expect(page.locator('#pdf-status')).toBeVisible();
@@ -1464,7 +1509,7 @@ test.describe('the PDF of the changed pages only', () => {
     // Not a failed check: nothing is marked failed, and no group of checks is added for a file that was not made.
     await expect(page.locator('#group-changed')).toBeHidden();
     await expect(page.locator('#rl-checklist [data-passed="false"]')).toHaveCount(0);
-    await page.locator('#download-more').click();
+    await openExport(page);
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toBeDisabled();
     await expect(page.locator('#download-menu [data-format="pdf-changed"]')).toContainText('Not offered: no page has a change marked on it');
     await expect(page.locator('#download-menu [data-format="pdf"]')).toBeEnabled();
@@ -1475,18 +1520,22 @@ test.describe('the PDF of the changed pages only', () => {
     await compare(page, pair.original, pair.modified);
     await download(page, 'pdf-changed');
     await expect(page.locator('#pdf-status')).toHaveText("The PDF of the changed pages is ready: 2 of the PDF's 2 pages.");
+    await openExport(page);
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#group-changed')).toBeVisible();
+    await closeExport(page);
     await page.locator('#create-again').click();
     await expect(page.locator('#loading')).toBeVisible();
     await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
     await expect(page.locator('#checks-summary')).toHaveText('15 of 15 checks passed');
+    await openExport(page);
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#group-changed')).toBeHidden();
     await expect(page.locator('#report-changed li')).toHaveCount(0);
     // The remembered format is still the changed pages; it is made again for the new comparison.
-    await expect(page.locator('#download')).toHaveText('download pdf · changed pages');
+    await expect(page.locator('#download')).toHaveText('Download PDF, changed pages');
     await download(page, 'pdf-changed');
+    await openExport(page);
     await expect(page.locator('#group-changed')).toBeVisible();
   });
 });
@@ -1570,16 +1619,17 @@ for (const caseId of ['dropped-word', 'changed-digit-in-insertion', 'broken-comm
     expect(failed).toBeGreaterThanOrEqual(expectedFailures(brokenCase).length);
     const passedInAll = await page.locator('#rl-checklist li[data-passed="true"]').count();
     await expect(page.locator('#checks-summary')).toHaveText(`${passedInAll} of 15 checks passed`);
-    await expect(page.locator('#checks-summary')).toHaveCSS('color', 'rgb(255, 142, 144)');
+    await expect(page.locator('#checks-summary')).toHaveCSS('color', 'rgb(238, 154, 163)');
     await expect(page.locator('#verdict-tracked')).toHaveText(`${failed} failed`);
-    await expect(page.locator('#verdict-tracked')).toHaveCSS('color', 'rgb(255, 142, 144)');
+    await expect(page.locator('#verdict-tracked')).toHaveCSS('color', 'rgb(238, 154, 163)');
+    await openExport(page);
     await page.locator('#checks-toggle').click();
     await expect(page.locator('#report-tracked li[data-passed="false"]').first().getByRole('img', { name: 'Failed' })).toBeVisible();
     // The page says so in plain sight, beside the downloads.
     await expect(page.locator('#withheld-note')).toBeVisible();
     await expect(page.locator('#withheld-note')).toHaveText(/did not pass its checks.*has been withheld\. See the checks\./);
     // Not offered: the row is greyed out and cannot be chosen, and the button downloads something else.
-    await page.locator('#download-more').click();
+    await openExport(page);
     const item = page.locator('#download-menu [data-format="tracked"]');
     await expect(item).toBeDisabled();
     await expect(item).toContainText('Not offered: a check failed');
@@ -1606,6 +1656,7 @@ test('a remembered format that is withheld is not downloaded: the button falls b
   if (offered) await expect(page.locator(`#download-menu [data-format="${offered}"]`)).toBeEnabled();
   else {
     await expect(page.locator('#download')).toBeDisabled();
+    await openExport(page);
     await page.locator('#download').click({ force: true });
     for (const format of ['pdf', 'pdf-changed', 'static', 'tracked']) await expect(page.locator(`#download-menu [data-format="${format}"]`)).toBeDisabled();
     expect(downloads).toBe(0);
@@ -1649,7 +1700,7 @@ for (const caseId of ['static-dropped-word', 'static-wrong-cover-count', 'static
     await expect(page.locator('#withheld-note')).toContainText('has been withheld');
     await expect(page.locator('#section-changes')).toBeHidden();
     // The tracked-changes file was fine and is still offered.
-    await expect(page.locator('#download')).toHaveText('download word · tracked');
+    await expect(page.locator('#download')).toHaveText('Download Word, tracked');
     expect((await download(page, 'tracked')).name).toBe('redline-tracked-changes.docx');
   });
 }
@@ -1660,6 +1711,7 @@ test('a withheld output shows the first paragraph where it went wrong', async ({
   await initialize();
   await tamper(page, 'compared', 'trackedChanges', await breakOutput(await produceTrackedChanges(pair.original, pair.modified), brokenCase));
   await compare(page, pair.original, pair.modified, 'withheld');
+  await openExport(page);
   await page.locator('#checks-toggle').click();
   const failure = page.locator('#report-tracked li[data-check="accept-all"] .failure');
   await expect(failure).toBeVisible();
