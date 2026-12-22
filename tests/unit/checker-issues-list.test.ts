@@ -517,7 +517,7 @@ describe('checkIssuesList (Independent Checker gate)', () => {
     const xml = await z.file('word/document.xml')!.async('string');
     const field = (code: string, shows: string): string =>
       `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> ${code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${shows}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
-    const added = `<w:p>${field('REF secretbookmark', '1')}<w:r><w:t>-</w:t></w:r>${field('REF other', '6')}<w:r><w:t xml:space="preserve"> elects</w:t></w:r><w:r><w:sym w:font="Symbol" w:char="F05B"/></w:r><w:r><w:t>one at $ 75,000 and 5 %</w:t></w:r></w:p>`;
+    const added = `<w:p>${field('REF secretbookmark', '1')}<w:r><w:t>-</w:t></w:r>${field('REF other', '6')}<w:r><w:t xml:space="preserve"> elects</w:t></w:r><w:r><w:sym w:font="Symbol" w:char="F05B"/></w:r><w:r><w:t>one at $ 75,000 and 5 % for 10 - 15 days</w:t></w:r></w:p>`;
     z.file('word/document.xml', xml.replace(/<w:sectPr(?![\s\S]*<w:sectPr)/, `${added}<w:sectPr`));
     const staticRedlineDocx = await z.generateAsync({ type: 'uint8array' });
     const csv = (words: string): Uint8Array =>
@@ -528,6 +528,12 @@ describe('checkIssuesList (Independent Checker gate)', () => {
     expect(await verdict('$75,000 at 5%')).toBe(true);
     expect(await verdict('€75,000 at 5%')).toBe(false);
     expect(await verdict('-75,000')).toBe(false);
+    // A range is quoted as a range: its second number is no negative figure, and two numbers from elsewhere are no range.
+    expect(await verdict('10-15 days')).toBe(true);
+    expect(await verdict('10 - 15 days')).toBe(true);
+    expect(await verdict('one -15 days')).toBe(false);
+    expect(await verdict('one -6 days')).toBe(false);
+    expect(await verdict('10-75,000 days')).toBe(false);
     // The code of a field is no word of the document.
     expect(await verdict('1-6 elects secretbookmark')).toBe(false);
   });

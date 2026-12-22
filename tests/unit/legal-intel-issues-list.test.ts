@@ -398,4 +398,15 @@ describe('Issues List review regressions', () => {
     };
     expect(buildIssuesList(doc, analyzeLegalInsights(doc)).rows.map((row) => [row.originalText, row.modifiedText])).toEqual([['Notices are in English.', ''], ['', 'Notices are in English.']]);
   });
+
+  it.each([
+    ['converts into 1.5 Shares', 'converts into 15 Shares', false],
+    ['1,000 Shares', '1.000 Shares', false],
+    ['in 2 or 3 classes', 'in 23 classes', false],
+    ['1.5 Shares, fully paid', '1.5 shares; fully paid', true],
+  ])('a changed number is never a change of punctuation: "%s" to "%s"', (before, after, minor) => {
+    const doc: LegalInsightsDoc = { blocks: [{ index: 0, kind: 'paragraph', page: 1, spans: [{ op: 'delete', text: before, stopId: 1 }, { op: 'insert', text: after, stopId: 2 }] }] };
+    const list = buildIssuesList(doc, analyzeLegalInsights(doc), { filter: 'material' });
+    expect([list.rows.length, list.skippedMinorRows]).toEqual(minor ? [0, 1] : [1, 0]);
+  });
 });

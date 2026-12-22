@@ -98,9 +98,13 @@ function normalizeText(text: string): string {
     .toLowerCase();
 }
 
+/**
+ * The figures and words of a text. Figures joined by a hyphen ("10-15", "10 - 15", "2026-12-01") are one figure, so the
+ * second of them is never taken for a negative one, and two figures from different places never for a range.
+ */
 function tokenize(text: string): string[] {
-  const matches = normalizeText(text).match(/(?:[\p{Sc}+-])?\p{N}+(?:[.,]\p{N}+)*(?:[%‰])?|[<>≤≥≠=]+|[\p{Sc}%‰]|[\p{L}\p{N}]+/gu);
-  return matches ?? [];
+  const matches = normalizeText(text).match(/(?:[\p{Sc}+-])?\p{N}+(?:[.,]\p{N}+)*[%‰]?(?:[ \t]*-[ \t]*\p{N}+(?:[.,]\p{N}+)*[%‰]?)*|[<>≤≥≠=]+|[\p{Sc}%‰]|[\p{L}\p{N}]+/gu);
+  return (matches ?? []).map((token) => token.replace(/[ \t]/g, ''));
 }
 
 const FIELD = new RegExp(`${MARK.fieldBegin}[^⟦]*${MARK.fieldResult}([^⟦]*)${MARK.fieldEnd}`, 'g');
@@ -122,9 +126,9 @@ function asPrinted(text: string): string {
   return out.replace(FIELD_CODE, '').replaceAll(MARK.fieldEnd, '').replaceAll(MARK.footnote, '').replaceAll(MARK.endnote, '').replace(/⟦[^⟧]*⟧/g, ' ');
 }
 
-/** In the redline of a PDF a changed figure stands a space away from its sign or its range: "$ 50,000", "5 %", "10 - 15". */
+/** In the redline of a PDF a changed figure stands a space away from its sign: "$ 50,000", "5 %". */
 const signsClosed = (text: string): string =>
-  text.replace(/(\p{Sc})\s+(?=\p{N})/gu, '$1').replace(/(\p{N})\s+(?=[%‰])/gu, '$1').replace(/(\p{N})\s*([-\u2010\u2011\u2013])\s*(?=\p{N})/gu, '$1$2');
+  text.replace(/(\p{Sc})\s+(?=\p{N})/gu, '$1').replace(/(\p{N})\s+(?=[%‰])/gu, '$1');
 
 function collectTokens(reading: StoryReading, includeOldNumber: boolean): Set<string> {
   const tokens = new Set<string>();

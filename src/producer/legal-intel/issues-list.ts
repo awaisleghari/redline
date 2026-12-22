@@ -80,8 +80,11 @@ function stripPunctAndSpaces(text: string): string {
   return text.replace(/[^\p{L}\p{N}\p{Sc}\p{Sm}%‰§°-]+/gu, '').toLowerCase();
 }
 
+/** The numbers of a text as they are written: "1.5" and "15" are two numbers, not one with a full stop more. */
+const numbersIn = (text: string): string => (text.match(/\p{N}+(?:[.,:/]\p{N}+)*/gu) ?? []).join(' ');
+
 function isMinorOnlyChange(originalText: string, modifiedText: string): boolean {
-  return stripPunctAndSpaces(originalText) === stripPunctAndSpaces(modifiedText);
+  return numbersIn(originalText) === numbersIn(modifiedText) && stripPunctAndSpaces(originalText) === stripPunctAndSpaces(modifiedText);
 }
 
 function joinWithBreak(existing: string, next: string): string {
