@@ -10,7 +10,8 @@ function seconds(start, end) {
   return value;
 }
 
-for (const id of ids) {
+const samples = [];
+for (const id of new Set(ids)) {
   const run = read(id);
   if (run.status !== 'completed' || run.run_attempt !== 1) {
     throw new Error('Use completed first attempts to avoid counting time between reruns');
@@ -31,5 +32,13 @@ for (const id of ids) {
     return { job: job.name, result: job.conclusion, startOffsetSec: seconds(run.created_at, job.started_at),
       runnerSec: duration, longestStep: longest?.name, stepSec: longest?.time };
   }));
-  console.log({ elapsedSec: seconds(run.created_at, run.updated_at), runnerSec: total, roundedJobMinutes: rounded });
+  const elapsedSec = seconds(run.created_at, run.updated_at);
+  const complete = run.name === 'CI' && run.conclusion === 'success' && jobs.every(job => job.conclusion === 'success');
+  const meetsBudget = complete ? elapsedSec < 120 && rounded < 21 : null;
+  samples.push({ id, elapsedSec, runnerSec: total, roundedJobMinutes: rounded, meetsBudget });
 }
+
+console.table(samples);
+const full = samples.filter(sample => sample.meetsBudget !== null);
+console.log(full.filter(sample => sample.meetsBudget).length + '/' + full.length +
+  ' successful CI runs with all jobs passing met both targets. Excluded runs: ' + (samples.length - full.length));
