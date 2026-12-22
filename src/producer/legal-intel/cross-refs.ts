@@ -222,26 +222,39 @@ function buildInventory(blocks: IntelBlock[], projections: BlockProjection[], si
   return { targets, baseTargets, subclausesByBase };
 }
 
-// Reference scanner: captures single and compound internal references (including alphanumeric like 409A).
+// Reference scanner: captures single and compound internal references (including alphanumeric like 409A and "&").
+const CANONICAL_ROMAN_RE = /^(?:M{0,3})(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$/;
 const REF_ITEM_TOKEN = '(?:\\d+(?:\\.\\d+)*[A-Za-z]?|[IVXLCDM]+|[A-Z](?:-\\d+)?(?:\\.\\d+)*)(?:\\([a-zA-Z0-9]{1,3}\\))?';
 const REF_HEAD_RE = new RegExp(
-  `\\b(Sections?|Articles?|Clauses?|Schedules?|Exhibits?|Annexes?|Appendices|Appendix|Attachments?)\\s+(\\d+(?:\\.\\d+)*[A-Za-z]?|[IVXLCDM]+|[A-Z](?:-\\d+)?(?:\\.\\d+)*)(\\([a-zA-Z0-9]{1,3}\\))?((?:\\s*(?:,|and|or|et|ou|to|through)\\s+${REF_ITEM_TOKEN}\\b)*)`,
+  `\\b(Sections?|Articles?|Clauses?|Schedules?|Exhibits?|Annexes?|Appendices|Appendix|Attachments?)\\s+(\\d+(?:\\.\\d+)*[A-Za-z]?|[IVXLCDM]+|[A-Z](?:-\\d+)?(?:\\.\\d+)*)(\\([a-zA-Z0-9]{1,3}\\))?((?:\\s*(?:,|&|and|or|et|ou|to|through)\\s+${REF_ITEM_TOKEN}\\b)*)`,
   'gi',
 );
 
 const REF_ITEM_RE = /(\d+(?:\.\d+)*[A-Za-z]?|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*)(?:\(([a-zA-Z0-9]{1,3})\))?/g;
 
-const EXTERNAL_QUALIFIER_RE =
-  /^\s*(?:of\s+the\s+(?!this\b)(?:[A-Z][A-Za-z0-9.&'-]*|internal|securities|exchange|bankruptcy|tax|civil|criminal|federal|state|provincial|local|general|corporate|uniform)|of\s+(?:the\s+)?(?:Internal\s+Revenue\s+Code|Code|Act|Statute|Regulation|Regulations|Directive|Treaty|Charter|Constitution|Credit\s+Agreement|Loan\s+Agreement|Indenture|Purchase\s+Agreement|Master\s+Agreement|Bylaws|By-Laws)|du\s+(?:Code|R[eè]glement|Loi|Statut|Trait[eé]|Contrat)|de\s+la\s+(?:Loi|Charte|Constitution|Directive)|pursuant\s+to\s+the\s+[A-Z])/i;
+// Case-sensitive capitalized external name match so lowercase "of the above" / "of the agreement" aren't dropped.
+const EXTERNAL_QUALIFIER_CAP_RE =
+  /^\s*(?:of\s+the\s+(?!this\b)[A-Z][A-Za-z0-9.&'-]*|of\s+(?:the\s+)?(?:Internal\s+Revenue\s+Code|Code|Act|Statute|Regulation|Regulations|Directive|Treaty|Charter|Constitution|Credit\s+Agreement|Loan\s+Agreement|Indenture|Purchase\s+Agreement|Master\s+Agreement|Bylaws|By-Laws)|pursuant\s+to\s+the\s+[A-Z])/;
+const EXTERNAL_QUALIFIER_LOWER_RE =
+  /^\s*(?:of\s+the\s+(?:internal\s+revenue|securities|exchange|bankruptcy|tax|civil|criminal|federal|state|provincial|local|general\s+corporate|uniform\s+commercial)\b|du\s+(?:code|r[eè]glement|loi|statut|trait[eé]|contrat)|de\s+la\s+(?:loi|charte|constitution|directive))/i;
 
 const INTERNAL_QUALIFIER_RE = /^\s*(?:of\s+this\s+(?:Agreement|Contract|Deed|Lease|Plan|Schedule|Exhibit|Annex|Amendment)|hereof|hereto|herein|above|below|du\s+pr[eé]sent\s+(?:Contrat|Accord))/i;
 
-function isSingleCapitalLetterNoise(kind: RefKind, numToken: string, fullMatch: string): boolean {
-  if ((kind === 'section' || kind === 'clause') && /^[a-z]$/.test(numToken)) return true;
-  if (numToken.length === 1 && /^[A-Z]$/.test(numToken) && ['section', 'clause'].includes(kind)) {
-    return !/\b(?:Section|Clause)\s+[A-Z]\b/.test(fullMatch);
+function isValidRefNumber(kind: RefKind, numToken: string): boolean {
+  if (/^\d/.test(numToken)) return true;
+  if (numToken.length === 1 && /^[A-Z]$/.test(numToken)) {
+    // Allow single uppercase letters for Schedules/Exhibits/Annexes/Appendices/Attachments/Sections/Clauses
+    return true;
   }
-  return false;
+  if (/^[a-z]/.test(numToken)) {
+    // Reject lowercase English words like "id", "civil", "in", "a" matched under the /i flag
+    return false;
+  }
+  // Multi-letter uppercase tokens must be valid canonical Roman numerals (excludes "LLC", "ID", "CIVIL").
+  if (kind === 'article' || kind === 'section' || kind === 'clause') {
+    return CANONICAL_ROMAN_RE.test(numToken) && romanToInt(numToken) !== null;
+  }
+  return /^[A-Z](?:-\d+)?(?:\.\d+)*$/.test(numToken) || (CANONICAL_ROMAN_RE.test(numToken) && romanToInt(numToken) !== null);
 }
 
 function scanReferences(text: string): ParsedRef[] {
@@ -257,7 +270,8 @@ function scanReferences(text: string): ParsedRef[] {
     const after = text.slice(matchEnd, matchEnd + 80);
 
     // Exclude external statute/agreement references, unless explicitly "of this Agreement" / "hereof".
-    if (!INTERNAL_QUALIFIER_RE.test(after) && EXTERNAL_QUALIFIER_RE.test(after)) {
+    const isExternal = EXTERNAL_QUALIFIER_CAP_RE.test(after) || EXTERNAL_QUALIFIER_LOWER_RE.test(after);
+    if (!INTERNAL_QUALIFIER_RE.test(after) && isExternal) {
       continue;
     }
 
@@ -270,7 +284,7 @@ function scanReferences(text: string): ParsedRef[] {
     // Push the first number.
     const firstNum = m[2]!;
     const firstSub = m[3] ? m[3].slice(1, -1) : undefined;
-    if (!isSingleCapitalLetterNoise(kind, firstNum, m[0])) {
+    if (isValidRefNumber(kind, firstNum)) {
       const ids = makeTargetKey(kind, firstNum, firstSub);
       refs.push({
         kind,
@@ -289,14 +303,13 @@ function scanReferences(text: string): ParsedRef[] {
     if (tail.trim()) {
       const tailStart = matchEnd - tail.length;
       const isPlural = /s$/i.test(keywordRaw) || /es$/i.test(keywordRaw) || /ices$/i.test(keywordRaw);
-      if (isPlural || /^\s*(?:,|and|or|et|ou)\s+(?:\d|[IVXLCDM]+\b|[A-Z]\b)/.test(tail)) {
+      if (isPlural || /^\s*(?:,|&|and|or|et|ou)\s+(?:\d|[IVXLCDM]+\b|[A-Z]\b)/.test(tail)) {
         REF_ITEM_RE.lastIndex = 0;
         let item: RegExpExecArray | null;
         while ((item = REF_ITEM_RE.exec(tail)) !== null) {
           const itemNum = item[1]!;
           const itemSub = item[2];
-          if (/^[a-z]+$/.test(itemNum)) continue;
-          // Guard against picking up a stray single letter right before more word chars
+          if (!isValidRefNumber(kind, itemNum)) continue;
           const itemEnd = item.index + item[0].length;
           if (itemEnd < tail.length && /[A-Za-z0-9]/.test(tail[itemEnd]!)) continue;
           const ids = makeTargetKey(kind, itemNum, itemSub);
@@ -331,8 +344,8 @@ export function auditCrossReferences(
   const modInv = buildInventory(blocks, projections, 'mod');
 
   // Detect shifted/renumbered targets in BOTH directions:
-  //   (a) Deletion shift: old 7.4 moved up into surviving 7.3
-  //   (b) Insertion shift: new 3.2 inserted, pushing old 3.2 down to 3.3
+  //   (a) Deletion shift: old 7.4 disappeared and moved up into surviving 7.3
+  //   (b) Insertion shift: new 3.2 inserted, pushing old 3.2 out to a new 3.3
   const shiftedInfo = new Map<string, string>();
   for (const [baseKey, modTarget] of modInv.baseTargets) {
     const origTarget = origInv.baseTargets.get(baseKey);
@@ -340,10 +353,11 @@ export function auditCrossReferences(
     if (!origTarget.titleFingerprint || !modTarget.titleFingerprint) continue;
     if (origTarget.titleFingerprint === modTarget.titleFingerprint) continue;
 
-    // (a) What old clause moved INTO `modTarget`?
+    // (a) What disappeared old clause moved INTO `modTarget`?
     let movedFrom: TargetRecord | undefined;
     for (const [oldKey, oldRec] of origInv.baseTargets) {
       if (oldKey === baseKey || oldRec.kind !== modTarget.kind) continue;
+      if (modInv.baseTargets.has(oldKey)) continue; // oldKey still exists — not a renumber
       if (oldRec.titleFingerprint && oldRec.titleFingerprint === modTarget.titleFingerprint) {
         movedFrom = oldRec;
         break;
@@ -357,10 +371,11 @@ export function auditCrossReferences(
       continue;
     }
 
-    // (b) Did `origTarget` move OUT to a different number in `modInv`?
+    // (b) Did `origTarget` move OUT to a newly created number in `modInv`?
     let movedTo: TargetRecord | undefined;
     for (const [newKey, newRec] of modInv.baseTargets) {
       if (newKey === baseKey || newRec.kind !== origTarget.kind) continue;
+      if (origInv.baseTargets.has(newKey)) continue; // newKey already existed — not a renumber
       if (newRec.titleFingerprint && newRec.titleFingerprint === origTarget.titleFingerprint) {
         movedTo = newRec;
         break;
@@ -448,21 +463,24 @@ export function auditCrossReferences(
 
   // Merge Word REF / NOTEREF / PAGEREF field errors from modified `.docx`.
   if (wordFieldRefs && wordFieldRefs.length > 0) {
+    const usedMatchBlocks = new Set<number>();
     for (const field of wordFieldRefs) {
       if (!field.missingTarget && !field.hasCachedError) continue;
 
-      // Match field's context snippet back to a block so clicking jumps directly to it.
       const needle = squashWhitespace(field.cachedText || field.contextText).toLowerCase();
       const ctxNeedle = squashWhitespace(field.contextText).toLowerCase().slice(0, 48);
-      let matchedBlock = blocks[0];
+      let matchedBlock: IntelBlock | undefined;
       if (needle || ctxNeedle) {
-        const found = blocks.find((_b, idx) => {
-          const mt = projections[idx]!.modifiedText.toLowerCase();
-          if (ctxNeedle && mt.includes(ctxNeedle)) return true;
-          if (field.hasCachedError && needle && mt.includes(needle)) return true;
-          return false;
-        });
-        if (found) matchedBlock = found;
+        const findMatch = (allowUsed: boolean): IntelBlock | undefined =>
+          blocks.find((b, idx) => {
+            if (!allowUsed && usedMatchBlocks.has(b.index)) return false;
+            const mt = squashWhitespace(projections[idx]!.modifiedText).toLowerCase();
+            if (ctxNeedle && mt.includes(ctxNeedle)) return true;
+            if (field.hasCachedError && needle && mt.includes(needle)) return true;
+            return false;
+          });
+        matchedBlock = findMatch(false) ?? findMatch(true);
+        if (matchedBlock) usedMatchBlocks.add(matchedBlock.index);
       }
 
       const reason = field.missingTarget
@@ -476,11 +494,13 @@ export function auditCrossReferences(
         severity: 'error',
         reasonKind: 'word_field_error',
         reason,
-        clauseLabel: matchedBlock?.clauseLabel ?? (field.part === 'body' ? 'Preamble' : field.part === 'footnote' ? 'Footnotes' : 'Endnotes'),
+        clauseLabel:
+          matchedBlock?.clauseLabel ??
+          (field.part === 'body' ? 'Document body' : field.part === 'footnote' ? 'Footnotes' : 'Endnotes'),
         page: matchedBlock?.page ?? 1,
         contextSnippet: field.contextText.slice(0, 140),
         jump: {
-          blockIndex: matchedBlock?.index ?? 0,
+          blockIndex: matchedBlock?.index ?? -1,
           page: matchedBlock?.page ?? 1,
           highlightText: field.cachedText || undefined,
         },

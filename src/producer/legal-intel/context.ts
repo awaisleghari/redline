@@ -40,29 +40,12 @@ export function normalizeCompareValue(input: string): string {
   return squashWhitespace(input).toLowerCase();
 }
 
-function needsSpaceBetween(prev: string, next: string): boolean {
-  if (!prev || !next) return false;
-  const last = prev[prev.length - 1]!;
-  const first = next[0]!;
-  if (/\s/.test(last) || /\s/.test(first)) return false;
-  // Don't insert spaces inside tightly attached punctuation or before closing chars.
-  if (/^[,.;:!?%)\]}\u201D\u2019\u00BB]/.test(first)) return false;
-  if (/[([{\u201C\u2018\u00AB$€£¥/\\-]$/.test(last)) return false;
-  // Keep currency prefix symbols and trailing units naturally spaced when adjacent words meet.
-  if (/^[€£¥$]/.test(first) && /[a-zA-Z0-9,.;:!?)]$/.test(last)) return true;
-  if (/^-$/.test(first) || /^-$/.test(last)) return false;
-  return true;
-}
-
 function appendSpan(
   target: { text: string; ranges: SpanRange[] },
   span: IntelSpan,
   cleaned: string,
 ): void {
   if (!cleaned) return;
-  if (target.text.length > 0 && needsSpaceBetween(target.text, cleaned)) {
-    target.text += ' ';
-  }
   const start = target.text.length;
   target.text += cleaned;
   target.ranges.push({
@@ -156,12 +139,33 @@ export function buildContextSnippet(
   matchEnd: number,
   maxLen = 140,
 ): string {
-  const flat = text.replace(/\s+/g, ' ');
-  if (!flat.trim()) return '';
-  if (flat.length <= maxLen) return flat.trim();
+  // Collapse whitespace while tracking the mapped range in `flat`.
+  let flat = '';
+  let mappedStart = 0;
+  let mappedEnd = 0;
+  let inSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    if (i === matchStart) mappedStart = flat.length;
+    if (i === matchEnd) mappedEnd = flat.length;
+    const ch = text[i]!;
+    if (/\s/.test(ch)) {
+      if (!inSpace && flat.length > 0) {
+        flat += ' ';
+        inSpace = true;
+      }
+    } else {
+      flat += ch;
+      inSpace = false;
+    }
+  }
+  if (matchStart >= text.length) mappedStart = flat.length;
+  if (matchEnd >= text.length) mappedEnd = flat.length;
+  flat = flat.trimEnd();
+  if (!flat) return '';
+  if (flat.length <= maxLen) return flat;
 
-  const safeStart = Math.max(0, Math.min(matchStart, flat.length));
-  const safeEnd = Math.max(safeStart, Math.min(matchEnd, flat.length));
+  const safeStart = Math.max(0, Math.min(mappedStart, flat.length));
+  const safeEnd = Math.max(safeStart, Math.min(mappedEnd, flat.length));
   const matchLen = safeEnd - safeStart;
   const budget = Math.max(20, maxLen - matchLen);
   const leftPad = Math.floor(budget / 2);
@@ -215,6 +219,16 @@ function cleanHeadingTitle(raw: string): string {
   return `${(space > 24 ? cut.slice(0, space) : cut).trim()}…`;
 }
 
+function joinHeading(label: string, rest: string): string {
+  const a = cleanHeadingTitle(label);
+  const b = cleanHeadingTitle(rest);
+  const combined = `${a} — ${b}`;
+  if (combined.length <= 76) return combined;
+  const cut = combined.slice(0, 76);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 24 ? cut.slice(0, space) : cut).trim()}…`;
+}
+
 function extractClauseStarterLabel(text: string, isHeading: boolean): string | undefined {
   const trimmed = squashWhitespace(text);
   if (!trimmed || isTocLeaderLine(trimmed)) return undefined;
@@ -232,7 +246,7 @@ function extractClauseStarterLabel(text: string, isHeading: boolean): string | u
       /^(?:[A-Z\u00C0-\u00DE][^\n]{0,48})$/.test(rest)
     ) {
       if (isHeading && rest && rest.length <= 50 && !/[.;]$/.test(rest)) {
-        return cleanHeadingTitle(`${label} — ${rest}`);
+        return joinHeading(label, rest);
       }
       return label;
     }
@@ -242,7 +256,7 @@ function extractClauseStarterLabel(text: string, isHeading: boolean): string | u
   if (dec) {
     const num = dec[1]!;
     if (isHeading && dec[2] && dec[2].length <= 50 && !/[.;]$/.test(dec[2].trim())) {
-      return cleanHeadingTitle(`Section ${num} — ${dec[2]}`);
+      return joinHeading(`Section ${num}`, dec[2]);
     }
     return `Section ${num}`;
   }
@@ -250,7 +264,7 @@ function extractClauseStarterLabel(text: string, isHeading: boolean): string | u
   if (isHeading) {
     const simple = LEADING_SIMPLE_NUM_HEADING_RE.exec(trimmed);
     if (simple) {
-      return cleanHeadingTitle(`Section ${simple[1]} — ${simple[2]}`);
+      return joinHeading(`Section ${simple[1]}`, simple[2]!);
     }
     if (trimmed.length <= 80 && !/[;]$/.test(trimmed)) {
       return cleanHeadingTitle(trimmed);

@@ -45,7 +45,7 @@ const FR_NUMBER_WORDS =
   '(?:un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|quinze|vingt|trente|quarante|cinquante|soixante|cent|mille|million|millions|milliard|milliards)';
 
 const CURRENCY_SYM = '(?:[$£€¥])';
-const CURRENCY_CODE = '(?:USD|CAD|EUR|GBP|AUD|CHF|JPY|NZD|HKD|SGD|US\\$|CA\\$|C\\$|A\\$)';
+const CURRENCY_CODE = '(?<![A-Za-z])(?:USD|CAD|EUR|GBP|AUD|CHF|JPY|NZD|HKD|SGD|US\\$|CA\\$|C\\$|A\\$)';
 const MAGNITUDE = '(?:\\s*(?:thousand|million|billion|milliard|millions|milliards|[kKmMbB])\\b)?';
 const NUM_STD = '\\d{1,3}(?:[,.\\s]\\d{3})*(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?';
 
@@ -77,11 +77,11 @@ const PATTERNS: ReadonlyArray<{ category: FigureCategory; regex: RegExp }> = [
       'gi',
     ),
   },
-  // Prefix symbol or code: "$5,000,000", "USD 2.5 million", "CAD 500k", "£100,000", "€1.2M"
+  // Prefix symbol or code: "$5,000,000", "USD 2.5 million", "EUR 2,5 millions", "CAD 500k", "£100,000", "€1.2M"
   {
     category: 'currency',
     regex: new RegExp(
-      `(?:${CURRENCY_CODE}\\s*${CURRENCY_SYM}?\\s*|${CURRENCY_SYM}\\s*)(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?(?:\\s\\d{3})*)${MAGNITUDE}`,
+      `(?:${CURRENCY_CODE}\\s*${CURRENCY_SYM}?\\s*|(?<![A-Za-z])${CURRENCY_SYM}\\s*)(?:\\d{1,3}(?:[,.\\s]\\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)?)${MAGNITUDE}`,
       'g',
     ),
   },
@@ -113,10 +113,10 @@ const PATTERNS: ReadonlyArray<{ category: FigureCategory; regex: RegExp }> = [
     category: 'date',
     regex: new RegExp(`\\b(?:0?[1-9]|[12]\\d|3[01])(?:er|st|nd|rd|th)?\\s+(?:${MONTHS_EN}|${MONTHS_FR})\\s+(?:19|20)\\d{2}\\b`, 'gi'),
   },
-  // Percentages & basis points: "15%", "2.5 per cent", "2,5 %", "250 bps", "50 basis points"
+  // Percentages & basis points: "15%", "2.5 per cent", "2,5 %", "250 bps", "50 b.p.", "50 basis points"
   {
     category: 'percentage',
-    regex: /\b\d+(?:[.,]\d+)?\s*(?:%|per\s+cent|percent|pour\s+cent|bps|b\.p\.|basis\s+points?|points?\s+de\s+base)\b|\b\d+(?:[.,]\d+)?\s*%/gi,
+    regex: /\b\d+(?:[.,]\d+)?\s*(?:%|(?:per\s+cent|percent|pour\s+cent|bps|basis\s+points?|points?\s+de\s+base)\b|b\.p\.(?!\w))/gi,
   },
   // Word + parenthetical numeral duration: "six (6) months", "trente (30) jours"
   {
@@ -126,26 +126,38 @@ const PATTERNS: ReadonlyArray<{ category: FigureCategory; regex: RegExp }> = [
       'gi',
     ),
   },
-  // Numeric durations & hyphenated modifiers: "30 days", "10 Business Days", "30-day", "30 jours", "10 jours ouvrables"
+  // Numeral + parenthetical word duration: "30 (thirty) days"
   {
     category: 'duration',
     regex: new RegExp(
-      `\\b\\d+(?:\\.\\d+)?(?:[\\s-]+(?:${DURATION_UNITS_EN}|${DURATION_UNITS_FR}))\\b`,
+      `\\b\\d+(?:[.,]\\d+)?\\s*\\(\\s*(?:${EN_NUMBER_WORDS}|${FR_NUMBER_WORDS})(?:[\\s-](?:${EN_NUMBER_WORDS}|${FR_NUMBER_WORDS})){0,2}\\s*\\)\\s*(?:${DURATION_UNITS_EN}|${DURATION_UNITS_FR})\\b`,
       'gi',
     ),
   },
-  // Thresholds / multipliers / ratios: "3.5x", "1.25:1", "3.00 to 1.00"
+  // Numeric durations & hyphenated modifiers: "30 days", "1,5 mois", "10 Business Days", "30-day", "30 jours", "10 jours ouvrables"
+  {
+    category: 'duration',
+    regex: new RegExp(
+      `\\b\\d+(?:[.,]\\d+)?(?:[\\s-]+(?:${DURATION_UNITS_EN}|${DURATION_UNITS_FR}))\\b`,
+      'gi',
+    ),
+  },
+  // Thresholds / multipliers / ratios: "3.5x", "4,0×", "1.25:1", "3.00 to 1.00"
   {
     category: 'threshold',
-    regex: /\b\d+(?:\.\d+)?\s*[xX]\b|\b\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s+to\s+\d+(?:\.\d+)?\b/g,
+    regex: /\b\d+(?:[.,]\d+)?\s*[xX\u00D7](?!\w)|\b\d+(?:[.,]\d+)?\s*:\s*\d+(?:[.,]\d+)?\b|\b\d+\.\d+\s+to\s+\d+\.\d+\b/g,
   },
 ];
+
+const NON_RATIO_BEFORE_RE = /\b(?:pages?|pp\.?|lines?|sections?|clauses?|articles?|items?|exhibits?|schedules?|annexes?)\s+$/i;
+const CLOCK_AFTER_RE = /^\s*(?:a\.?m\.?|p\.?m\.?|hrs?|EST|EDT|PST|PDT|UTC|GMT)\b/i;
 
 function trimTrailingPunctuation(text: string, start: number, end: number): { start: number; end: number; text: string } {
   let s = start;
   let e = end;
   while (s < e && /\s/.test(text[s]!)) s += 1;
-  while (e > s && /[\s,;.]/.test(text[e - 1]!)) e -= 1;
+  while (e > s && /[\s,;]/.test(text[e - 1]!)) e -= 1;
+  while (e > s && text[e - 1] === '.' && !/b\.p\.$/i.test(text.slice(s, e))) e -= 1;
   return { start: s, end: e, text: text.slice(s, e) };
 }
 
@@ -158,11 +170,15 @@ function findTouchedMatches(text: string, ranges: SpanRange[]): RawMatch[] {
       const trimmed = trimTrailingPunctuation(text, m.index, m.index + m[0].length);
       if (!trimmed.text) continue;
 
-      // Avoid treating a bare "Section 4.2" decimal or "Page 3" as a figure;
-      // ratios/currency/dates/durations already require explicit units/symbols.
-      if (category === 'threshold' && /^\d+\.\d+$/.test(trimmed.text)) continue;
+      if (category === 'threshold') {
+        if (/^\d+\.\d+$/.test(trimmed.text)) continue;
+        // Skip clock times ("5:00 p.m.") and prose ranges ("pages 1 to 10", "lines 4.1 to 4.3")
+        const after = text.slice(trimmed.end, trimmed.end + 16);
+        const before = text.slice(Math.max(0, trimmed.start - 20), trimmed.start);
+        if (trimmed.text.includes(':') && CLOCK_AFTER_RE.test(after)) continue;
+        if (/\bto\b/i.test(trimmed.text) && NON_RATIO_BEFORE_RE.test(before)) continue;
+      }
 
-      // Ignore dates that collide with ratios or bare page refs (already constrained by year).
       if (!overlapsChangedSpan(ranges, trimmed.start, trimmed.end)) continue;
 
       candidates.push({

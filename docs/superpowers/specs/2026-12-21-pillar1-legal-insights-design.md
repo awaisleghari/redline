@@ -162,20 +162,20 @@ Follow the owner's 2026-12-21 design rules and Redline's existing visual languag
 
 2. **Defined Terms** (badge: `report.counts.definedTerms`)
    - Sorted by most ripple usages first (already sorted by engine).
-   - Each card/row shows: **Term name**, status chip (`Modified` / `Added` / `Deleted`), definition clause & page, inline diff preview (`beforeSnippet` / `afterSnippet` or styled `diffSpans`), and expandable `"Used in N other clauses"` toggle (for `Deleted`, highlight clearly as *"Still referenced in N clauses"*).
+   - Each card/row shows: **Term name**, status chip (`Modified` / `Added` / `Deleted`), definition clause & page, inline diff preview (`beforeSnippet` / `afterSnippet`; note `diffSpans` holds the full definition block's spans, not just the sentence), and expandable `"Used in N other clauses"` toggle (use **`usages.length`** for the number of clauses and `usageCount` for total occurrences; for `Deleted`, highlight clearly as *"Still referenced in N clauses"*).
    - Clicking the definition header jumps via `definitionJump`; clicking any usage row jumps via `usage.jump`.
    - Empty state: *"No defined terms had their definitions added, deleted, or modified."*
 
 3. **Cross-References** (badge: `report.counts.crossRefs`)
    - Optional filter pills: `All` | `Errors` (`report.counts.crossRefErrors`) | `Renumbered / Shifted` (`report.counts.crossRefWarnings`)
-   - Each row shows: severity dot/pill (`error` red for broken / Word field error, `warning` amber for shifted/renumbered), **Reference text** (e.g., `Section 7.3`), **Clause & Page**, **Plain-English reason** (e.g., *"Section 7.3 was deleted in this turn"* or *"Old Section 7.4 was renumbered to Section 7.3"*), and context snippet.
+   - Each row shows: severity dot/pill (`error` red for broken / Word field error, `warning` amber for shifted/renumbered), **Reference text** (e.g., `Section 7.3`), **Clause & Page**, **Plain-English reason** (e.g., *"Section 7.3 was deleted in this turn"* or *"Old Section 7.4 was renumbered to Section 7.3"*), and context snippet. Note: unmatched Word field errors (e.g., inside endnotes) carry `jump.blockIndex === -1`.
    - Empty state: *"No broken or shifted internal cross-references or schedule links were found."*
 
 ### Click-to-Jump Behavior
 When the user clicks any row / usage / definition header:
 1. Switch back to the **Redline** view (and if in PDF/Word↔PDF `original` mode, switch to `flowing` mode first so the shadow DOM is visible).
 2. Ensure the target page is visible (if `pagesShown === 'changed'` and the target is an unchanged clause—common for Defined Term ripple usages and Cross-Ref warnings—switch to `'all'` pages automatically before scrolling).
-3. Resolve the DOM element with `findJumpElement(contentOf(doc), target)`.
+3. Resolve the DOM element with `findJumpElement(contentOf(doc), target)` (skip if `target.blockIndex === -1 && target.stopId === undefined`).
 4. Scroll it to roughly the upper third of the viewport (respecting `prefers-reduced-motion`).
    - If `target.stopId` is present: highlight with the existing `.rl-cur` ring and sync the change counter (`stopNow = target.stopId`).
    - If no `stopId` (unchanged clause): briefly pulse/highlight the returned block element (e.g. a subtle 1.5s highlight class) so the lawyer's eye lands immediately on the right paragraph.
@@ -186,9 +186,10 @@ When the user clicks any row / usage / definition header:
 - All analysis runs 100% locally in the browser; no text leaves the device.
 
 ### Optional Follow-Up / Known Limitations
-- In **PDF↔PDF** and **Word↔PDF** modes, `page` numbers in `buildPdfInsightsDoc(..., { viewerRoot })` reflect the **flowing redline viewer pages** (matching the on-screen viewer); if `viewerRoot` is omitted, `fromPdfCompareOutput` falls back to source PDF page numbers from `orig_boxes` / `mod_boxes`.
+- In **PDF↔PDF** and **Word↔PDF** modes, changed blocks in `buildPdfInsightsDoc(..., { viewerRoot })` reflect exact **flowing redline viewer pages**; unchanged blocks (which have no `stopId`) fall back to their source PDF page numbers from `orig_boxes` / `mod_boxes`.
 - Word `REF` / `NOTEREF` field-error detection applies whenever the modified upload is a `.docx` file (Word↔Word and Word↔PDF where modified is `.docx`).
-- Very large contracts can optionally run `analyzeLegalInsights` in a worker if desired, though in-thread execution is well under 500 ms for a 400-clause document.
+- In **Word↔Word** viewer mode, `redline-view.ts` sets `fragmentParagraphs: true`, so a long definition paragraph split across a page boundary becomes two `IntelBlock`s (an edit only in the continuation fragment won't overlap the opening `"Term" means` scope).
+- Very large contracts can optionally run `analyzeLegalInsights` in a worker if desired, though in-thread execution is ~45 ms for a 400-clause document.
 
 ---
 

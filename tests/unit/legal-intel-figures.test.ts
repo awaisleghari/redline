@@ -48,16 +48,16 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('detects USD/CAD, GBP, EUR, and shorthand M/k amounts', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Basket is' },
+          { op: 'equal', text: 'Basket is ' },
           { op: 'delete', text: 'USD 2.5 million', stopId: 1 },
           { op: 'insert', text: 'USD 3.0 million', stopId: 2 },
-          { op: 'equal', text: 'and cap is' },
+          { op: 'equal', text: ' and cap is ' },
           { op: 'delete', text: 'CAD 500k', stopId: 3 },
           { op: 'insert', text: 'CAD 750k', stopId: 4 },
-          { op: 'equal', text: ', deposit' },
+          { op: 'equal', text: ', deposit ' },
           { op: 'delete', text: '£100,000', stopId: 5 },
           { op: 'insert', text: '£150,000', stopId: 6 },
-          { op: 'equal', text: ', fee' },
+          { op: 'equal', text: ', fee ' },
           { op: 'delete', text: '€1.2M', stopId: 7 },
           { op: 'insert', text: '€1.5M', stopId: 8 },
           { op: 'equal', text: '.' },
@@ -74,10 +74,10 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('detects French/Canadian spaced amounts with trailing "$"', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Le montant est de' },
+          { op: 'equal', text: 'Le montant est de ' },
           { op: 'delete', text: '1 000 $', stopId: 1 },
           { op: 'insert', text: '2 500 $', stopId: 2 },
-          { op: 'equal', text: 'ou' },
+          { op: 'equal', text: ' ou ' },
           { op: 'delete', text: '5 000 000 $', stopId: 3 },
           { op: 'insert', text: '6 000 000 $', stopId: 4 },
           { op: 'equal', text: '.' },
@@ -92,7 +92,7 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('does not double-match written-out amount paired with parenthetical figure', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Cap of' },
+          { op: 'equal', text: 'Cap of ' },
           { op: 'delete', text: 'five million dollars ($5,000,000)', stopId: 1 },
           { op: 'insert', text: 'ten million dollars ($10,000,000)', stopId: 2 },
           { op: 'equal', text: '.' },
@@ -111,19 +111,19 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('detects %, per cent, French %, bps, and basis points', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Interest' },
+          { op: 'equal', text: 'Interest ' },
           { op: 'delete', text: '15%', stopId: 1 },
           { op: 'insert', text: '20%', stopId: 2 },
-          { op: 'equal', text: '; fee' },
+          { op: 'equal', text: '; fee ' },
           { op: 'delete', text: '2.5 per cent', stopId: 3 },
           { op: 'insert', text: '3.0 per cent', stopId: 4 },
-          { op: 'equal', text: '; taux' },
+          { op: 'equal', text: '; taux ' },
           { op: 'delete', text: '2,5 %', stopId: 5 },
           { op: 'insert', text: '3,5 %', stopId: 6 },
-          { op: 'equal', text: '; margin' },
+          { op: 'equal', text: '; margin ' },
           { op: 'delete', text: '250 bps', stopId: 7 },
           { op: 'insert', text: '300 bps', stopId: 8 },
-          { op: 'equal', text: '; step' },
+          { op: 'equal', text: '; step ' },
           { op: 'delete', text: '50 basis points', stopId: 9 },
           { op: 'insert', text: '75 basis points', stopId: 10 },
           { op: 'equal', text: '.' },
@@ -143,28 +143,28 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('detects split-token days, Business Days, paired word/numeral months, years, hours, hyphenated, and French', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Pay within' },
+          { op: 'equal', text: 'Pay within ' },
           { op: 'delete', text: '30', stopId: 1 },
           { op: 'insert', text: '60', stopId: 2 },
-          { op: 'equal', text: 'days; notice of' },
+          { op: 'equal', text: ' days; notice of ' },
           { op: 'delete', text: '10 Business Days', stopId: 3 },
           { op: 'insert', text: '5 Business Days', stopId: 4 },
-          { op: 'equal', text: '; survival' },
+          { op: 'equal', text: '; survival ' },
           { op: 'delete', text: 'six (6) months', stopId: 5 },
           { op: 'insert', text: 'twelve (12) months', stopId: 6 },
-          { op: 'equal', text: '; term' },
+          { op: 'equal', text: '; term ' },
           { op: 'delete', text: '3 years', stopId: 7 },
           { op: 'insert', text: '5 years', stopId: 8 },
-          { op: 'equal', text: '; cure within' },
+          { op: 'equal', text: '; cure within ' },
           { op: 'delete', text: '48 hours', stopId: 9 },
           { op: 'insert', text: '24 hours', stopId: 10 },
-          { op: 'equal', text: '; a' },
+          { op: 'equal', text: '; a ' },
           { op: 'delete', text: '30-day', stopId: 11 },
           { op: 'insert', text: '60-day', stopId: 12 },
-          { op: 'equal', text: 'window; délai de' },
+          { op: 'equal', text: ' window; délai de ' },
           { op: 'delete', text: '30 jours', stopId: 13 },
           { op: 'insert', text: '45 jours', stopId: 14 },
-          { op: 'equal', text: 'ou' },
+          { op: 'equal', text: ' ou ' },
           { op: 'delete', text: '10 jours ouvrables', stopId: 15 },
           { op: 'insert', text: '15 jours ouvrables', stopId: 16 },
           { op: 'equal', text: '.' },
@@ -187,19 +187,19 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('detects English, split-token, numeric, ISO, and French dates', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Long-stop date:' },
+          { op: 'equal', text: 'Long-stop date: ' },
           { op: 'delete', text: 'December', stopId: 1 },
           { op: 'insert', text: 'March', stopId: 2 },
-          { op: 'equal', text: '31,' },
+          { op: 'equal', text: ' 31, ' },
           { op: 'delete', text: '2026', stopId: 3 },
           { op: 'insert', text: '2027', stopId: 4 },
-          { op: 'equal', text: '; alt' },
+          { op: 'equal', text: '; alt ' },
           { op: 'delete', text: '31/12/2026', stopId: 5 },
           { op: 'insert', text: '30/06/2027', stopId: 6 },
-          { op: 'equal', text: '; ISO' },
+          { op: 'equal', text: '; ISO ' },
           { op: 'delete', text: '2026-12-31', stopId: 7 },
           { op: 'insert', text: '2027-03-31', stopId: 8 },
-          { op: 'equal', text: '; FR' },
+          { op: 'equal', text: '; FR ' },
           { op: 'delete', text: '31 décembre 2026', stopId: 9 },
           { op: 'insert', text: '30 juin 2027', stopId: 10 },
           { op: 'equal', text: '.' },
@@ -218,13 +218,13 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('detects covenant multipliers and ratios', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Leverage' },
+          { op: 'equal', text: 'Leverage ' },
           { op: 'delete', text: '3.5x', stopId: 1 },
           { op: 'insert', text: '4.0x', stopId: 2 },
-          { op: 'equal', text: ', coverage' },
+          { op: 'equal', text: ', coverage ' },
           { op: 'delete', text: '1.25:1', stopId: 3 },
           { op: 'insert', text: '1.50:1', stopId: 4 },
-          { op: 'equal', text: ', ratio' },
+          { op: 'equal', text: ', ratio ' },
           { op: 'delete', text: '3.00 to 1.00', stopId: 5 },
           { op: 'insert', text: '3.50 to 1.00', stopId: 6 },
           { op: 'equal', text: '.' },
@@ -242,15 +242,15 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('surfaces newly inserted and deleted figures cleanly', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Customer pays a fee of' },
+          { op: 'equal', text: 'Customer pays a fee of ' },
           { op: 'insert', text: '$250,000', stopId: 1 },
-          { op: 'equal', text: 'on closing.' },
+          { op: 'equal', text: ' on closing.' },
         ]),
         makeBlock(
           [
-            { op: 'equal', text: 'Notice period of' },
+            { op: 'equal', text: 'Notice period of ' },
             { op: 'delete', text: '90 days', stopId: 2 },
-            { op: 'equal', text: 'applies.' },
+            { op: 'equal', text: ' applies.' },
           ],
           { index: 1, page: 3 },
         ),
@@ -265,20 +265,20 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('ignores bare clause numbers, page numbers, and untouched figures near unrelated edits', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'See Section' },
+          { op: 'equal', text: 'See Section ' },
           { op: 'delete', text: '4.2', stopId: 1 },
           { op: 'insert', text: '4.3', stopId: 2 },
-          { op: 'equal', text: 'and Page' },
+          { op: 'equal', text: ' and Page ' },
           { op: 'delete', text: '3', stopId: 3 },
           { op: 'insert', text: '4', stopId: 4 },
-          { op: 'equal', text: 'of 12.' },
+          { op: 'equal', text: ' of 12.' },
         ]),
         makeBlock(
           [
-            { op: 'equal', text: 'The Supplier shall' },
+            { op: 'equal', text: 'The Supplier shall ' },
             { op: 'delete', text: 'promptly', stopId: 5 },
             { op: 'insert', text: 'immediately', stopId: 6 },
-            { op: 'equal', text: 'pay $300,000.' },
+            { op: 'equal', text: ' pay $300,000.' },
           ],
           { index: 1 },
         ),
@@ -289,7 +289,7 @@ describe('extractFigureChanges (PR 1A)', () => {
     it('ignores whitespace-only changes with identical normalized values', () => {
       const hits = runFigures([
         makeBlock([
-          { op: 'equal', text: 'Cap is' },
+          { op: 'equal', text: 'Cap is ' },
           { op: 'delete', text: '$1,000,000', stopId: 1 },
           { op: 'insert', text: '$1,000,000\u00A0', stopId: 2 },
           { op: 'equal', text: '.' },

@@ -43,22 +43,18 @@ function pageNumberOf(pageBox: Element): number {
 
 function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
   const spans: IntelSpan[] = [];
+  const pushText = (text: string, curOp: IntelOp, curStopId: number | undefined, isOldNumber: boolean): void => {
+    if (!text) return;
+    const prev = spans[spans.length - 1];
+    if (prev && prev.op === curOp && prev.stopId === curStopId && !!prev.isOldNumber === isOldNumber) {
+      prev.text += text;
+    } else {
+      spans.push({ op: curOp, text, stopId: curStopId, page, isOldNumber: isOldNumber || undefined });
+    }
+  };
   const walk = (node: Node, curOp: IntelOp, curStopId: number | undefined, isOldNumber: boolean): void => {
     if (node.nodeType === 3) {
-      const text = node.nodeValue ?? '';
-      if (!text) return;
-      const prev = spans[spans.length - 1];
-      if (prev && prev.op === curOp && prev.stopId === curStopId && !!prev.isOldNumber === isOldNumber) {
-        prev.text += text;
-      } else {
-        spans.push({
-          op: curOp,
-          text,
-          stopId: curStopId,
-          page,
-          isOldNumber: isOldNumber || undefined,
-        });
-      }
+      pushText(node.nodeValue ?? '', curOp, curStopId, isOldNumber);
       return;
     }
     if (node.nodeType !== 1) return;
@@ -68,19 +64,47 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
     // Skip synthetic paragraph-break notes so they don't pollute clause text.
     if (typeof cls === 'string' && cls.includes('docx-RedlineParagraphSign')) return;
 
+    const tag = (el.localName || el.tagName).toLowerCase();
+    if (tag === 'br') {
+      pushText(' ', curOp, curStopId, isOldNumber);
+      return;
+    }
+
     const nextOldNum = isOldNumber || (typeof cls === 'string' && cls.includes('docx-RedlineOldNumber'));
     const nextOp = markOpOf(el) ?? curOp;
     const chgAttr = el.getAttribute('data-chg');
     const parsedChg = chgAttr ? parseInt(chgAttr, 10) : NaN;
     const nextStop = Number.isFinite(parsedChg) && parsedChg > 0 ? parsedChg : curStopId;
 
+    let seenCell = false;
+    let seenBlockChild = false;
     for (let i = 0; i < el.childNodes.length; i++) {
-      walk(el.childNodes[i]!, nextOp, nextStop, nextOldNum);
+      const child = el.childNodes[i]!;
+      if (child.nodeType === 1) {
+        const cTag = ((child as Element).localName || (child as Element).tagName).toLowerCase();
+        if (cTag === 'td' || cTag === 'th') {
+          if (seenCell) pushText(' | ', 'equal', undefined, false);
+          seenCell = true;
+        } else if (cTag === 'p' || cTag === 'div' || cTag === 'li') {
+          if (seenBlockChild) pushText(' ', 'equal', undefined, false);
+          seenBlockChild = true;
+        }
+      }
+      walk(child, nextOp, nextStop, nextOldNum);
     }
   };
 
+  let seenCell = false;
   for (let i = 0; i < blockEl.childNodes.length; i++) {
-    walk(blockEl.childNodes[i]!, 'equal', undefined, false);
+    const child = blockEl.childNodes[i]!;
+    if (child.nodeType === 1) {
+      const cTag = ((child as Element).localName || (child as Element).tagName).toLowerCase();
+      if (cTag === 'td' || cTag === 'th') {
+        if (seenCell) pushText(' | ', 'equal', undefined, false);
+        seenCell = true;
+      }
+    }
+    walk(child, 'equal', undefined, false);
   }
   return spans;
 }
@@ -98,15 +122,21 @@ function collectEligibleBlocks(viewerRoot: ParentNode): Array<{ el: Element; pag
     for (const el of candidates) {
       if (el.closest('.rl-cover')) continue;
       if (el.closest('[data-legend]')) continue;
-      // Avoid double-extracting <p> inside <tr> (handled at table row level).
-      const tag = (el.localName || el.tagName).toLowerCase();
-      if (tag !== 'tr' && el.closest('tr') && el.closest('tr') !== el) continue;
+      if (el.classList.contains('rl-fn-title')) continue;
+      // Avoid double-extracting nested blocks inside <tr>, <li>, or <blockquote>.
+      const containerAncestor = el.parentElement?.closest('tr, li, blockquote');
+      if (containerAncestor && containerAncestor !== el) continue;
+      if (!(el.textContent ?? '').trim()) continue;
 
-      // Deduplicate repeated running headers/footers across pages.
+      // Deduplicate repeated running headers/footers across pages (preserving distinct marked changes).
       const running = el.closest('.page-header, .page-footer, [data-hf-type]');
       if (running) {
-        const key = (el.textContent ?? '').replace(/\d+/g, '#').trim();
-        if (!key || seenHeaders.has(key)) continue;
+        const marks = Array.from(running.querySelectorAll('.rl-ins, .rl-del, .rl-mvf, .rl-mvt'))
+          .map((m) => `${m.className}:${m.textContent ?? ''}`)
+          .join('|');
+        const kind = running.classList.contains('page-footer') ? 'footer' : 'header';
+        const key = `${kind}|${(el.textContent ?? '').replace(/\s+/g, ' ').trim()}|${marks}`;
+        if (seenHeaders.has(key)) continue;
         seenHeaders.add(key);
       }
 

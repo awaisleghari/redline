@@ -30,6 +30,22 @@ function sourcePageOfHunk(h: DiffHunk, fallback: number): number {
   return h.mod_boxes[0]?.page ?? h.orig_boxes[0]?.page ?? fallback;
 }
 
+function needsPdfLeadingSpace(
+  prevText: string,
+  nextText: string,
+  prevEndsOpenQuote: boolean,
+  nextStartsCloseQuote: boolean,
+): boolean {
+  if (!prevText || !nextText) return false;
+  if (prevEndsOpenQuote || nextStartsCloseQuote) return false;
+  const last = prevText[prevText.length - 1]!;
+  const first = nextText[0]!;
+  if (/\s/.test(last) || /\s/.test(first)) return false;
+  if (/^[,.;:!?%)\]}\u201D\u2019]/.test(first)) return false;
+  if (/[([{\u201C'\u2018]$/.test(last)) return false;
+  return true;
+}
+
 /**
  * Convert a `PdfCompareOutput` into `LegalInsightsDoc`, assigning sequential
  * `stopId`s 1-for-1 with `src/app/pdf-flowing-view.ts`.
@@ -46,13 +62,27 @@ export function fromPdfCompareOutput(
     const spans: IntelSpan[] = [];
     let blockPage: number | undefined;
     let firstMappedPage: number | undefined;
+    let prevOrigText = '';
+    let prevModText = '';
+    let inOrigQuote = false;
+    let inModQuote = false;
+
     for (const h of hunks) {
       if (!h.text) continue;
       if (h.op === 'equal') {
         const pg = sourcePageOfHunk(h, lastPage);
         blockPage ??= pg;
         lastPage = pg;
-        spans.push({ op: 'equal', text: h.text, page: pg });
+        const needOrig = needsPdfLeadingSpace(prevOrigText, h.text, inOrigQuote && prevOrigText.endsWith('"'), inOrigQuote && h.text.startsWith('"'));
+        const needMod = needsPdfLeadingSpace(prevModText, h.text, inModQuote && prevModText.endsWith('"'), inModQuote && h.text.startsWith('"'));
+        const prefix = needOrig || needMod ? ' ' : '';
+        spans.push({ op: 'equal', text: `${prefix}${h.text}`, page: pg });
+        prevOrigText = h.text;
+        prevModText = h.text;
+        if (((h.text.match(/"/g) ?? []).length % 2) === 1) {
+          inOrigQuote = !inOrigQuote;
+          inModQuote = !inModQuote;
+        }
       } else {
         const stopId = ++stopCounter;
         const mappedPage = opts.stopPageMap?.get(stopId);
@@ -60,7 +90,18 @@ export function fromPdfCompareOutput(
         const pg = mappedPage ?? sourcePageOfHunk(h, lastPage);
         blockPage ??= pg;
         lastPage = pg;
-        spans.push({ op: h.op, text: h.text, stopId, page: pg });
+        const isOrigSide = h.op === 'delete' || h.op === 'move_from';
+        const prevText = isOrigSide ? prevOrigText : prevModText;
+        const inQ = isOrigSide ? inOrigQuote : inModQuote;
+        const prefix = needsPdfLeadingSpace(prevText, h.text, inQ && prevText.endsWith('"'), inQ && h.text.startsWith('"')) ? ' ' : '';
+        spans.push({ op: h.op, text: `${prefix}${h.text}`, stopId, page: pg });
+        if (isOrigSide) {
+          prevOrigText = h.text;
+          if (((h.text.match(/"/g) ?? []).length % 2) === 1) inOrigQuote = !inOrigQuote;
+        } else {
+          prevModText = h.text;
+          if (((h.text.match(/"/g) ?? []).length % 2) === 1) inModQuote = !inModQuote;
+        }
       }
     }
     return { spans, page: firstMappedPage ?? blockPage ?? lastPage, mappedPage: firstMappedPage };
@@ -299,19 +340,12 @@ export async function fromStaticRedlineDocx(
     return { spans: merged, isHeading };
   };
 
-  let passedCoverSection = false;
   const walkContainer = (container: Element, isFootnote: boolean): void => {
     for (const c of kids(container)) {
       if (isWord(c, 'p')) {
         const pPr = kid(c, 'pPr');
         const pStyle = kid(pPr, 'pStyle')?.getAttributeNS(W, 'val') ?? '';
-        const hasSectPr = !!kid(pPr, 'sectPr');
         if (COVER_STYLES.has(pStyle)) {
-          if (hasSectPr) passedCoverSection = true;
-          continue;
-        }
-        if (hasSectPr && !passedCoverSection) {
-          passedCoverSection = true;
           continue;
         }
         const { spans, isHeading } = extractParagraphSpans(c);

@@ -51,7 +51,7 @@ describe('extractDefinedTermRipples (PR 1B)', () => {
         { op: 'equal', text: 'This Agreement between Acme Inc. (the "' },
         { op: 'delete', text: 'Buyer', stopId: 1 },
         { op: 'insert', text: 'Purchaser', stopId: 2 },
-        { op: 'equal', text: '") and Beta Corp. (each, a "Party") and « Jour ouvrable » désigne' },
+        { op: 'equal', text: '") and Beta Corp. (each, a "Party") and « Jour ouvrable » désigne ' },
         { op: 'insert', text: 'un jour férié exclu', stopId: 3 },
         { op: 'equal', text: '.' },
       ]),
@@ -94,12 +94,12 @@ describe('extractDefinedTermRipples (PR 1B)', () => {
     const ripples = runTerms([
       makeBlock(0, 1, [{ op: 'equal', text: 'Section 1.1 Definitions' }], 'heading'),
       makeBlock(1, 1, [
-        { op: 'equal', text: '"Cap" means' },
+        { op: 'equal', text: '"Cap" means ' },
         { op: 'delete', text: '$100,000', stopId: 1 },
         { op: 'insert', text: '$200,000', stopId: 2 },
-        { op: 'equal', text: '. Also "A" means letter one and "as is" means' },
+        { op: 'equal', text: '. Also "A" means letter one and "as is" means ' },
         { op: 'insert', text: 'without warranty', stopId: 3 },
-        { op: 'equal', text: '. The Agreement and Court' },
+        { op: 'equal', text: '. The Agreement and Court ' },
         { op: 'insert', text: 'shall govern', stopId: 4 },
         { op: 'equal', text: '.' },
       ]),
@@ -116,7 +116,7 @@ describe('extractDefinedTermRipples (PR 1B)', () => {
   it('does not count the definition block itself as a ripple usage even when term repeats inside it', () => {
     const ripples = runTerms([
       makeBlock(0, 1, [
-        { op: 'equal', text: '"Indemnified Party" has the meaning set forth in Section 8.1; each Indemnified Party' },
+        { op: 'equal', text: '"Indemnified Party" has the meaning set forth in Section 8.1; each Indemnified Party ' },
         { op: 'insert', text: 'must notify promptly.', stopId: 1 },
       ]),
     ]);
@@ -128,7 +128,7 @@ describe('extractDefinedTermRipples (PR 1B)', () => {
   it('handles simple plurals safely (Party -> Parties) and curly quotes', () => {
     const ripples = runTerms([
       makeBlock(0, 1, [
-        { op: 'equal', text: '“Party” means' },
+        { op: 'equal', text: '“Party” means ' },
         { op: 'delete', text: 'Buyer', stopId: 1 },
         { op: 'insert', text: 'Buyer or Seller', stopId: 2 },
         { op: 'equal', text: '.' },

@@ -268,7 +268,7 @@ describe('format-digest', () => {
         kind: 'paragraph',
         page: 2,
         spans: [
-          { op: 'equal', text: 'Cap is' },
+          { op: 'equal', text: 'Cap is ' },
           { op: 'delete', text: '$1,000,000', stopId: 1 },
           { op: 'insert', text: '$2,000,000', stopId: 2 },
           { op: 'equal', text: '.' },

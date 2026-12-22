@@ -42,16 +42,16 @@ const DEDICATED_DEF_RE = new RegExp(
   'gi',
 );
 
-// Inline parenthetical definition: (the "Buyer"), ("Confidential Information"), (each, a "Party"), (collectively, the "Sellers")
+// Inline parenthetical definition: (the "Buyer"), ("Confidential Information"), (each, a "Party"), (ci-après l'« Acheteur »)
 const INLINE_DEF_RE = new RegExp(
-  `\\(\\s*(?:(?:each\\s*,?\\s*)?(?:collectively\\s*,?\\s*)?(?:individually\\s*,?\\s*)?(?:the|a|an|le|la|les|l'|un|une|chaque|chacune?|ci-apr[eè]s\\s+(?:d[eé]sign[eé]e?s?\\s+)?(?:la|le|les|l')?)\\s+)?${QUOTE_OPEN}\\s*([^"\u00AB\u00BB\\n]{2,80}?)\\s*${QUOTE_CLOSE}(?:\\s*,|\\s+or\\b|\\s+and\\b|\\s*\\))`,
+  `\\(\\s*(?:(?:each\\s*,?\\s*)?(?:collectively\\s*,?\\s*)?(?:individually\\s*,?\\s*)?(?:ci-apr[eè]s\\s+(?:d[eé]sign[eé]e?s?\\s+)?)?(?:(?:the|a|an|le|la|les|un|une|chaque|chacune?)\\s+|l'\\s*))?${QUOTE_OPEN}\\s*([^"\u00AB\u00BB\\n]{2,80}?)\\s*${QUOTE_CLOSE}(?:\\s*,|\\s+or\\b|\\s+and\\b|\\s*\\))`,
   'gi',
 );
 
 // Secondary inline definition inside the same parenthesis: e.g. `(each, a "Party" and collectively, the "Parties")`
 const INLINE_PAREN_BLOCK_RE = /\(([^()\n]{3,160})\)/g;
 const QUOTED_IN_PAREN_RE = new RegExp(
-  `(?:the|a|an|le|la|les|l'|un|une|as\\s+(?:the|a|an))\\s+${QUOTE_OPEN}\\s*([^"\u00AB\u00BB\\n]{2,80}?)\\s*${QUOTE_CLOSE}`,
+  `(?:(?:the|a|an|le|la|les|un|une|as\\s+(?:the|a|an))\\s+|l'\\s*)${QUOTE_OPEN}\\s*([^"\u00AB\u00BB\\n]{2,80}?)\\s*${QUOTE_CLOSE}`,
   'gi',
 );
 
@@ -64,7 +64,7 @@ function isValidDefinedTerm(raw: string): boolean {
   if (!/^[A-Z\u00C0-\u00DE]/.test(term)) return false;
   // Reject bare acronyms/single letters that are only 1 character
   if (term.replace(/[^A-Za-z\u00C0-\u00FF]/g, '').length < 2) return false;
-  // Reject quoted sentences ending with sentence punctuation or containing commas/semicolons
+  // Reject quoted sentences containing sentence punctuation
   if (/[.;!?]/.test(term)) return false;
   // Allow at most 8 words so quoted clauses aren't treated as defined terms
   const words = term.split(/\s+/);
@@ -88,8 +88,6 @@ function findSentenceBounds(text: string, start: number, end: number): { scopeSt
   for (let i = end; i < text.length; i++) {
     const ch = text[i]!;
     if (ch === '.' && (i + 1 >= text.length || /\s/.test(text[i + 1]!))) {
-      // Avoid cutting at decimal section numbers like "Section 8.1"
-      if (i > 0 && /\d/.test(text[i - 1]!) && i + 1 < text.length && /\d/.test(text[i + 1]!)) continue;
       scopeEnd = i + 1;
       break;
     }
@@ -153,7 +151,7 @@ function extractDefinitionsInText(text: string): FoundDef[] {
   return deduped;
 }
 
-/** Build a case-sensitive whole-word regex matching `term` and safe simple plurals. */
+/** Build a case-sensitive whole-word Unicode regex matching `term` and safe simple plurals. */
 function buildTermUsageRegex(term: string): RegExp {
   const escaped = escapeRegExp(term);
   let pattern = escaped;
@@ -172,7 +170,7 @@ function buildTermUsageRegex(term: string): RegExp {
     }
   }
 
-  return new RegExp(`(?<![A-Za-z0-9_])(?:${pattern})(?![A-Za-z0-9_])`, 'g');
+  return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`, 'gu');
 }
 
 function makeDefKey(term: string): string {
@@ -198,6 +196,36 @@ export function extractDefinedTermRipples(blocks: IntelBlock[]): DefinedTermRipp
 
   const changedDefs = new Map<string, ChangedDefRecord>();
 
+  const recordChanged = (next: ChangedDefRecord): void => {
+    const existing = changedDefs.get(next.term);
+    if (!existing) {
+      changedDefs.set(next.term, next);
+      return;
+    }
+    // Reconcile moved or deleted+re-added definitions across blocks.
+    if (
+      (existing.status === 'deleted' && next.status === 'added') ||
+      (existing.status === 'added' && next.status === 'deleted')
+    ) {
+      const delRec = existing.status === 'deleted' ? existing : next;
+      const addRec = existing.status === 'added' ? existing : next;
+      if (squashWhitespace(delRec.beforeSnippet) === squashWhitespace(addRec.afterSnippet)) {
+        // Pure move with zero wording change — not a substantive definition edit.
+        changedDefs.delete(next.term);
+        return;
+      }
+      changedDefs.set(next.term, {
+        term: next.term,
+        status: 'modified',
+        block: addRec.block,
+        proj: addRec.proj,
+        beforeSnippet: delRec.beforeSnippet,
+        afterSnippet: addRec.afterSnippet,
+        stopId: addRec.stopId ?? delRec.stopId,
+      });
+    }
+  };
+
   for (let bi = 0; bi < blocks.length; bi++) {
     const block = blocks[bi]!;
     const proj = projections[bi]!;
@@ -214,45 +242,38 @@ export function extractDefinedTermRipples(blocks: IntelBlock[]): DefinedTermRipp
       const md = modByTerm.get(term);
 
       if (md && !od) {
-        // Added definition (term wasn't defined in original text of this block).
         const stopId =
           firstChangedStopInRange(proj.modSpanRanges, md.scopeStart, md.scopeEnd) ??
           firstBlockChangeStop(block);
-        if (!changedDefs.has(term)) {
-          changedDefs.set(term, {
-            term,
-            status: 'added',
-            block,
-            proj,
-            beforeSnippet: '',
-            afterSnippet: buildContextSnippet(proj.modifiedText, md.start, md.end, 160),
-            stopId,
-          });
-        }
+        recordChanged({
+          term,
+          status: 'added',
+          block,
+          proj,
+          beforeSnippet: '',
+          afterSnippet: buildContextSnippet(proj.modifiedText, md.start, md.end, 160),
+          stopId,
+        });
         continue;
       }
 
       if (od && !md) {
-        // Deleted definition (term was removed from original text of this block).
         const stopId =
           firstChangedStopInRange(proj.origSpanRanges, od.scopeStart, od.scopeEnd) ??
           firstBlockChangeStop(block);
-        if (!changedDefs.has(term)) {
-          changedDefs.set(term, {
-            term,
-            status: 'deleted',
-            block,
-            proj,
-            beforeSnippet: buildContextSnippet(proj.originalText, od.start, od.end, 160),
-            afterSnippet: '',
-            stopId,
-          });
-        }
+        recordChanged({
+          term,
+          status: 'deleted',
+          block,
+          proj,
+          beforeSnippet: buildContextSnippet(proj.originalText, od.start, od.end, 160),
+          afterSnippet: '',
+          stopId,
+        });
         continue;
       }
 
       if (od && md) {
-        // Both exist in this block — flag only if the definition's own scope overlaps a tracked change.
         const origTouched = overlapsChangedSpan(proj.origSpanRanges, od.scopeStart, od.scopeEnd);
         const modTouched = overlapsChangedSpan(proj.modSpanRanges, md.scopeStart, md.scopeEnd);
         if (!origTouched && !modTouched) continue;
@@ -262,17 +283,15 @@ export function extractDefinedTermRipples(blocks: IntelBlock[]): DefinedTermRipp
           firstChangedStopInRange(proj.modSpanRanges, md.scopeStart, md.scopeEnd) ??
           firstBlockChangeStop(block);
 
-        if (!changedDefs.has(term)) {
-          changedDefs.set(term, {
-            term,
-            status: 'modified',
-            block,
-            proj,
-            beforeSnippet: buildContextSnippet(proj.originalText, od.start, od.end, 160),
-            afterSnippet: buildContextSnippet(proj.modifiedText, md.start, md.end, 160),
-            stopId,
-          });
-        }
+        recordChanged({
+          term,
+          status: 'modified',
+          block,
+          proj,
+          beforeSnippet: buildContextSnippet(proj.originalText, od.start, od.end, 160),
+          afterSnippet: buildContextSnippet(proj.modifiedText, md.start, md.end, 160),
+          stopId,
+        });
       }
     }
   }

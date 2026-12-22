@@ -30,34 +30,39 @@ function figureTransition(before: string | null, after: string | null): string {
   return '—';
 }
 
-export function formatFiguresDigestPlainText(report: LegalInsightsReport): string {
-  const lines = headerLines(report, 'Figures & Dates Digest');
+function escapeMdCell(value: string): string {
+  return value.replace(/\|/g, '\\|');
+}
+
+function figuresPlainBody(report: LegalInsightsReport): string[] {
   if (report.figures.length === 0) {
-    lines.push('', 'No dollar amounts, percentages, deadlines, dates, or financial ratios were changed in this redline.');
-    return lines.join('\n');
+    return ['No dollar amounts, percentages, deadlines, dates, or financial ratios were changed in this redline.'];
   }
-  lines.push('');
-  for (const f of report.figures) {
-    lines.push(
-      `• [${CATEGORY_LABEL[f.category]}] ${f.clauseLabel} (p. ${f.page}): ${figureTransition(f.before, f.after)}`,
-    );
+  return report.figures.map(
+    (f) => `• [${CATEGORY_LABEL[f.category]}] ${f.clauseLabel} (p. ${f.page}): ${figureTransition(f.before, f.after)}`,
+  );
+}
+
+function figuresMarkdownBody(report: LegalInsightsReport): string[] {
+  if (report.figures.length === 0) {
+    return ['_No dollar amounts, percentages, deadlines, dates, or financial ratios were changed in this redline._'];
   }
-  return lines.join('\n');
+  return [
+    '| Clause | Page | Category | Before | After |',
+    '|---|---:|---|---|---|',
+    ...report.figures.map(
+      (f) =>
+        `| ${escapeMdCell(f.clauseLabel)} | ${f.page} | ${CATEGORY_LABEL[f.category]} | ${escapeMdCell(f.before ?? '—')} | ${escapeMdCell(f.after ?? '—')} |`,
+    ),
+  ];
+}
+
+export function formatFiguresDigestPlainText(report: LegalInsightsReport): string {
+  return [...headerLines(report, 'Figures & Dates Digest'), '', ...figuresPlainBody(report)].join('\n');
 }
 
 export function formatFiguresDigestMarkdown(report: LegalInsightsReport): string {
-  const lines = headerLines(report, '## Figures & Dates Digest');
-  if (report.figures.length === 0) {
-    lines.push('', '_No dollar amounts, percentages, deadlines, dates, or financial ratios were changed in this redline._');
-    return lines.join('\n');
-  }
-  lines.push('', '| Clause | Page | Category | Before | After |', '|---|---:|---|---|---|');
-  for (const f of report.figures) {
-    lines.push(
-      `| ${f.clauseLabel} | ${f.page} | ${CATEGORY_LABEL[f.category]} | ${f.before ?? '—'} | ${f.after ?? '—'} |`,
-    );
-  }
-  return lines.join('\n');
+  return [...headerLines(report, '## Figures & Dates Digest'), '', ...figuresMarkdownBody(report)].join('\n');
 }
 
 export function formatFullInsightsPlainText(report: LegalInsightsReport): string {
@@ -67,13 +72,14 @@ export function formatFullInsightsPlainText(report: LegalInsightsReport): string
     return lines.join('\n');
   }
 
-  lines.push('', formatFiguresDigestPlainText(report));
+  lines.push('', 'Figures & Dates Digest', ...figuresPlainBody(report));
 
   if (report.definedTerms.length > 0) {
     lines.push('', 'Defined-Term Ripples');
     for (const t of report.definedTerms) {
+      const clauseCount = t.usages.length;
       lines.push(
-        `• "${t.term}" (${t.status}) — ${t.definitionClauseLabel} (p. ${t.definitionPage}); used in ${t.usageCount} other clause${t.usageCount === 1 ? '' : 's'}`,
+        `• "${t.term}" (${t.status}) — ${t.definitionClauseLabel} (p. ${t.definitionPage}); used in ${clauseCount} other clause${clauseCount === 1 ? '' : 's'}`,
       );
     }
   }
@@ -96,13 +102,14 @@ export function formatFullInsightsMarkdown(report: LegalInsightsReport): string 
     return lines.join('\n');
   }
 
-  lines.push('', formatFiguresDigestMarkdown(report));
+  lines.push('', '## Figures & Dates Digest', '', ...figuresMarkdownBody(report));
 
   if (report.definedTerms.length > 0) {
     lines.push('', '## Defined-Term Ripples', '');
     for (const t of report.definedTerms) {
+      const clauseCount = t.usages.length;
       lines.push(
-        `- **"${t.term}"** (${t.status}) — ${t.definitionClauseLabel} (p. ${t.definitionPage}); used in **${t.usageCount}** other clause${t.usageCount === 1 ? '' : 's'}`,
+        `- **"${t.term}"** (${t.status}) — ${t.definitionClauseLabel} (p. ${t.definitionPage}); used in **${clauseCount}** other clause${clauseCount === 1 ? '' : 's'}`,
       );
     }
   }

@@ -18,7 +18,8 @@ const W = NS.w;
 const decoder = new TextDecoder();
 
 const FIELD_INSTR_RE = /^\s*(REF|NOTEREF|PAGEREF)\s+(?:"([^"]+)"|([^\s\\]+))/i;
-const WORD_ERROR_RE = /\bError!\s*(?:Reference source not found|Bookmark not defined)/i;
+const WORD_ERROR_RE =
+  /\b(?:Error!\s*(?:Reference source not found|Bookmark not defined)|Erreur\s*!\s*(?:Source du renvoi introuvable|Signet non d[eé]fini))/i;
 
 interface RawField {
   instr: string;
@@ -60,8 +61,8 @@ function collectBookmarks(root: Element, out: Set<string>): void {
   const nodes = root.getElementsByTagNameNS(W, 'bookmarkStart');
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes.item(i) as Element;
-    const name = el.getAttributeNS(W, 'name') ?? el.getAttribute('w:name') ?? el.getAttribute('name') ?? '';
-    if (name.trim()) out.add(name.trim());
+    const name = el.getAttributeNS(W, 'name') || el.getAttribute('w:name') || el.getAttribute('name') || '';
+    if (name.trim()) out.add(name.trim().toLowerCase());
   }
 }
 
@@ -73,15 +74,22 @@ function extractFieldsInPart(root: Element): RawField[] {
     const p = paragraphs.item(pi) as Element;
     const contextText = collectText(p).replace(/\s+/g, ' ').trim();
 
-    // 1. Simple fields (<w:fldSimple w:instr="...">)
-    const simpleNodes = p.getElementsByTagNameNS(W, 'fldSimple');
-    for (let si = 0; si < simpleNodes.length; si++) {
-      const fs = simpleNodes.item(si) as Element;
-      const instr = fs.getAttributeNS(W, 'instr') ?? fs.getAttribute('w:instr') ?? '';
-      if (instr.trim()) {
-        fields.push({ instr, cachedText: collectText(fs).trim(), contextText });
+    // 1. Simple fields (<w:fldSimple w:instr="...">) without descending into nested <w:p>
+    const walkSimple = (el: Element): void => {
+      for (const c of kids(el)) {
+        if (isW(c)) {
+          if (c.localName === 'p') continue;
+          if (c.localName === 'fldSimple') {
+            const instr = c.getAttributeNS(W, 'instr') || c.getAttribute('w:instr') || '';
+            if (instr.trim()) {
+              fields.push({ instr, cachedText: collectText(c).trim(), contextText });
+            }
+          }
+        }
+        walkSimple(c);
       }
-    }
+    };
+    walkSimple(p);
 
     // 2. Complex fields (<w:fldChar begin|separate|end> + <w:instrText>) using a stack for nesting
     interface FieldFrame {
@@ -99,7 +107,7 @@ function extractFieldsInPart(root: Element): RawField[] {
             if (!isW(rc)) continue;
             const rcName = rc.localName;
             if (rcName === 'fldChar') {
-              const type = rc.getAttributeNS(W, 'fldCharType') ?? rc.getAttribute('w:fldCharType') ?? '';
+              const type = rc.getAttributeNS(W, 'fldCharType') || rc.getAttribute('w:fldCharType') || '';
               if (type === 'begin') {
                 stack.push({ phase: 'instr', instr: '', cached: '' });
               } else if (type === 'separate' && stack.length > 0) {
@@ -182,7 +190,7 @@ export async function extractWordFieldRefs(docxBytes: Uint8Array): Promise<WordF
       // Skip Word's auto-generated Table of Contents page-number fields.
       if (kind === 'PAGEREF' && /^_Toc/i.test(targetName)) continue;
 
-      const missingTarget = !bookmarks.has(targetName);
+      const missingTarget = !bookmarks.has(targetName.toLowerCase());
       const hasCachedError = WORD_ERROR_RE.test(raw.cachedText);
 
       out.push({

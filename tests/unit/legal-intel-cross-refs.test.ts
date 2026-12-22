@@ -55,8 +55,8 @@ describe('auditCrossReferences (PR 1C)', () => {
         { op: 'delete', text: 'Section 7.3 Confidentiality. Keep secrets safe.', stopId: 1, isOldNumber: false },
       ]),
       makeBlock(2, 2, [
-        { op: 'delete', text: 'Section 7.4', stopId: 2, isOldNumber: true },
-        { op: 'insert', text: 'Section 7.3', stopId: 3 },
+        { op: 'delete', text: 'Section 7.4 ', stopId: 2, isOldNumber: true },
+        { op: 'insert', text: 'Section 7.3 ', stopId: 3 },
         { op: 'equal', text: 'Indemnification. Seller shall indemnify Buyer.' },
       ]),
       makeBlock(3, 4, [
@@ -83,8 +83,8 @@ describe('auditCrossReferences (PR 1C)', () => {
         { op: 'insert', text: 'Section 3.2 Compliance. Comply with all laws.', stopId: 1 },
       ]),
       makeBlock(1, 1, [
-        { op: 'delete', text: 'Section 3.2', stopId: 2, isOldNumber: true },
-        { op: 'insert', text: 'Section 3.3', stopId: 3 },
+        { op: 'delete', text: 'Section 3.2 ', stopId: 2, isOldNumber: true },
+        { op: 'insert', text: 'Section 3.3 ', stopId: 3 },
         { op: 'equal', text: 'Data Security. Encrypt all customer data.' },
       ]),
       makeBlock(2, 2, [
@@ -94,7 +94,7 @@ describe('auditCrossReferences (PR 1C)', () => {
         { op: 'equal', text: 'Security standards follow Section ' },
         { op: 'delete', text: '3.2', stopId: 4 },
         { op: 'insert', text: '3.3', stopId: 5 },
-        { op: 'equal', text: 'of this Agreement.' },
+        { op: 'equal', text: ' of this Agreement.' },
       ]),
     ]);
 
