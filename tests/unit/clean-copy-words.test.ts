@@ -15,7 +15,9 @@ describe('what is said of a clean copy', () => {
     expect(words).not.toContain('still in it');
   });
   it('says when there was nothing to take out', async () => {
-    const once = await scrubDocx(await buildDirtyDocx(), { removeHiddenText: true });
-    expect(cleanCopyWords((await scrubDocx(once.docx)).report)).toBe('The clean copy is ready. No hidden data was found in the file.');
+    const { report } = await scrubDocx((await scrubDocx(await buildDirtyDocx(), { removeHiddenText: true })).docx);
+    expect(cleanCopyWords({ ...report, customXmlStoresPreserved: 0 })).toBe('The clean copy is ready. No hidden data was found in the file.');
+    // The fixture has data behind a field that fills itself in, which stays.
+    expect(cleanCopyWords(report)).toMatch(/^The clean copy is ready\. Nothing had to be taken out\. Data behind fields .* is kept/);
   });
 });

@@ -111,6 +111,8 @@ interface Released {
   changedPagesOff?: 'withheld' | 'none' | 'unsure';
   /** The redline holds at least one change (as counted on a static redline the Checker passed). */
   hasChanges: boolean;
+  /** The changes are of formatting alone, and the issues list holds changes of wording. */
+  issuesListEmpty?: boolean;
   diff?: PdfCompareOutput;
   visualBoxes?: VisualDiffBox[];
   ocrPageCount?: number;
@@ -295,7 +297,8 @@ function remember(key: string, value: string): void {
     // Private browsing or storage switched off: the choice simply lasts for this visit.
   }
 }
-let format: Format = recall('redline.format', REDLINE_FORMATS, 'pdf');
+let redlineFormat: RedlineFormat = recall('redline.format', REDLINE_FORMATS, 'pdf');
+let format: Format = redlineFormat;
 // The page is the document's own, white, unless the reader asks for a dark one.
 let paper = recall('redline.paper', ['dark', 'light'] as const, 'light');
 
@@ -543,7 +546,7 @@ interface FormatCopy {
 
 const OTHER_FORMAT_COPY: Record<OtherFormat, FormatCopy> = {
   'issues-docx': { title: 'Issues list, Word', sub: 'A table of the changes, clause by clause', label: 'Download issues list, Word' },
-  'issues-csv': { title: 'Issues list, spreadsheet', sub: 'The same table for Excel or Google Sheets', label: 'Download issues list, spreadsheet' },
+  'issues-csv': { title: 'Issues list, spreadsheet', sub: 'The same table for Excel or Google Sheets', label: 'Download spreadsheet' },
   clean: { title: 'Clean copy, Word', sub: 'The modified draft without its hidden data', label: 'Download clean copy' },
 };
 
@@ -582,7 +585,7 @@ function blocked(which: Format): boolean {
   if (!released) return true;
   // The clean copy is made from the reader's own file: whether the redline passed does not matter to it.
   if (which === 'clean') return chosen.modified?.kind !== 'docx';
-  if (isOther(which)) return !released.staticRedline || !released.hasChanges || !model;
+  if (isOther(which)) return !released.staticRedline || !released.hasChanges || !model || !!released.issuesListEmpty;
   if (released.pairKind !== 'docx-docx') {
     if (which === 'tracked') return true;
     const avail = resolvePhase1ExportAvailability({
@@ -604,7 +607,11 @@ function blocked(which: Format): boolean {
 }
 /** Why a format is not offered, in a few words. */
 function whyBlocked(which: Format): string {
-  if (isOther(which)) return released?.staticRedline && !released.hasChanges ? 'Not offered: the redline has no changes' : 'Not offered: a check failed';
+  if (which === 'clean') return 'Not offered: the comparison was withheld';
+  if (isOther(which)) {
+    if (released?.issuesListEmpty) return 'Not offered: only formatting changed';
+    return released?.staticRedline && !released.hasChanges ? 'Not offered: the redline has no changes' : 'Not offered: a check failed';
+  }
   if (released && released.pairKind !== 'docx-docx' && which !== 'tracked') {
     if (which === 'pdf-changed' && released.changedPagesOff) {
       if (released.changedPagesOff === 'none') return 'Not offered: no page has a change marked on it';
@@ -660,6 +667,8 @@ function renderExport(): void {
   setHidden('option-summary', current !== 'pdf');
   setHidden('option-hidden', current !== 'clean');
   for (const id of ['add-summary', 'remove-hidden', 'issues-all', 'issues-material']) element<HTMLInputElement | HTMLButtonElement>(id).disabled = running;
+  // With nothing chosen, the keyboard still comes to the first that can be.
+  const reached = current ?? visibleFormats().find((which) => !blocked(which));
   for (const which of FORMATS) {
     const item = menuItem(which);
     const sub = item.querySelector<HTMLElement>('.rl-itemsub')!;
@@ -668,7 +677,7 @@ function renderExport(): void {
     sub.dataset.sub = copyMap[which].sub;
     item.disabled = blocked(which);
     item.setAttribute('aria-checked', String(which === current));
-    item.tabIndex = which === current ? 0 : -1;
+    item.tabIndex = which === reached ? 0 : -1;
     sub.textContent = blocked(which) ? whyBlocked(which) : sub.dataset.sub!;
   }
   downloadButton.disabled = !current || running || validating > 0;
@@ -705,10 +714,14 @@ menu.addEventListener('keydown', (event) => {
 });
 for (const which of FORMATS) {
   menuItem(which).addEventListener('click', () => {
-    if (blocked(which)) return;
+    // While a file is being made, what is said under the button is about that file.
+    if (blocked(which) || running) return;
     format = which;
     // The next comparison starts with a redline again: an internal list or another file is only ever asked for.
-    if (!isOther(which)) remember('redline.format', which);
+    if (!isOther(which)) {
+      redlineFormat = which;
+      remember('redline.format', which);
+    }
     if (stage === 'done') sayNothing();
     renderExport();
     void countIssues();
@@ -963,7 +976,7 @@ function setIssuesFilter(filter: 'all' | 'material'): void {
 }
 /** Every comparison starts with nothing left out, nothing added, and a redline to download. */
 function resetOptions(): void {
-  format = recall('redline.format', REDLINE_FORMATS, 'pdf');
+  format = redlineFormat;
   setIssuesFilter('all');
   element('issues-note').textContent = '';
   element<HTMLInputElement>('add-summary').checked = false;
@@ -985,16 +998,23 @@ async function issuesList(current: Released): Promise<IssuesListSummary | undefi
 async function countIssues(): Promise<void> {
   const current = released;
   const note = element('issues-note');
-  if (!current || !format.startsWith('issues') || blocked(format)) return;
+  if (!current || blocked('issues-docx')) return;
   const filter = issuesFilter();
   const list = await issuesList(current).catch(() => undefined);
   if (released !== current || filter !== issuesFilter()) return;
+  if (list && !list.totalRows) {
+    current.issuesListEmpty = true;
+    renderExport();
+    return;
+  }
   const left = list?.skippedMinorRows ?? 0;
+  const formatting = document.querySelector('#summary [data-count="formattingChanges"]')?.textContent;
+  const restyled = current.pairKind === 'docx-docx' && formatting !== '0' ? ' Changes of formatting are not in it.' : '';
   note.textContent = !list
     ? ''
     : filter === 'all'
-      ? `${list.totalRows} ${list.totalRows === 1 ? 'row' : 'rows'}, one for each clause that changed.`
-      : `${list.rows.length} of ${list.totalRows} rows. ${left ? `Left out: ${left} that only ${left === 1 ? 'changes' : 'change'} punctuation, spacing or capitals.` : 'Nothing is left out: every one is material.'}`;
+      ? `${list.totalRows} ${list.totalRows === 1 ? 'row' : 'rows'}, one for each clause whose words changed.${restyled}`
+      : `${list.rows.length} of ${list.totalRows} rows. ${left ? `${left} left out, taken by fixed rules for punctuation, spacing or capitals only. See “All changes” before you rely on it.` : 'None is left out.'}`;
 }
 for (const filter of ['all', 'material'] as const) {
   element(`issues-${filter}`).addEventListener('click', () => {
@@ -1101,9 +1121,8 @@ async function savePdf(current: Released, pdf: Uint8Array, name: string): Promis
     const made = await appendInsightsAppendixToPdf(pdf, found.report, found.doc.meta);
     if (released !== current) return;
     save(made, 'application/pdf', `${name}-internal.pdf`);
-    if (current.changedPagesOff === 'unsure') return;
     pdfStatus.dataset.state = 'done';
-    pdfStatus.textContent = 'The PDF is ready, with the summary after its last page.';
+    pdfStatus.textContent = `The PDF is ready, with the summary after its last page.${pdfNote ? ` ${PDF_NOTE}` : ''}`;
   });
 }
 
@@ -1263,6 +1282,7 @@ wireTheme(() => everything.repaint());
 const exportSheet = element('export-sheet');
 function openExport(): void {
   setHidden('export-notice', true);
+  void countIssues();
   document.body.setAttribute('data-export', '');
   exportSheet.inert = false;
   element('workspace').inert = true;
@@ -1291,7 +1311,7 @@ downloadButton.addEventListener('click', async () => {
   await download();
   // The answer stands in the Export panel. If that was closed while the file was being made, it is said over the document.
   const { state } = pdfStatus.dataset;
-  if (!exportSheet.inert || released !== asked || (state !== 'error' && state !== 'note')) return;
+  if (!exportSheet.inert || released !== asked || !(state === 'error' || state === 'note' || state === 'told')) return;
   element('export-notice-text').textContent = pdfStatus.textContent;
   setHidden('export-notice', false);
 });

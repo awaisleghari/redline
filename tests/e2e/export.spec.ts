@@ -35,7 +35,7 @@ test('the issues list, as a Word table and as a spreadsheet, whole or with only 
   await expect(page.locator('#option-issues')).toBeHidden();
   await pick(page, 'issues-docx');
   await expect(page.locator('#issues-all')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#issues-note')).toHaveText(/^\d+ rows, one for each clause that changed\.$/);
+  await expect(page.locator('#issues-note')).toHaveText(/^\d+ rows, one for each clause whose words changed\. Changes of formatting are not in it\.$/);
   const word = await take(page);
   expect(word.name).toBe('issues-list.docx');
   const xml = await xmlOf(word.bytes);
@@ -46,7 +46,7 @@ test('the issues list, as a Word table and as a spreadsheet, whole or with only 
   const all = (await take(page)).bytes.toString('utf8');
   expect(all).toContain('by email; and by post');
   await page.locator('#issues-material').click();
-  await expect(page.locator('#issues-note')).toHaveText(/^\d+ of \d+ rows\. Left out: 1 that only changes punctuation, spacing or capitals\.$/);
+  await expect(page.locator('#issues-note')).toHaveText(/^\d+ of \d+ rows\. 1 left out, taken by fixed rules for punctuation/);
   const material = await take(page);
   expect(material.name).toBe('issues-list.csv');
   expect(material.bytes.toString('utf8')).not.toContain('by email; and by post');
@@ -148,4 +148,23 @@ test('on a phone every choice can be reached and nothing is wider than the scree
     expect(await page.locator('#export-sheet').evaluate((sheet) => sheet.scrollWidth <= sheet.clientWidth)).toBe(true);
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/phone-${format}.png` });
   }
+});
+
+test('only formatting changed: no issues list is offered, and the panel says why', { tag: '@browser-only' }, async ({ page }) => {
+  const plain = await asWord(ORIGINAL);
+  const zip = await JSZip.loadAsync(plain);
+  zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:r>(<w:t[^>]*>The Provider will keep)/, '<w:r><w:rPr><w:b/></w:rPr>$1'));
+  await compare(page, plain, await zip.generateAsync({ type: 'uint8array' }));
+  await expect(page.locator('#card-formatting .rl-count')).toHaveText('1');
+  await expect(page.locator('.rl-item[data-format="issues-docx"]')).toBeDisabled();
+  await expect(page.locator('.rl-item[data-format="issues-docx"] .rl-itemsub')).toHaveText('Not offered: only formatting changed');
+});
+
+test('a clean copy asked for before Export was closed: that hidden text is still in it is said over the document', { tag: '@browser-only' }, async ({ page }) => {
+  const zip = await JSZip.loadAsync(await asWord(MODIFIED));
+  zip.file('word/document.xml', (await zip.file('word/document.xml')!.async('string')).replace(/<w:sectPr/, '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Our walk-away price is lower.</w:t></w:r></w:p><w:sectPr'));
+  await compare(page, await asWord(ORIGINAL), await zip.generateAsync({ type: 'uint8array' }));
+  await pick(page, 'clean');
+  await Promise.all([page.waitForEvent('download'), page.evaluate(() => { document.getElementById('download')!.click(); document.getElementById('export-close')!.click(); })]);
+  await expect(page.locator('#export-notice-text')).toContainText('1 piece of hidden text is still in it');
 });

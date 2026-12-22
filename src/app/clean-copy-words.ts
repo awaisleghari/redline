@@ -14,8 +14,10 @@ export function cleanCopyWords(report: ScrubDocxReport): string {
   ].filter(Boolean);
   const list = did.length > 1 ? `${did.slice(0, -1).join(', ')} and ${did.at(-1)}` : did[0];
   const left = report.hiddenTextRunsFound - report.hiddenTextRunsRemoved;
+  const bound = report.customXmlStoresPreserved;
   return [
-    list ? `The clean copy is ready: ${list}. ${report.trackedChangesRemoved ? 'The rest of the wording is' : 'The visible words are'} unchanged.` : 'The clean copy is ready. No hidden data was found in the file.',
+    list ? `The clean copy is ready: ${list}. ${report.trackedChangesRemoved ? 'The rest of the wording is' : 'The visible words are'} unchanged.` : `The clean copy is ready. ${bound || left > 0 ? 'Nothing had to be taken out.' : 'No hidden data was found in the file.'}`,
+    bound ? 'Data behind fields that fill themselves in (a company name on a cover page, say) is kept, because the text depends on it: check it before you send the file.' : '',
     left > 0 ? `${some(left, 'piece')} of hidden text ${left === 1 ? 'is' : 'are'} still in it: turn on “Also remove hidden text” to take ${left === 1 ? 'it' : 'them'} out.` : '',
   ].filter(Boolean).join(' ');
 }
