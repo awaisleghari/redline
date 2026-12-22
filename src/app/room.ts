@@ -216,9 +216,9 @@ export class Room {
     this.wake();
   }
 
-  /** The reader is back in the room: paint the pages that could not be painted while another view was in front. */
+  /** The reader is back in the room: the pages in sight that could not be painted while another view was in front are painted now. */
   resume(): void {
-    for (let n = 1; n <= this.pages.count; n++) if (!this.done[n]) this.queue.push(n);
+    this.culledAt = Number.NaN;
     this.wake();
   }
 
