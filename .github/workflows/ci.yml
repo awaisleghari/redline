@@ -39,13 +39,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: wordcold4-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: wordcold5-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: wordcold4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: wordcold5-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -59,18 +59,11 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: wordcold4-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: wordcold5-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Run unit tests and prepare Chromium
         shell: bash
         run: |
-          (
-            npx playwright install --only-shell chromium
-            smoke() { node --input-type=module -e 'import {chromium} from "playwright"; const b = await chromium.launch(); await b.close()'; }
-            if ! smoke; then
-              npx playwright install-deps chromium
-              smoke
-            fi
-          ) &
+          bash .github/scripts/prepare-chromium.sh &
           setup=$!
           status=0
           npm test -- --config vitest.ci.config.ts --maxWorkers=4 || status=1
@@ -114,7 +107,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wordcold4-redline-rust-library-native
+          key: wordcold5-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -155,13 +148,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: wordcold4-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: wordcold5-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: wordcold4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: wordcold5-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -251,7 +244,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wordcold4-redline-rust-library-release
+          key: wordcold5-redline-rust-library-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -297,7 +290,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=wordcold4-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=wordcold5-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -337,7 +330,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wordcold4-redline-rust-library-${{ matrix.rust }}
+          key: wordcold5-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -366,12 +359,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: wordcold4-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: wordcold5-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: wordcold4-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: wordcold5-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies and require converter readiness
         env:
           SUITE: ${{ matrix.suite }}
@@ -379,12 +372,12 @@ jobs:
         run: |
           if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
           if [[ "$SUITE" != PDF ]]; then
-            npx playwright install --only-shell chromium
-            smoke() { node --input-type=module -e 'import {chromium} from "playwright"; const b = await chromium.launch(); await b.close()'; }
-            if ! smoke; then
-              npx playwright install-deps chromium
-              smoke
-            fi
+            bash .github/scripts/prepare-chromium.sh &
+            setup=$!
+            status=0
+            npm run build || status=1
+            wait "$setup" || status=1
+            if [[ "$status" != 0 ]]; then exit "$status"; fi
           fi
           if [[ "$SUITE" != browser ]]; then
             flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
@@ -432,6 +425,7 @@ jobs:
       - name: Run all discovered Playwright tests across shards
         if: matrix.suite != 'PDF'
         env:
+          REDLINE_CI_BUILT: '1'
           REDLINE_E2E_PARTITION: ${{ matrix.suite }}
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
@@ -446,7 +440,7 @@ jobs:
           else
             args=(--shard="$SHARD")
           fi
-          npx playwright test --workers=2 "${args[@]}"
+          npx playwright test --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && matrix.suite != 'PDF'
         with:

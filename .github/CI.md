@@ -27,6 +27,10 @@ The vendored `pdf-inspector` is a Rust library dependency. Keep its library-only
 
 Playwright discovers tests under `tests/e2e`. By default a new case gets Docker. Use the `@browser-only` tag only when the case needs neither the converter nor any helper that calls it. The browser and converter jobs use complementary filters on that same tag. Without a partition, `npm run test:e2e` still runs the complete suite with Docker. CI forbids focused tests and keeps retries at zero.
 
+The build job validates the Office manifests and checks that both Word entry points exist in dist. The unit config inherits all tests/unit/**/*.test.ts cases from Vite. Add-in paths retain full impact classification.
+
+Within the browser-only partition, BUILD_GROUP runs against the verified production build on the unit runner. PAIR_GROUP runs on browser 1 excluding BUILD_GROUP. Browser 2 and 3 use native sharding on everything matching neither group. These patterns affect placement only. After changing the groups, compare the full multiset of Playwright case names with the unpartitioned inventory. Each runner builds before setting REDLINE_CI_BUILT for preview. Local Playwright still builds by default.
+
 Two Vitest shards run separate converter containers. Each shard produces redlines serially and starts each conversion as soon as its input is ready. At most two requests are in flight. Results stay in input order and pending work drains on failure. Both suites check for leftover files, processes and logs.
 
 ## Runner budget
