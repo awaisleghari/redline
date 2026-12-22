@@ -41,6 +41,12 @@ result(html.includes('Content-Security-Policy'), "the page carries its content-s
 for (const [name, value] of [['x-content-type-options', 'nosniff'], ['x-frame-options', 'DENY'], ['referrer-policy', 'no-referrer']] as const) {
   result(page.headers.get(name) === value, `header ${name}: ${value}`, `got ${page.headers.get(name)}`);
 }
+const addinPage = await fetch(`${site}/addin/`);
+await addinPage.arrayBuffer();
+result(addinPage.status === 200, '/addin/ is served', `status ${addinPage.status}`);
+result(addinPage.headers.get('x-frame-options') === null, '/addin/ omits X-Frame-Options', `got ${addinPage.headers.get('x-frame-options')}`);
+const addinCsp = addinPage.headers.get('content-security-policy') ?? '';
+result(addinCsp.includes('frame-ancestors') && addinCsp.includes('https://*.office.com'), '/addin/ sets Office-only frame-ancestors CSP', `got ${addinCsp || '(none)'}`);
 for (const path of ['/wrangler.jsonc', '/worker/index.ts', '/.git/config', '/api/other']) {
   const reply = await fetch(site + path);
   await reply.arrayBuffer();

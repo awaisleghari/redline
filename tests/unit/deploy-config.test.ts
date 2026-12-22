@@ -84,4 +84,46 @@ describe('deployment settings', () => {
     expect(headers).toMatch(/\/ocr-wasm\/\*[\s\S]*Cache-Control:\s*public,\s*max-age=31536000,\s*immutable/);
     expect(headers).toMatch(/\/ocr-models\/\*[\s\S]*Cache-Control:\s*public,\s*max-age=31536000,\s*immutable/);
   });
+
+  it('isolates Office Add-In framing headers and Office.js CSP strictly to /addin routes', () => {
+    const sections = new Map<string, string[]>();
+    let current: string | undefined;
+    for (const rawLine of read('public/_headers').split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      if (!rawLine.startsWith(' ') && !rawLine.startsWith('\t')) {
+        current = trimmed;
+        if (!sections.has(current)) sections.set(current, []);
+      } else if (current) {
+        sections.get(current)!.push(trimmed);
+      }
+    }
+
+    const rootHeaders = sections.get('/*') ?? [];
+    expect(rootHeaders).toContain('X-Content-Type-Options: nosniff');
+    expect(rootHeaders).toContain('X-Frame-Options: DENY');
+    expect(rootHeaders).toContain('Referrer-Policy: no-referrer');
+    expect(rootHeaders).toContain('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+
+    const expectedAncestors =
+      'Content-Security-Policy: frame-ancestors https://*.office.com https://*.office365.com https://*.sharepoint.com https://*.live.com https://outlook.office.com https://outlook.office365.com https://outlook.live.com https://*.teams.microsoft.com';
+    for (const route of ['/addin', '/addin/*']) {
+      const rules = sections.get(route) ?? [];
+      expect(rules, route).toContain('! X-Frame-Options');
+      expect(rules, route).toContain(expectedAncestors);
+      const csp = rules.find((r) => r.startsWith('Content-Security-Policy:')) ?? '';
+      expect(csp, route).not.toMatch(/\bframe-ancestors\s+\*(\s|$)/);
+      expect(csp, route).not.toContain('http://');
+    }
+
+    for (const mainHtml of ['index.html', 'app.html', 'docs.html']) {
+      expect(read(mainHtml), mainHtml).not.toContain('appsforoffice.microsoft.com');
+    }
+
+    for (const addinHtml of ['addin/index.html', 'addin/dialog.html']) {
+      const content = read(addinHtml);
+      expect(content, addinHtml).toContain('https://appsforoffice.microsoft.com');
+      expect(content, addinHtml).toContain(' ws://localhost:* ws://127.0.0.1:*');
+    }
+  });
 });

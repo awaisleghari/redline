@@ -33,3 +33,18 @@
 /ocr-models/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Office Add-In routes (/addin, /addin/dialog): detach X-Frame-Options and allow framing
+# ONLY by Microsoft Office hosts (Word/Outlook on the Web, SharePoint, Teams).
+/addin
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors https://*.office.com https://*.office365.com https://*.sharepoint.com https://*.live.com https://outlook.office.com https://outlook.office365.com https://outlook.live.com https://*.teams.microsoft.com
+
+/addin/*
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors https://*.office.com https://*.office365.com https://*.sharepoint.com https://*.live.com https://outlook.office.com https://outlook.office365.com https://outlook.live.com https://*.teams.microsoft.com
+
+/addin/icons/*
+  Cache-Control: public, max-age=86400
+
+/addin/*.xml
+  Cache-Control: public, max-age=0, must-revalidate
