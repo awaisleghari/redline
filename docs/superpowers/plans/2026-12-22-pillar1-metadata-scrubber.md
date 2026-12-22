@@ -12,8 +12,8 @@
 
 ## Tasks
 - [x] Task 1: Branch setup, design & Claude UI handoff spec, plan doc
-- [ ] Task 2: Producer `src/producer/scrub-docx.ts` + worker/client wiring (TDD)
-- [ ] Task 3: Independent Checker `src/checker/scrub-check.ts` + worker/client wiring + `src/app/scrub-flow.ts` (TDD)
-- [ ] Task 4: Open XML SDK schema check (`scripts/schema-check.ts`), `PLAN.md`, `oxlint`, and full verification suite
-- [ ] Task 5: Independent code review subagent + fix Critical/Important findings via TDD
+- [x] Task 2: Producer `src/producer/scrub-docx.ts` + worker/client wiring (TDD)
+- [x] Task 3: Independent Checker `src/checker/scrub-check.ts` + worker/client wiring + `src/app/scrub-flow.ts` (TDD)
+- [x] Task 4: Open XML SDK schema check (`scripts/schema-check.ts`), `PLAN.md`, `oxlint`, and full verification suite
+- [x] Task 5: Independent code review subagent + fix Critical/Important findings via TDD
 - [ ] Task 6: Push branch, confirm all CI checks green, and open PR 3 (do not merge)

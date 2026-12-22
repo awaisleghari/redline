@@ -138,7 +138,13 @@ function ownerPartForRels(relsPath: string): string {
 }
 
 function resolveTarget(sourcePart: string, target: string): string {
-  const cleaned = target.replace(/\\/g, '/');
+  let decoded = target;
+  try {
+    decoded = decodeURIComponent(target);
+  } catch {
+    decoded = target;
+  }
+  const cleaned = decoded.replace(/\\/g, '/');
   const baseParts = cleaned.startsWith('/') ? [] : sourcePart.split('/').slice(0, -1);
   for (const seg of cleaned.split('/')) {
     if (!seg || seg === '.') continue;
@@ -313,12 +319,19 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
     }
   };
 
-  // 1. Identify comment/people & thumbnail parts via relationships AND naming.
+  // 1. Identify comment/people, properties, thumbnail, and main/styles parts via relationships AND naming.
   const commentTargets = new Set<string>();
   const thumbnailTargets = new Set<string>();
+  const customTargets = new Set<string>();
+  const coreTargets = new Set<string>();
+  const appTargets = new Set<string>();
+  let mainDocLower: string | undefined;
+  const stylesByOwner = new Map<string, string>();
+
   for (const [name, bytes] of files.entries()) {
     if (!name.toLowerCase().endsWith('.rels')) continue;
     const owner = ownerPartForRels(name);
+    const ownerLower = owner.toLowerCase();
     const doc = parser.parseFromString(decodeText(bytes), 'application/xml');
     const root = doc.documentElement as unknown as El | null;
     if (!root) continue;
@@ -332,24 +345,27 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
       const resolved = resolveTarget(owner, target).toLowerCase();
       if (COMMENT_REL_SUFFIXES.has(suffix)) commentTargets.add(resolved);
       if (suffix === 'thumbnail') thumbnailTargets.add(resolved);
+      if (suffix === 'custom-properties') customTargets.add(resolved);
+      if (suffix === 'core-properties') coreTargets.add(resolved);
+      if (suffix === 'extended-properties') appTargets.add(resolved);
+      if (ownerLower === '' && suffix === 'officeDocument' && !mainDocLower) mainDocLower = resolved;
+      if (suffix === 'styles' && !stylesByOwner.has(ownerLower)) stylesByOwner.set(ownerLower, resolved);
     }
   }
 
-  for (const name of [...files.keys()]) {
+  for (const name of Array.from(files.keys())) {
     const lower = name.toLowerCase();
     if (COMMENT_PART_RE.test(lower) || commentTargets.has(lower)) {
-      if (/\/comments\.xml$/i.test(lower)) {
-        const doc = parser.parseFromString(decodeText(files.get(name)!), 'application/xml');
-        const root = doc.documentElement as unknown as El | null;
-        if (root) {
-          for (const c of childElements(root)) {
-            if (isW(c, 'comment')) report.commentsRemoved++;
-          }
+      const doc = parser.parseFromString(decodeText(files.get(name)!), 'application/xml');
+      const root = doc.documentElement as unknown as El | null;
+      if (root) {
+        for (const c of childElements(root)) {
+          if (isW(c, 'comment')) report.commentsRemoved++;
         }
       }
       markRemoved(name);
       report.commentPartsRemoved++;
-    } else if (/^docprops\/custom\.xml$/i.test(lower)) {
+    } else if (/^docprops\/custom\.xml$/i.test(lower) || customTargets.has(lower)) {
       markRemoved(name);
       report.customPropertiesRemoved = true;
     } else if (/^docprops\/thumbnail\.[^/]+$/i.test(lower) || thumbnailTargets.has(lower)) {
@@ -358,12 +374,13 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
     }
   }
 
-  // 2. Clear identifying fields in docProps/core.xml and docProps/app.xml.
-  const corePart = findEntryByLower(files, 'docprops/core.xml');
-  if (corePart) {
-    const doc = parser.parseFromString(decodeText(files.get(corePart)!), 'application/xml');
-    const root = doc.documentElement as unknown as El | null;
-    if (root) {
+  // 2. Clear identifying fields in core-properties and extended-properties parts.
+  for (const name of Array.from(files.keys())) {
+    const lower = name.toLowerCase();
+    if (lower === 'docprops/core.xml' || coreTargets.has(lower)) {
+      const doc = parser.parseFromString(decodeText(files.get(name)!), 'application/xml');
+      const root = doc.documentElement as unknown as El | null;
+      if (!root) continue;
       let changed = false;
       for (const child of childElements(root)) {
         if (CORE_CLEAR_FIELDS.has(child.localName ?? '')) {
@@ -372,15 +389,11 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
           changed = true;
         }
       }
-      if (changed) files.set(corePart, encoder.encode(serializer.serializeToString(doc)));
-    }
-  }
-
-  const appPart = findEntryByLower(files, 'docprops/app.xml');
-  if (appPart) {
-    const doc = parser.parseFromString(decodeText(files.get(appPart)!), 'application/xml');
-    const root = doc.documentElement as unknown as El | null;
-    if (root) {
+      if (changed) files.set(name, encoder.encode(serializer.serializeToString(doc)));
+    } else if (lower === 'docprops/app.xml' || appTargets.has(lower)) {
+      const doc = parser.parseFromString(decodeText(files.get(name)!), 'application/xml');
+      const root = doc.documentElement as unknown as El | null;
+      if (!root) continue;
       let changed = false;
       for (const child of childElements(root)) {
         if (APP_CLEAR_FIELDS.has(child.localName ?? '')) {
@@ -389,12 +402,13 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
           changed = true;
         }
       }
-      if (changed) files.set(appPart, encoder.encode(serializer.serializeToString(doc)));
+      if (changed) files.set(name, encoder.encode(serializer.serializeToString(doc)));
     }
   }
 
   // 3. Parse styles for hidden-text (w:vanish) inheritance before scrubbing styles.xml.
-  const stylesPart = findEntryByLower(files, 'word/styles.xml');
+  const stylesLower = (mainDocLower ? stylesByOwner.get(mainDocLower) : undefined) ?? 'word/styles.xml';
+  const stylesPart = findEntryByLower(files, stylesLower) ?? findEntryByLower(files, 'word/styles.xml');
   const styleInfo = readVanishStyles(stylesPart ? decodeText(files.get(stylesPart)!) : undefined, parser);
 
   // 4. Scrub every word/**/*.xml part: tracked changes, comment anchors, RSIDs,
@@ -506,10 +520,11 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
       }
 
       for (const child of childElements(el)) {
-        if (isW(child, 'pPr')) continue; // Never treat paragraph-mark vanish as hidden text
-        if (isW(child, 'r')) {
-          const rPr = findChildW(child, 'rPr');
-          const tNodes = childElements(child).filter((c) => isW(c, 't'));
+        if (isWordNs(child.namespaceURI) && child.localName === 'pPr') continue; // Never treat paragraph-mark vanish as hidden text
+        if (isWordNs(child.namespaceURI) && child.localName === 'r') {
+          const run: El = child;
+          const rPr = findChildW(run, 'rPr');
+          const tNodes = childElements(run).filter((c) => isWordNs(c.namespaceURI) && c.localName === 't');
           const hasNonEmptyText = tNodes.some((t) => (t.textContent ?? '').length > 0);
           if (hasNonEmptyText) {
             const rStyleEl = findChildW(rPr, 'rStyle');
@@ -521,10 +536,10 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
             if (isHidden) {
               report.hiddenTextRunsFound++;
               if (removeHiddenText) {
-                for (const t of tNodes) child.removeChild(t);
+                for (const t of tNodes) run.removeChild(t);
                 report.hiddenTextRunsRemoved++;
-                const left = childElements(child).filter((c) => !isW(c, 'rPr'));
-                if (left.length === 0) el.removeChild(child);
+                const left = childElements(run).filter((c) => !(isWordNs(c.namespaceURI) && c.localName === 'rPr'));
+                if (left.length === 0) el.removeChild(run);
                 dirty = true;
               }
             }
@@ -541,10 +556,12 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
     }
   }
 
-  // 5. Remove unbound customXml stores while preserving bound ones.
+  // 5. Remove unbound customXml stores while preserving bound ones (including nested subdirectories).
   const preservedCustomXmlLower = new Set<string>();
-  const customXmlItems = [...files.keys()].filter(
-    (name) => /^customxml\/[^/]+\.xml$/i.test(name) && !/^customxml\/itemprops\d*\.xml$/i.test(name),
+  const customXmlItemRe = /^customxml\/.+\.xml$/i;
+  const customXmlPropsRe = /^customxml\/(?:.*\/)?itemprops\d*\.xml$/i;
+  const customXmlItems = Array.from(files.keys()).filter(
+    (name) => customXmlItemRe.test(name) && !customXmlPropsRe.test(name) && !name.toLowerCase().endsWith('.rels'),
   );
 
   for (const itemPath of customXmlItems) {
@@ -593,16 +610,16 @@ export async function scrubDocx(docxBytes: Uint8Array, options: ScrubDocxOptions
   }
 
   // Remove any orphaned customXml/itemProps*.xml not belonging to a preserved store.
-  for (const name of [...files.keys()]) {
+  for (const name of Array.from(files.keys())) {
     const lower = name.toLowerCase();
-    if (/^customxml\/itemprops\d*\.xml$/i.test(lower) && !preservedCustomXmlLower.has(lower)) {
+    if (customXmlPropsRe.test(lower) && !preservedCustomXmlLower.has(lower)) {
       markRemoved(name);
     }
   }
 
   // 6. Clean dangling relationships across remaining .rels parts.
   if (removedPartsLower.size > 0) {
-    for (const [name, bytes] of [...files.entries()]) {
+    for (const [name, bytes] of Array.from(files.entries())) {
       if (!name.toLowerCase().endsWith('.rels')) continue;
       const owner = ownerPartForRels(name);
       const doc = parser.parseFromString(decodeText(bytes), 'application/xml');

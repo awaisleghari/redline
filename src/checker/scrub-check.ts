@@ -6,24 +6,25 @@
  * `pdf-lib`, or `docxodus`). Fails closed unless:
  *   1. `scrub-content-intact`: every visible character, formatting bit, clause
  *      number, hyperlink, ink mark, shape type, and part matches the accepted
- *      original (minus `FORMAT.hidden` chars when `removeHiddenText: true`).
- *   2. `scrub-metadata-clean`: zero tracked changes, `<w:trackRevisions/>`,
- *      comment/people parts/rels/anchors, identifying `core.xml`/`app.xml`
- *      fields, `custom.xml`, thumbnail, `w:rsid*` attributes/`<w:rsid>`/`<w:rsids>`,
- *      unbound `customXml/` stores, and (when `removeHiddenText: true`) zero
- *      remaining `w:vanish` hidden text.
+ *      original (minus `CHAR.isText` `FORMAT.hidden` chars when `removeHiddenText: true`).
+ *   2. `scrub-metadata-clean`: zero tracked changes (Transitional & Strict OOXML),
+ *      `<w:trackRevisions/>`, comment/people parts/rels/anchors, identifying
+ *      `core.xml`/`app.xml` fields (by default path or relationship), `custom.xml`,
+ *      thumbnail, `w:rsid*` attributes/`<w:rsid>`/`<w:rsids>`, unbound `customXml/`
+ *      stores (including nested subdirectories), and (when `removeHiddenText: true`)
+ *      zero remaining `w:vanish` text (Transitional & Strict OOXML, case-insensitive).
  *   3. `scrub-structure`: `structureProblems(scrubPkg)` is empty.
  */
 import { NS } from '../common/namespaces';
 import { compareStories } from './compare-text';
 import { completenessFailure, coverageNote, unreadText } from './completeness';
 import { formattingFailure, leftoverTrackedChanges, numberingFailure, otherFormsFailure } from './detail-checks';
-import { FORMAT, Styles } from './formatting';
+import { FORMAT } from './formatting';
 import { DocxPackage, isRelsPart, isXmlPart, PackageError } from './package';
 import { CHECK_TITLES, CHECKS_FOR, type CheckFailure, type CheckId, type CheckReport, type CheckResult } from './report';
-import { readStories, type LinkSpan, type Para, type Story, type StoryReading } from './stories';
+import { CHAR, readStories, type LinkSpan, type Para, type Story, type StoryReading } from './stories';
 import { structureProblems } from './structure';
-import { attribute, child, descendants, is, type XmlElement } from './xml';
+import { attribute, descendants, type XmlElement } from './xml';
 
 const W = NS.w;
 const W_STRICT = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
@@ -31,6 +32,40 @@ const isWordNs = (ns: string): boolean => ns === W || ns === W_STRICT;
 
 const COMMENT_PART_RE = /^word\/(?:comments|commentsExtended|commentsIds|commentsExtensible|people)(?:\d*)\.xml$/i;
 const COMMENT_REL_SUFFIXES = new Set(['comments', 'commentsExtended', 'commentsIds', 'commentsExtensible', 'people']);
+const CUSTOM_XML_ITEM_RE = /^customxml\/.+\.xml$/i;
+const CUSTOM_XML_PROPS_RE = /^customxml\/(?:.*\/)?itemprops\d*\.xml$/i;
+const TRACKED_ELEMENT_NAMES = new Set([
+  'ins',
+  'del',
+  'moveFrom',
+  'moveTo',
+  'delText',
+  'delInstrText',
+  'cellIns',
+  'cellDel',
+  'cellMerge',
+  'numberingChange',
+  'rPrChange',
+  'pPrChange',
+  'sectPrChange',
+  'tblPrChange',
+  'tblPrExChange',
+  'tcPrChange',
+  'trPrChange',
+  'tblGridChange',
+  'moveFromRangeStart',
+  'moveFromRangeEnd',
+  'moveToRangeStart',
+  'moveToRangeEnd',
+  'customXmlInsRangeStart',
+  'customXmlInsRangeEnd',
+  'customXmlDelRangeStart',
+  'customXmlDelRangeEnd',
+  'customXmlMoveFromRangeStart',
+  'customXmlMoveFromRangeEnd',
+  'customXmlMoveToRangeStart',
+  'customXmlMoveToRangeEnd',
+]);
 const CORE_FORBIDDEN_FIELDS = new Set([
   'creator',
   'lastModifiedBy',
@@ -91,8 +126,28 @@ function compareLinks(expected: string[], found: string[]): CheckFailure | undef
   return undefined;
 }
 
+function compareParagraphLinks(expected: Story[], actual: Story[]): CheckFailure | undefined {
+  const actualByKey = new Map(actual.map((s) => [s.key, s]));
+  for (const wantStory of expected) {
+    const gotStory = actualByKey.get(wantStory.key);
+    if (!gotStory) continue;
+    for (let i = 0; i < wantStory.details.length; i++) {
+      const wantPara = wantStory.details[i]!;
+      const gotPara = gotStory.details[i];
+      if (!gotPara) continue;
+      const wantList = (wantPara.links ?? []).map((l) => `"${wantPara.text.slice(l.start, l.end)}" links to${l.target}`);
+      const gotList = (gotPara.links ?? []).map((l) => `"${gotPara.text.slice(l.start, l.end)}" links to${l.target}`);
+      const failure = compareLinks(wantList, gotList);
+      if (failure) {
+        return { ...failure, where: `${wantStory.label}, paragraph ${i + 1}` };
+      }
+    }
+  }
+  return undefined;
+}
+
 function compareInks(expected: string[], found: string[]): CheckFailure | undefined {
-  if (found.length === 0 || (expected.length === found.length && expected.every((ink, i) => ink === found[i]))) return undefined;
+  if (expected.length === found.length && expected.every((ink, i) => ink === found[i])) return undefined;
   return {
     message: 'Handwriting (pen strokes) differs from the original document.',
     expected: `${expected.length} pen mark(s), unchanged`,
@@ -110,7 +165,7 @@ function compareShapeTypes(expected: string[], found: string[]): CheckFailure | 
   };
 }
 
-function stripHiddenFromPara(para: Para): { para: Para; visibleLinks: string[] } {
+function stripHiddenTextFromPara(para: Para): Para {
   const keepMap = new Int32Array(para.text.length + 1);
   let text = '';
   let meta = '';
@@ -118,15 +173,16 @@ function stripHiddenFromPara(para: Para): { para: Para; visibleLinks: string[] }
   for (let i = 0; i < para.text.length; i++) {
     keepMap[i] = outIdx;
     const code = para.meta.charCodeAt(i);
-    if ((code & FORMAT.hidden) !== 0) continue;
+    // Match Producer contract: remove hidden real text (w:t), preserve non-text markers (tabs/breaks/fields/notes).
+    if ((code & FORMAT.hidden) !== 0 && (code & CHAR.isText) !== 0) continue;
     text += para.text[i]!;
-    meta += para.meta[i]!;
+    // Clear hidden bit on kept non-text markers for formatting comparison.
+    meta += String.fromCharCode(code & ~FORMAT.hidden);
     outIdx++;
   }
   keepMap[para.text.length] = outIdx;
 
   let links: LinkSpan[] | undefined;
-  const visibleLinks: string[] = [];
   if (para.links && para.links.length > 0) {
     const mapped: LinkSpan[] = [];
     for (const span of para.links) {
@@ -134,21 +190,31 @@ function stripHiddenFromPara(para: Para): { para: Para; visibleLinks: string[] }
       const end = keepMap[Math.min(span.end, para.text.length)]!;
       if (end > start) {
         mapped.push({ start, end, target: span.target });
-        visibleLinks.push(`${span.target}\0${text.slice(start, end)}`);
       }
     }
     if (mapped.length > 0) links = mapped;
   }
 
-  return {
-    para: { ...para, text, meta, links },
-    visibleLinks,
-  };
+  return { ...para, text, meta, links };
 }
 
-function stripHiddenFromReading(reading: StoryReading): { stories: Story[]; links: string[] } {
-  const links: string[] = [];
-  const stories: Story[] = reading.stories.map((story) => {
+function clearHiddenBitOnMarkers(stories: Story[]): Story[] {
+  return stories.map((story) => ({
+    ...story,
+    details: story.details.map((para) => {
+      if (para.meta.length === 0) return para;
+      let meta = '';
+      for (let i = 0; i < para.meta.length; i++) {
+        const code = para.meta.charCodeAt(i);
+        meta += (code & CHAR.isText) === 0 ? String.fromCharCode(code & ~FORMAT.hidden) : para.meta[i]!;
+      }
+      return { ...para, meta };
+    }),
+  }));
+}
+
+function stripHiddenFromStories(stories: Story[]): Story[] {
+  return stories.map((story) => {
     const details: Para[] = [];
     const paragraphs: string[] = [];
     for (const para of story.details) {
@@ -157,33 +223,127 @@ function stripHiddenFromReading(reading: StoryReading): { stories: Story[]; link
         paragraphs.push(para.text);
         continue;
       }
-      const stripped = stripHiddenFromPara(para);
-      details.push(stripped.para);
-      paragraphs.push(stripped.para.text);
-      links.push(...stripped.visibleLinks);
+      const stripped = stripHiddenTextFromPara(para);
+      details.push(stripped);
+      paragraphs.push(stripped.text);
     }
     return { ...story, details, paragraphs };
   });
-  return { stories, links };
 }
 
-function findHiddenRunsInPart(root: XmlElement, styles: Styles): string | undefined {
+function wordAttrAny(el: XmlElement, localName: string): string | undefined {
+  for (const [k, v] of el.attributes.entries()) {
+    const sep = k.indexOf('|');
+    const ns = sep >= 0 ? k.slice(0, sep) : '';
+    const local = sep >= 0 ? k.slice(sep + 1) : k;
+    if (local === localName && (ns === '' || isWordNs(ns))) return v;
+  }
+  return undefined;
+}
+
+function findChildWord(el: XmlElement | undefined, name: string): XmlElement | undefined {
+  if (!el) return undefined;
+  return el.children.find((c) => isWordNs(c.ns) && c.name === name);
+}
+
+function isOnOffEnabledInsensitive(el: XmlElement): boolean {
+  const val = wordAttrAny(el, 'val');
+  return val === undefined || !['0', 'false', 'off'].includes(val.toLowerCase());
+}
+
+function parseExplicitVanish(rPr: XmlElement | undefined): boolean | undefined {
+  const vanish = findChildWord(rPr, 'vanish');
+  return vanish ? isOnOffEnabledInsensitive(vanish) : undefined;
+}
+
+interface VanishStyleSheet {
+  defaultVanish: boolean;
+  defaultParagraphStyle?: string;
+  styles: Map<string, { basedOn?: string; vanish?: boolean }>;
+}
+
+/**
+ * Self-contained style sheet resolver for `w:vanish` that supports both
+ * Transitional and Strict OOXML namespaces and case-insensitive `w:val` values.
+ */
+function readVanishStyles(pkg: DocxPackage): VanishStyleSheet {
+  const styles = new Map<string, { basedOn?: string; vanish?: boolean }>();
+  let defaultVanish = false;
+  let defaultParagraphStyle: string | undefined;
+
+  let stylesPart: string | undefined;
+  try {
+    const mainPart = pkg.mainDocumentPart();
+    stylesPart = pkg.relationshipsOfType(mainPart, 'styles')[0]?.partName;
+  } catch {
+    stylesPart = undefined;
+  }
+  if (!stylesPart || !pkg.has(stylesPart)) {
+    stylesPart = pkg.partNames.find((p) => p.toLowerCase() === 'word/styles.xml');
+  }
+  if (!stylesPart || !pkg.has(stylesPart)) {
+    return { defaultVanish, defaultParagraphStyle, styles };
+  }
+
+  const root = pkg.xml(stylesPart);
+  const docDefaults = findChildWord(root, 'docDefaults');
+  const rPrDefault = findChildWord(docDefaults, 'rPrDefault');
+  const defRPr = findChildWord(rPrDefault, 'rPr');
+  if (parseExplicitVanish(defRPr) === true) defaultVanish = true;
+
+  for (const st of root.children) {
+    if (!isWordNs(st.ns) || st.name !== 'style') continue;
+    const styleId = wordAttrAny(st, 'styleId');
+    if (!styleId) continue;
+    const type = wordAttrAny(st, 'type');
+    const isDef = wordAttrAny(st, 'default');
+    if (type === 'paragraph' && isDef && ['1', 'true', 'on'].includes(isDef.toLowerCase())) {
+      defaultParagraphStyle = styleId;
+    }
+    const basedOnEl = findChildWord(st, 'basedOn');
+    const basedOn = basedOnEl ? wordAttrAny(basedOnEl, 'val') : undefined;
+    const rPr = findChildWord(st, 'rPr');
+    styles.set(styleId, { basedOn, vanish: parseExplicitVanish(rPr) });
+  }
+
+  return { defaultVanish, defaultParagraphStyle, styles };
+}
+
+function resolveStyleChainVanish(styleId: string | undefined, sheet: VanishStyleSheet): boolean | undefined {
+  let cur = styleId;
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const info = sheet.styles.get(cur);
+    if (!info) break;
+    if (info.vanish !== undefined) return info.vanish;
+    cur = info.basedOn;
+  }
+  return undefined;
+}
+
+function findHiddenRunsInPart(root: XmlElement, sheet: VanishStyleSheet): string | undefined {
   const walk = (el: XmlElement, pStyle: string | undefined): string | undefined => {
     let currentPStyle = pStyle;
     if (isWordNs(el.ns) && el.name === 'p') {
-      const pPr = child(el, el.ns, 'pPr');
-      const ps = pPr && child(pPr, el.ns, 'pStyle');
-      currentPStyle = ps ? attribute(ps, el.ns, 'val') : undefined;
+      const pPr = findChildWord(el, 'pPr');
+      const ps = findChildWord(pPr, 'pStyle');
+      currentPStyle = (ps ? wordAttrAny(ps, 'val') : undefined) ?? sheet.defaultParagraphStyle;
     }
 
     for (const c of el.children) {
       if (isWordNs(c.ns) && c.name === 'pPr') continue;
       if (isWordNs(c.ns) && c.name === 'r') {
-        const rPr = child(c, c.ns, 'rPr');
+        const rPr = findChildWord(c, 'rPr');
         const hasVisibleText = c.children.some((t) => isWordNs(t.ns) && t.name === 't' && t.text.length > 0);
         if (hasVisibleText) {
-          const look = styles.effectiveLook(rPr, currentPStyle);
-          if (look.hidden) {
+          const rStyleEl = findChildWord(rPr, 'rStyle');
+          const rStyleId = rStyleEl ? wordAttrAny(rStyleEl, 'val') : undefined;
+          const explicit = parseExplicitVanish(rPr);
+          const fromCharStyle = resolveStyleChainVanish(rStyleId, sheet);
+          const fromParaStyle = resolveStyleChainVanish(currentPStyle, sheet);
+          const isHidden = explicit ?? fromCharStyle ?? fromParaStyle ?? sheet.defaultVanish;
+          if (isHidden) {
             return 'Hidden text (w:vanish) remains in the scrubbed document.';
           }
         }
@@ -194,25 +354,33 @@ function findHiddenRunsInPart(root: XmlElement, styles: Styles): string | undefi
     }
     return undefined;
   };
-  return walk(root, undefined);
+  return walk(root, sheet.defaultParagraphStyle);
 }
 
 function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading, removeHiddenText: boolean): CheckFailure | undefined {
-  // 1. Tracked changes
+  // 1. Tracked changes (Transitional via shared helper + Strict OOXML scanned below)
   const tracked = leftoverTrackedChanges(scrubPkg);
   if (tracked.length > 0) return { message: tracked[0]! };
 
-  // 2. Comment / people / custom.xml / thumbnail parts & relationships
+  // 2. Comment / people / custom.xml / core.xml / app.xml / thumbnail parts & relationships
+  const coreTargets = new Set<string>();
+  const appTargets = new Set<string>();
+  const customTargets = new Set<string>();
   const sources = ['', ...scrubPkg.partNames.filter((p) => !isRelsPart(p))];
   for (const source of sources) {
     for (const rel of scrubPkg.relationships(source)) {
+      if (rel.external || !rel.partName) continue;
       const suffix = rel.type.slice(rel.type.lastIndexOf('/') + 1);
+      const lowerTarget = rel.partName.toLowerCase();
       if (COMMENT_REL_SUFFIXES.has(suffix)) {
         return { message: `A leftover ${suffix} relationship remains in the scrubbed file.` };
       }
       if (suffix === 'thumbnail') {
         return { message: 'A leftover thumbnail relationship remains in the scrubbed file.' };
       }
+      if (suffix === 'custom-properties') customTargets.add(lowerTarget);
+      if (suffix === 'core-properties') coreTargets.add(lowerTarget);
+      if (suffix === 'extended-properties') appTargets.add(lowerTarget);
     }
   }
 
@@ -221,7 +389,7 @@ function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading
     if (COMMENT_PART_RE.test(lower)) {
       return { message: `Leftover comment/people part "${partName}" remains in the scrubbed file.` };
     }
-    if (/^docprops\/custom\.xml$/i.test(lower)) {
+    if (/^docprops\/custom\.xml$/i.test(lower) || customTargets.has(lower)) {
       return { message: `Leftover custom properties part "${partName}" remains in the scrubbed file.` };
     }
     if (/^docprops\/thumbnail\.[^/]+$/i.test(lower)) {
@@ -229,17 +397,17 @@ function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading
     }
   }
 
-  // 3. Identifying docProps/core.xml and docProps/app.xml fields
+  // 3. Identifying core-properties and extended-properties fields (default paths or relationship targets)
   for (const partName of scrubPkg.partNames) {
     const lower = partName.toLowerCase();
-    if (lower === 'docprops/core.xml') {
+    if (lower === 'docprops/core.xml' || coreTargets.has(lower)) {
       const root = scrubPkg.xml(partName);
       for (const entry of root.children) {
         if (CORE_FORBIDDEN_FIELDS.has(entry.name)) {
           return { message: `Identifying core property "${entry.name}" remains in "${partName}".` };
         }
       }
-    } else if (lower === 'docprops/app.xml') {
+    } else if (lower === 'docprops/app.xml' || appTargets.has(lower)) {
       const root = scrubPkg.xml(partName);
       for (const entry of root.children) {
         if (APP_FORBIDDEN_FIELDS.has(entry.name)) {
@@ -249,10 +417,11 @@ function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading
     }
   }
 
-  // 4. Scan all word/**/*.xml parts for trackRevisions, comment anchors, RSIDs, bound customXml IDs, and hidden runs.
+  // 4. Scan all word/**/*.xml parts (Transitional & Strict OOXML) for tracked changes,
+  //    trackRevisions, comment anchors, RSIDs, bound customXml IDs, and hidden runs.
   const boundStoreIds = new Set<string>();
   const wordParts = scrubPkg.partNames.filter((p) => /^word\/.+\.xml$/i.test(p) && isXmlPart(p));
-  const styles = new Styles(scrubPkg, 'word/document.xml');
+  const vanishStyles = readVanishStyles(scrubPkg);
 
   for (const partName of wordParts) {
     const root = scrubPkg.xml(partName);
@@ -276,6 +445,9 @@ function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading
       if (attrProblem) return { message: attrProblem };
 
       if (isWordNs(el.ns)) {
+        if (TRACKED_ELEMENT_NAMES.has(el.name)) {
+          return { message: `Leftover tracked-change markup <w:${el.name}> remains in "${partName}".` };
+        }
         if (el.name === 'trackRevisions') {
           return { message: `Track Changes is still enabled (<w:trackRevisions>) in "${partName}".` };
         }
@@ -293,17 +465,18 @@ function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading
     }
 
     if (removeHiddenText) {
-      const hiddenProblem = findHiddenRunsInPart(root, styles);
+      const hiddenProblem = findHiddenRunsInPart(root, vanishStyles);
       if (hiddenProblem) return { message: `${hiddenProblem} (${partName})` };
     }
   }
 
-  // 5. Verify no leftover hidden chars in stories reading when removeHiddenText=true
+  // 5. Verify no leftover hidden real text chars in stories reading when removeHiddenText=true
   if (removeHiddenText) {
     for (const story of scrubbedReading.stories) {
       for (const para of story.details) {
         for (let i = 0; i < para.meta.length; i++) {
-          if ((para.meta.charCodeAt(i) & FORMAT.hidden) !== 0) {
+          const code = para.meta.charCodeAt(i);
+          if ((code & FORMAT.hidden) !== 0 && (code & CHAR.isText) !== 0) {
             return { message: `Hidden text remains in ${story.label}.` };
           }
         }
@@ -311,9 +484,9 @@ function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading
     }
   }
 
-  // 6. Verify no unbound customXml stores remain
+  // 6. Verify no unbound customXml stores remain (including nested subdirectories)
   const customXmlItems = scrubPkg.partNames.filter(
-    (p) => /^customxml\/[^/]+\.xml$/i.test(p) && !/^customxml\/itemprops\d*\.xml$/i.test(p),
+    (p) => CUSTOM_XML_ITEM_RE.test(p) && !CUSTOM_XML_PROPS_RE.test(p) && !isRelsPart(p),
   );
   const allowedPropsLower = new Set<string>();
 
@@ -339,7 +512,7 @@ function checkMetadataClean(scrubPkg: DocxPackage, scrubbedReading: StoryReading
 
   for (const partName of scrubPkg.partNames) {
     const lower = partName.toLowerCase();
-    if (/^customxml\/itemprops\d*\.xml$/i.test(lower) && !allowedPropsLower.has(lower)) {
+    if (CUSTOM_XML_PROPS_RE.test(lower) && !allowedPropsLower.has(lower)) {
       return { message: `Orphaned custom XML properties part "${partName}" remains in the scrubbed file.` };
     }
   }
@@ -384,19 +557,23 @@ export async function checkScrubbedDocx(input: ScrubDocxCheckInput): Promise<Che
 
   const contentCheck = (): CheckResult => {
     try {
-      const expected = removeHiddenText ? stripHiddenFromReading(origReading) : { stories: origReading.stories, links: origReading.links };
+      const expectedStories = removeHiddenText ? stripHiddenFromStories(origReading.stories) : origReading.stories;
+      const actualStories = removeHiddenText ? clearHiddenBitOnMarkers(scrubReading.stories) : scrubReading.stories;
+
       const textFailure =
-        compareStories(expected.stories, scrubReading.stories, 'original document') ??
-        compareLinks(expected.links, scrubReading.links) ??
+        compareStories(expectedStories, actualStories, 'original document') ??
+        (removeHiddenText
+          ? compareParagraphLinks(expectedStories, actualStories)
+          : compareLinks(origReading.links, scrubReading.links)) ??
         compareInks(origReading.inks, scrubReading.inks) ??
         compareShapeTypes(origReading.missingShapeTypes, scrubReading.missingShapeTypes);
       if (textFailure) return fail('scrub-content-intact', textFailure);
 
-      const fmtFailure = formattingFailure(expected.stories, scrubReading.stories, false);
+      const fmtFailure = formattingFailure(expectedStories, actualStories, false);
       if (fmtFailure) return fail('scrub-content-intact', fmtFailure);
 
       const numFailure =
-        numberingFailure(expected.stories, scrubReading.stories) ??
+        numberingFailure(expectedStories, actualStories) ??
         otherFormsFailure(origReading.otherForms, scrubReading.otherForms);
       if (numFailure) return fail('scrub-content-intact', numFailure);
 

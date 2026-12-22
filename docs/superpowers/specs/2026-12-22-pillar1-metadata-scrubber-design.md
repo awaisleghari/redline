@@ -1,6 +1,6 @@
 # Pillar 1 — PR 3 of 3: Checker-Verified Metadata & Hidden-Data Scrubber (`.docx`)
 
-> **Status:** In progress on branch `pillar1/metadata-scrubber`. **Export menu & standalone scrubber UI handed off to Claude** (which is reworking the workspace UI on a separate branch).
+> **Status:** Implemented & verified on branch `pillar1/metadata-scrubber`. **Export menu & standalone scrubber UI handed off to Claude** (which is reworking the workspace UI on a separate branch).
 > **Base:** `origin/main` at commit `0b2ec86` (after **PR #61** and **PR #62** merged).
 > **Owner's design rules:**
 > - **Zero generative AI / LLM APIs**, **`$0` added server compute**, **100% in-browser**.
@@ -21,7 +21,7 @@ PR 3 adds a 100%-local **Scrub & Export Clean** pipeline:
    - Clears identifying properties in `docProps/core.xml` (`creator`, `lastModifiedBy`, `title`, `subject`, `description`, `keywords`, `category`, `contentStatus`, `lastPrinted`, `revision`, `created`, `modified`) and `docProps/app.xml` (`Company`, `Manager`, `Template`, `TotalTime`, `Application`, `AppVersion`, `HyperlinkBase`, `DocSecurity`, `HeadingPairs`, `TitlesOfParts`, `HLinks`, `LinksUpToDate`, `SharedDoc`), and deletes `docProps/custom.xml` and `docProps/thumbnail.*` (along with `.rels` and `[Content_Types].xml` overrides).
    - Strips all `w:rsid*` editing-session attributes across `word/**/*.xml`, `<w:rsid>` in `styles.xml`, and `<w:rsids>` in `settings.xml`.
    - Removes unbound `customXml/item*.xml` / `itemProps*.xml` stores and their `.rels` while **preserving** any `customXml/` store referenced by `<w:dataBinding w:storeItemID="..."/>`.
-   - Detects `w:vanish` hidden text runs (direct and style-inherited, respecting `<w:vanish w:val="0"/>` overrides and ignoring paragraph-mark `<w:pPr><w:rPr><w:vanish/>`). By default (`removeHiddenText: false`), reports how many hidden runs were found without removing them. When opted in (`removeHiddenText: true`), removes hidden text runs while preserving field/footnote markers and all visible text.
+   - Detects `w:vanish` hidden text runs (direct and style-inherited, respecting `<w:vanish w:val="0"/>` / `"FALSE"` overrides and ignoring paragraph-mark `<w:pPr><w:rPr><w:vanish/>`). By default (`removeHiddenText: false`), reports how many hidden runs were found without removing them. When opted in (`removeHiddenText: true`), removes hidden text runs while preserving field/footnote markers and all visible text. *(Note: `w:webHidden` and `w:specVanish` are out of scope for PR 3.)*
    - Produces a structured `ScrubDocxReport` with a plain-English `summary`.
 
 2. **Independent Checker Gate (`src/checker/scrub-check.ts`):**

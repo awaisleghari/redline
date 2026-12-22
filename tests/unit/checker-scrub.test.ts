@@ -196,4 +196,123 @@ describe('checkScrubbedDocx (Independent Checker gate)', () => {
     );
     expect(blockedExtraCheck.docx).toBeUndefined();
   });
+
+  it('passes removeHiddenText=true on a document containing visible hyperlinks and hidden runs with tab markers', async () => {
+    const dirty = await buildDirtyDocx();
+    const z = await JSZip.loadAsync(dirty);
+    const docXml = await z.file('word/document.xml')!.async('string');
+    const extra =
+      `<w:p><w:hyperlink r:id="rIdExtLink"><w:r><w:t>Example Link</w:t></w:r></w:hyperlink></w:p>` +
+      `<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>DROP ME</w:t><w:tab/></w:r><w:r><w:t>After tab</w:t></w:r></w:p>`;
+    const withNs = docXml.includes('xmlns:r=')
+      ? docXml
+      : docXml.replace('<w:document ', '<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ');
+    z.file('word/document.xml', withNs.replace(/<w:sectPr\b/, `${extra}<w:sectPr`));
+
+    const rels = await z.file('word/_rels/document.xml.rels')!.async('string');
+    z.file(
+      'word/_rels/document.xml.rels',
+      rels.replace(
+        '</Relationships>',
+        `<Relationship Id="rIdExtLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>`,
+      ),
+    );
+    const input = await z.generateAsync({ type: 'uint8array' });
+    const { docx } = await scrubDocx(input, { removeHiddenText: true });
+    const report = await checkScrubbedDocx({ originalDocx: input, scrubbedDocx: docx, removeHiddenText: true });
+    expect(report.passed, JSON.stringify(report.checks)).toBe(true);
+  });
+
+  it('catches Strict OOXML tracked changes and vanish in a secondary word part, non-default docProps paths, nested customXml, and w:val=FALSE handling', async () => {
+    const dirty = await buildDirtyDocx();
+    const { docx } = await scrubDocx(dirty, { removeHiddenText: true });
+
+    // Strict OOXML tracked change in secondary part
+    {
+      const z = await JSZip.loadAsync(docx);
+      z.file(
+        'word/header_leak.xml',
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+          `<w:hdr xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main">` +
+          `<w:p><w:ins w:id="1" w:author="Leak"><w:r><w:t>X</w:t></w:r></w:ins></w:p></w:hdr>`,
+      );
+      const report = await checkScrubbedDocx({
+        originalDocx: dirty,
+        scrubbedDocx: await z.generateAsync({ type: 'uint8array' }),
+        removeHiddenText: true,
+      });
+      expect(report.checks.find((c) => c.id === 'scrub-metadata-clean')?.passed).toBe(false);
+    }
+
+    // Strict OOXML vanish in secondary part
+    {
+      const z = await JSZip.loadAsync(docx);
+      z.file(
+        'word/vanish_leak.xml',
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+          `<w:hdr xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main">` +
+          `<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>SECRET</w:t></w:r></w:p></w:hdr>`,
+      );
+      const report = await checkScrubbedDocx({
+        originalDocx: dirty,
+        scrubbedDocx: await z.generateAsync({ type: 'uint8array' }),
+        removeHiddenText: true,
+      });
+      expect(report.checks.find((c) => c.id === 'scrub-metadata-clean')?.passed).toBe(false);
+    }
+
+    // Nested customXml store
+    {
+      const z = await JSZip.loadAsync(docx);
+      z.file('customXml/sub/item1.xml', '<secret/>');
+      const report = await checkScrubbedDocx({
+        originalDocx: dirty,
+        scrubbedDocx: await z.generateAsync({ type: 'uint8array' }),
+        removeHiddenText: true,
+      });
+      expect(report.checks.find((c) => c.id === 'scrub-metadata-clean')?.passed).toBe(false);
+    }
+
+    // Non-default custom-properties path wired via _rels/.rels
+    {
+      const z = await JSZip.loadAsync(dirty);
+      z.file(
+        'meta/custom2.xml',
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+          `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" ` +
+          `xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">` +
+          `<property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Matter"><vt:lpwstr>SECRET</vt:lpwstr></property></Properties>`,
+      );
+      const rootRels = await z.file('_rels/.rels')!.async('string');
+      z.file(
+        '_rels/.rels',
+        rootRels.replace(
+          '</Relationships>',
+          `<Relationship Id="rIdCustom2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="meta/custom2.xml"/></Relationships>`,
+        ),
+      );
+      const ct = await z.file('[Content_Types].xml')!.async('string');
+      z.file(
+        '[Content_Types].xml',
+        ct.replace('</Types>', `<Override PartName="/meta/custom2.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/></Types>`),
+      );
+      const input = await z.generateAsync({ type: 'uint8array' });
+      const scrubbed = await scrubDocx(input, { removeHiddenText: true });
+      const scrubbedZip = await JSZip.loadAsync(scrubbed.docx);
+      expect(scrubbedZip.file('meta/custom2.xml')).toBeNull();
+      const report = await checkScrubbedDocx({ originalDocx: input, scrubbedDocx: scrubbed.docx, removeHiddenText: true });
+      expect(report.passed, JSON.stringify(report.checks)).toBe(true);
+    }
+
+    // Case-insensitive w:vanish w:val="FALSE" override kept & passes Checker
+    {
+      const z = await JSZip.loadAsync(dirty);
+      const docXml = await z.file('word/document.xml')!.async('string');
+      z.file('word/document.xml', docXml.replace('w:val="0"', 'w:val="FALSE"'));
+      const input = await z.generateAsync({ type: 'uint8array' });
+      const scrubbed = await scrubDocx(input, { removeHiddenText: true });
+      const report = await checkScrubbedDocx({ originalDocx: input, scrubbedDocx: scrubbed.docx, removeHiddenText: true });
+      expect(report.passed, JSON.stringify(report.checks)).toBe(true);
+    }
+  });
 });

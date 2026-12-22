@@ -1,8 +1,8 @@
 import { Document, Footer, Header, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from 'docx';
 import JSZip from 'jszip';
 
-export const BOUND_STORE_ID = '{BOUND-1111-2222-3333-444444444444}';
-export const UNBOUND_STORE_ID = '{UNBOUND-9999-8888-7777-666666666666}';
+export const BOUND_STORE_ID = '{B0000001-1111-2222-3333-444444444444}';
+export const UNBOUND_STORE_ID = '{A0000009-9999-8888-7777-666666666666}';
 
 /**
  * Build a realistic synthetic `.docx` loaded with confidential metadata,
@@ -73,7 +73,7 @@ export async function buildDirtyDocx(opts: { uppercasePartNames?: boolean } = {}
       `<w:sdtContent><w:p><w:r><w:t>Bound Clause Text</w:t></w:r></w:p></w:sdtContent>` +
     `</w:sdt>`;
 
-  const updatedDocXml = docXml.replace('</w:body>', `${injectedParas}</w:body>`);
+  const updatedDocXml = docXml.replace(/<w:sectPr\b/, `${injectedParas}<w:sectPr`);
   // Ensure w:rsid attribute on body paragraph/run and clean w:document namespaces
   const docWithRsid = updatedDocXml.replace('<w:p>', '<w:p w:rsidR="00AA11BB">');
   z.file('word/document.xml', docWithRsid);
