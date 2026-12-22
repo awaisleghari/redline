@@ -7,6 +7,7 @@ import type {
   IssuesListCheckInput,
   PdfCheckInput,
   PdfCompareCheckInput,
+  ScrubDocxCheckInput,
   StaticCheckInput,
 } from './index';
 import type {
@@ -18,6 +19,7 @@ import type {
   IssuesListCheckRequest,
   PdfCheckRequest,
   PdfCompareCheckRequest,
+  ScrubDocxCheckRequest,
 } from './protocol';
 
 interface Pending {
@@ -169,6 +171,18 @@ export class CheckerClient {
     if (request.issuesListDocx) transfer.push(request.issuesListDocx);
     if (request.issuesListCsv) transfer.push(request.issuesListCsv);
     return this.sendRequest(request, transfer);
+  }
+
+  /** Independent check verifying scrubbed DOCX keeps all visible content and removes targeted metadata. */
+  async checkScrubbedDocx(input: ScrubDocxCheckInput): Promise<CheckReport> {
+    const request: ScrubDocxCheckRequest = {
+      type: 'check-scrubbed-docx',
+      id: this.nextId++,
+      originalDocx: copy(input.originalDocx),
+      scrubbedDocx: copy(input.scrubbedDocx),
+      removeHiddenText: input.removeHiddenText,
+    };
+    return this.sendRequest(request, [request.originalDocx, request.scrubbedDocx]);
   }
 
   terminate(): void {

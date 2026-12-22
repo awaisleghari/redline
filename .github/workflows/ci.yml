@@ -46,19 +46,65 @@ jobs:
       - run: npx --no-install tsc --noEmit -p worker
       - run: npm run build
       - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
-      - run: npm test
+      - run: npm test -- --config vitest.ci.config.ts
 
   ooxml-schema:
-    name: Word OOXML Schema and lint
+    name: Native Rust, Worker, Word OOXML Schema and lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
+
+      - name: Start converter layers for Wrangler
+        shell: bash
+        run: |
+          # BuildKit shares identical layers with Wrangler's own Docker build.
+          rm -f "$RUNNER_TEMP/image.passed"
+          exec 9>"$RUNNER_TEMP/image.lock"
+          flock 9
+          (
+            docker build --quiet pdf-container && touch "$RUNNER_TEMP/image.passed"
+          ) >"$RUNNER_TEMP/image.log" 2>&1 </dev/null &
+      - name: Select pinned Rust compiler
+        shell: bash
+        run: bash .github/scripts/setup-rust.sh native
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/redline-pdf-core
+          key: redline-rust-library-native
+          cache-on-failure: false
+      - name: Start native tests before Node and .NET setup
+        shell: bash
+        run: |
+          # The child inherits the lock. Acquire it before forking so the
+          # final step cannot race startup, even on an immediate failure.
+          rm -f "$RUNNER_TEMP/native.passed"
+          exec 9>"$RUNNER_TEMP/native.lock"
+          flock 9
+          (
+            set -e
+            export CARGO_BUILD_JOBS=3
+            manifest=crates/redline-pdf-core/Cargo.toml
+            cargo test --locked --manifest-path "$manifest"
+            touch "$RUNNER_TEMP/native.passed"
+          ) >"$RUNNER_TEMP/native.log" 2>&1 </dev/null &
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
+
+      - name: Start clean install while setting up .NET
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/install.passed"
+          exec 9>"$RUNNER_TEMP/install.lock"
+          flock 9
+          (
+            npm ci --prefer-offline && touch "$RUNNER_TEMP/install.passed"
+          ) >"$RUNNER_TEMP/install.log" 2>&1 </dev/null &
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
@@ -70,61 +116,108 @@ jobs:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
-      - run: npm ci --prefer-offline
-      - run: npm run test:schema
-      - name: Lint workflow definitions and shell commands
+      - name: Cache OCR models
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+
+      - name: Require clean install
+        shell: bash
         run: |
-          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.11/actionlint_1.7.11_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
-          echo "900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint"
-      - name: Lint Python converter
+          flock "$RUNNER_TEMP/install.lock" cat "$RUNNER_TEMP/install.log"
+          test -f "$RUNNER_TEMP/install.passed"
+      - name: Check impact rules and record PR candidates without skipping tests
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          pipx run --spec ruff==0.14.10 ruff check --select E9,F,B012,B014,B025,B904 pdf-container
-      - name: Lint TypeScript and JavaScript
+          node --test scripts/ci-impact.test.mjs
+          node --input-type=module <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          import { classify } from './scripts/ci-impact.mjs';
+          const result = classify(process.env.BASE, process.env.HEAD_SHA);
+          console.log('Rust and WASM impact observation — ' + result + '. All checks remain enabled.');
+          NODE
+      - name: Run Worker tests, schema validation and lint
+        shell: bash
         run: |
-          npm exec --yes --package=oxlint@1.98.0 -- oxlint --deny-warnings --deny no-cond-assign --deny no-dupe-keys --deny no-dupe-else-if \
-            --deny no-async-promise-executor \
-            --deny no-unsafe-finally --deny no-unreachable --deny no-fallthrough \
-            --deny no-constant-binary-expression --deny no-debugger \
-            src worker tests scripts *.ts
+          (
+            flock "$RUNNER_TEMP/image.lock" cat "$RUNNER_TEMP/image.log"
+            test -f "$RUNNER_TEMP/image.passed"
+            npm run test:worker
+          ) &
+          worker=$!
+          npm run test:schema &
+          schema=$!
+          (
+            curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.11/actionlint_1.7.11_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+            echo "900919a84f2229bac68ca9cd4103ea297abc35e9689ebb842c6e34a3d1b01b0a  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
+            tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+            "$RUNNER_TEMP/actionlint"
+            pipx run --spec ruff==0.14.10 ruff check --select E9,F,B012,B014,B025,B904 pdf-container
+            npm exec --yes --package=oxlint@1.98.0 -- oxlint --deny-warnings --deny no-cond-assign --deny no-dupe-keys --deny no-dupe-else-if \
+              --deny no-async-promise-executor \
+              --deny no-unsafe-finally --deny no-unreachable --deny no-fallthrough \
+              --deny no-constant-binary-expression --deny no-debugger \
+              src worker tests scripts *.ts
+          ) &
+          lint=$!
+          status=0
+          wait "$worker" || { echo "::error::Worker tests failed"; status=1; }
+          wait "$schema" || { echo "::error::Schema validation failed"; status=1; }
+          wait "$lint" || { echo "::error::Lint failed"; status=1; }
+          exit "$status"
+      - name: Require native tests to have passed
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          flock "$RUNNER_TEMP/native.lock" cat "$RUNNER_TEMP/native.log"
+          test -f "$RUNNER_TEMP/native.passed"
 
   wasm:
-    name: Rebuild and verify shipped PDF engine
+    name: Rebuild and verify shipped WASM
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - &rust
-        name: Select pinned compiler and WASM target
+      - name: Prepare WASM tools during checkout
         shell: bash
         run: |
-          version=1.100.1
-          toolchain="$version"
-          if [[ "$(rustc +stable --version)" == "rustc $version "* ]]; then
-            toolchain=stable
-          else
-            rustup toolchain install "$version" --profile minimal --no-self-update
-          fi
-          rustup default "$toolchain"
-          rustup target add wasm32-unknown-unknown
-          rustup component add clippy
-          rustc --version
-          [[ "$(rustc --version)" == "rustc $version "* ]]
+          # Preload the hosted toolchain outside the checkout. The repository
+          # script below still selects and verifies the pinned compiler.
+          cd "$RUNNER_TEMP"
+          rm -f bindgen.passed
+          exec 9>bindgen.lock
+          flock 9
+          (
+            set -e
+            if [[ "$(rustc +stable --version)" == "rustc 1.100.1 "* ]]; then
+              rustup target add --toolchain stable wasm32-unknown-unknown
+            fi &
+            preload=$!
+            curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
+            echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
+            tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+            wait "$preload"
+            touch bindgen.passed
+          ) >bindgen.log 2>&1 </dev/null &
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Verify tooling and select pinned Rust compiler
+        shell: bash
+        run: |
+          flock "$RUNNER_TEMP/bindgen.lock" cat "$RUNNER_TEMP/bindgen.log"
+          test -f "$RUNNER_TEMP/bindgen.passed"
+          bash .github/scripts/setup-rust.sh wasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wasm-release
+          key: redline-rust-library-release
           cache-on-failure: false
-      - name: Rebuild the locked WASM, bindings and declarations
+      - name: Rebuild the locked WASM and bindings
+        shell: bash
         run: |
-          curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
-          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
           # Never compare a leftover checkout against itself if generation becomes a no-op.
           rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
           PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
-        shell: bash
       - name: Require byte-identical tracked outputs
         run: |
           for file in pdf_compare_wasm.js pdf_compare_wasm.d.ts pdf_compare_wasm_bg.wasm; do
@@ -138,46 +231,8 @@ jobs:
           path: src/producer/pdf-wasm/
           retention-days: 1
 
-  rust-core:
-    name: Rust PDF Core
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - *rust
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: crates/redline-pdf-core
-          key: tests-clippy-wasm-check
-
-      - run: cargo test --locked --manifest-path crates/redline-pdf-core/Cargo.toml
-      - run: cargo clippy --locked --all-targets --manifest-path crates/redline-pdf-core/Cargo.toml -- -D clippy::correctness -D warnings
-      - run: cargo check --locked --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml
-
-  worker-tests:
-    name: Cloudflare Worker Tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - *node
-      - *modules
-
-      - name: Cache OCR models
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
-
-      - if: steps.modules.outputs.cache-hit != 'true'
-        run: npm ci --prefer-offline
-      - run: npm run test:worker
-
   integration:
-    name: ${{ matrix.suite }} · ${{ matrix.shard }}
+    name: ${{ matrix.suite }} · ${{ matrix.shard }}${{ matrix.rust && format(' + {0}', matrix.rust) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -192,13 +247,12 @@ jobs:
             shard: 2/2
           - suite: PDF
             shard: 1/2
+            rust: clippy
           - suite: PDF
             shard: 2/2
+            rust: wasm
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - *node
-      - *modules
-
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
@@ -210,6 +264,63 @@ jobs:
           path: /tmp/redline-pdf.tar
           key: ${{ steps.image.outputs.key }}
 
+      - name: Load converter during Node and Rust setup
+        if: matrix.suite != 'browser'
+        shell: bash
+        env:
+          HIT: ${{ steps.converter.outputs.cache-hit }}
+        run: |
+          rm -f "$RUNNER_TEMP/converter.passed"
+          exec 9>"$RUNNER_TEMP/converter.lock"
+          flock 9
+          (
+            set -e
+            if [[ "$HIT" == true ]]; then
+              docker load -i /tmp/redline-pdf.tar
+            else
+              docker build -t redline-pdf pdf-container
+            fi
+            docker image inspect redline-pdf --format '{{.Id}}'
+            touch "$RUNNER_TEMP/converter.passed"
+          ) >"$RUNNER_TEMP/converter.log" 2>&1 </dev/null &
+
+      - *node
+      - *modules
+
+      # Each PDF runner also owns one independent Rust check.
+      - if: matrix.suite == 'PDF'
+        env:
+          RUST_CHECK: ${{ matrix.rust }}
+        run: bash .github/scripts/setup-rust.sh "$RUST_CHECK"
+      - if: matrix.suite == 'PDF'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/redline-pdf-core
+          key: redline-rust-library-${{ matrix.rust }}
+          cache-on-failure: false
+
+      - name: Start assigned Rust check while the converter loads
+        if: matrix.suite == 'PDF'
+        env:
+          SHARD: ${{ matrix.shard }}
+          RUST_CHECK: ${{ matrix.rust }}
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/check.passed"
+          exec 9>"$RUNNER_TEMP/check.lock"
+          flock 9
+          (
+            set -e
+            export CARGO_BUILD_JOBS=2
+            manifest=crates/redline-pdf-core/Cargo.toml
+            case "$SHARD/$RUST_CHECK" in
+              1/2/clippy) cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings ;;
+              2/2/wasm) cargo check --locked --target wasm32-unknown-unknown --release --manifest-path "$manifest" ;;
+              *) echo "::error::Missing Rust check for PDF shard"; exit 1 ;;
+            esac
+            touch "$RUNNER_TEMP/check.passed"
+          ) >"$RUNNER_TEMP/check.log" 2>&1 </dev/null &
+
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
@@ -220,22 +331,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: Prepare converter alongside dependency installation
+      - name: Prepare test dependencies and require converter readiness
         env:
           SUITE: ${{ matrix.suite }}
           MODULES: ${{ steps.modules.outputs.cache-hit }}
-          HIT: ${{ steps.converter.outputs.cache-hit }}
         run: |
-          (
-            if [[ "$SUITE" == browser ]]; then exit 0; fi
-            if [[ "$HIT" == true ]]; then
-              docker load -i /tmp/redline-pdf.tar
-            else
-              docker build -t redline-pdf pdf-container
-            fi
-            docker image inspect redline-pdf --format '{{.Id}}'
-          ) &
-          image_pid=$!
           if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
           if [[ "$SUITE" != PDF ]]; then
             npx playwright install --only-shell chromium
@@ -245,7 +345,10 @@ jobs:
               smoke
             fi
           fi
-          wait "$image_pid"
+          if [[ "$SUITE" != browser ]]; then
+            flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
+            test -f "$RUNNER_TEMP/converter.passed"
+          fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
         with:
@@ -267,6 +370,12 @@ jobs:
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
         run: npm run test:pdf -- --shard="$SHARD"
+      - name: Require assigned Rust check
+        if: ${{ !cancelled() && matrix.suite == 'PDF' }}
+        shell: bash
+        run: |
+          flock "$RUNNER_TEMP/check.lock" cat "$RUNNER_TEMP/check.log"
+          test -f "$RUNNER_TEMP/check.passed"
 
       - name: Run all discovered Playwright tests across shards
         if: matrix.suite != 'PDF'

@@ -4,8 +4,9 @@
  */
 import type { UploadInspection } from './inspect-upload';
 import type { ProducerRequest, ProducerResponse } from './protocol';
+import type { ScrubDocxOptions, ScrubDocxReport, ScrubDocxResult } from './scrub-docx';
 
-export type { UploadInspection };
+export type { ScrubDocxOptions, ScrubDocxReport, ScrubDocxResult, UploadInspection };
 
 export interface CompareResult {
   /** The tracked-changes Word file. */
@@ -153,6 +154,16 @@ export class CompareClient {
     );
     if (response.type !== 'changed-pages-made') throw new Error('The compare engine gave an unexpected reply.');
     return { pdf: new Uint8Array(response.pdf), kept: response.kept, total: response.total };
+  }
+
+  /** Scrub metadata, tracked changes, comments, RSIDs, and optionally hidden text in the worker. */
+  async scrubDocx(docx: Uint8Array, options: ScrubDocxOptions = {}): Promise<ScrubDocxResult> {
+    const response = await this.send(
+      (id) => ({ type: 'scrub-docx', id, docx: copy(docx), removeHiddenText: options.removeHiddenText }),
+      (request) => (request.type === 'scrub-docx' ? [request.docx] : []),
+    );
+    if (response.type !== 'docx-scrubbed') throw new Error('The compare engine gave an unexpected reply.');
+    return { docx: new Uint8Array(response.docx), report: response.report };
   }
 
   terminate(): void {

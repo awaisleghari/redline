@@ -39,7 +39,7 @@ const PROPERTY: Record<string, number> = { b: FORMAT.bold, i: FORMAT.italic, u: 
 export function isOn(element: XmlElement): boolean {
   const value = attribute(element, W, 'val');
   if (element.name === 'u') return value !== 'none';
-  return value === undefined || !['0', 'false', 'off'].includes(value);
+  return value === undefined || !['0', 'false', 'off'].includes(value.toLowerCase());
 }
 
 /** What one set of run properties says explicitly: which properties it sets, and to what. */

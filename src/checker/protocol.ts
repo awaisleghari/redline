@@ -67,12 +67,21 @@ export interface IssuesListCheckRequest {
   issuesListCsv?: ArrayBuffer;
 }
 
+export interface ScrubDocxCheckRequest {
+  type: 'check-scrubbed-docx';
+  id: number;
+  originalDocx: ArrayBuffer;
+  scrubbedDocx: ArrayBuffer;
+  removeHiddenText?: boolean;
+}
+
 export type CheckerWorkerRequest =
   | CheckRequest
   | PdfCheckRequest
   | ChangedPagesCheckRequest
   | PdfCompareCheckRequest
   | AnnotatedPdfCheckRequest
-  | IssuesListCheckRequest;
+  | IssuesListCheckRequest
+  | ScrubDocxCheckRequest;
 
 export type CheckResponse = { type: 'checked'; id: number; report: CheckReport } | { type: 'check-crashed'; id: number; message: string };
