@@ -17,6 +17,21 @@ import type {
 } from '../producer/legal-intel/types';
 import type { PdfCompareOutput } from '../producer/pdf-protocol';
 
+/** The parts of the redline on the screen that each block was read from (two, where a paragraph runs over a page). */
+const drawnAs = new WeakMap<IntelBlock, HTMLElement[]>();
+
+/** Where a finding stands on the screen: its change, or else its own paragraph. Nothing is guessed from its words. */
+export function placeOf(viewerRoot: ParentNode, doc: LegalInsightsDoc, target: JumpTarget): HTMLElement | undefined {
+  if (target.stopId !== undefined) {
+    const mark = viewerRoot.querySelector<HTMLElement>(`[data-chg="${target.stopId}"]`);
+    if (mark) return mark;
+  }
+  const block = doc.blocks[target.blockIndex];
+  const parts = (block && drawnAs.get(block)) ?? [];
+  const words = target.highlightText?.toLowerCase();
+  return parts.find((part) => words && (part.textContent ?? '').toLowerCase().includes(words)) ?? parts[0];
+}
+
 const BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, tr, blockquote';
 
 function markOpOf(el: Element): IntelOp | undefined {
@@ -32,6 +47,7 @@ function blockKindOf(el: Element): IntelBlockKind {
   // The viewer draws every Word paragraph as <p>, with the name of its style in a class.
   if (/^h[1-6]$/.test(tag) || Array.from(el.classList).some((name) => /^docx-heading/i.test(name))) return 'heading';
   if (tag === 'tr') return 'table_row';
+  if (el.closest('.page-header, .page-footer, [data-hf-type]')) return 'running';
   if (el.closest('[data-footnote-id]') || el.classList.contains('rl-fn-p')) return 'footnote';
   return 'paragraph';
 }
@@ -165,18 +181,27 @@ export async function buildWordInsightsDoc(
   viewerRoot: ParentNode,
   opts: WordInsightsOptions = {},
 ): Promise<LegalInsightsDoc> {
-  const eligible = collectEligibleBlocks(viewerRoot);
   const blocks: IntelBlock[] = [];
+  const byAnchor = new Map<string, IntelBlock>();
 
-  for (const { el, page } of eligible) {
+  for (const { el, page } of collectEligibleBlocks(viewerRoot)) {
     const spans = collectSpansFromBlock(el, page);
     if (spans.length === 0 || !spans.some((s) => s.text.trim().length > 0)) continue;
-    blocks.push({
-      index: blocks.length,
-      kind: blockKindOf(el),
-      page,
-      spans,
-    });
+    const kind = blockKindOf(el);
+    // A paragraph that runs over the foot of a page is drawn in two parts, and is one paragraph.
+    const anchor = kind === 'running' || kind === 'table_row' ? '' : (el.getAttribute('data-source-anchor-id') ?? '');
+    const begun = anchor && Number(el.getAttribute('data-fragment-index')) > 0 ? byAnchor.get(anchor) : undefined;
+    if (begun) {
+      const last = begun.spans[begun.spans.length - 1];
+      if (last && !/\s$/.test(last.text) && !/^\s/.test(spans[0]!.text)) last.text += ' ';
+      begun.spans.push(...spans);
+      drawnAs.get(begun)!.push(el as HTMLElement);
+      continue;
+    }
+    const block: IntelBlock = { index: blocks.length, kind, page, spans };
+    blocks.push(block);
+    drawnAs.set(block, [el as HTMLElement]);
+    if (anchor) byAnchor.set(anchor, block);
   }
 
   const wordFieldRefs = opts.modifiedDocxBytes
@@ -225,11 +250,19 @@ export async function buildPdfInsightsDoc(
     ? await extractWordFieldRefs(opts.modifiedDocxBytes)
     : undefined;
 
-  return fromPdfCompareOutput(diff, {
+  const doc = fromPdfCompareOutput(diff, {
     stopPageMap,
     wordFieldRefs,
     meta: opts.meta,
   });
+  if (opts.viewerRoot) {
+    const drawn = new Map(Array.from(opts.viewerRoot.querySelectorAll<HTMLElement>('[data-block]')).map((el) => [el.getAttribute('data-block'), el]));
+    for (const block of doc.blocks) {
+      const el = drawn.get(block.sourceBlock ?? '');
+      if (el) drawnAs.set(block, [el]);
+    }
+  }
+  return doc;
 }
 
 /**

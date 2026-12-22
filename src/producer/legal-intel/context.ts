@@ -23,7 +23,7 @@ export interface BlockProjection {
 /** Normalize typography artifacts (NBSP, thin/narrow spaces, smart quotes, dashes). */
 export function normalizeLegalText(input: string): string {
   return input
-    .replace(/[\u00AD\u200B\u200C\u200D\uFEFF]/g, '')
+    .replace(/\u00AD|\u200B|\u200C|\u200D|\uFEFF/g, '')
     .replace(/[\u00A0\u2002\u2003\u2007\u2009\u202F]/g, ' ')
     .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
     .replace(/[\u201C\u201D\u201F\u2033]/g, '"')
@@ -204,10 +204,10 @@ const LEADING_KEYWORD_RE =
   /^\s*((?:Article|ARTICLE|Section|SECTION|Clause|CLAUSE|Schedule|SCHEDULE|Exhibit|EXHIBIT|Annex|ANNEX|Annexe|ANNEXE|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*)(?:\s*[(][a-zA-Z0-9]+[)])?)(?:\s*[:.\-\u2013\u2014]?\s*(.*))?$/;
 
 const LEADING_NUMERIC_CLAUSE_RE =
-  /^\s*(\d+(?:\.\d+){1,4})\.?(?:\s+([A-Z\u00C0-\u00DE][^\n]{0,80})|\s*)$/;
+  /^\s*(\d+[A-Z]?(?:\.\d+[A-Z]?){1,4})\.?(?:\s+([A-Z\u00C0-\u00DE][^\n]{0,80})|\s*)$/;
 
 const LEADING_SIMPLE_NUM_HEADING_RE =
-  /^\s*(\d{1,3})\.\s+([A-Z\u00C0-\u00DE][A-Za-z\u00C0-\u00FF0-9&,'"\s/-]{1,65})$/;
+  /^\s*(\d{1,3}[A-Z]?)\.\s+([A-Z\u00C0-\u00DE[][A-Za-z\u00C0-\u00FF0-9&,'"\s/()[\]-]{1,65})$/;
 
 const LEADING_FOOTNOTE_NUM_RE = /^\s*(\d{1,3})(?:\s|\.|\)|:)/;
 
@@ -230,12 +230,18 @@ function joinHeading(label: string, rest: string): string {
 }
 
 /**
- * The number a paragraph begins with: "4.2 Interest", "6. Term", "(1.5) Notices", "12) Costs". Many contracts number
- * their clauses without Word's heading styles, and a PDF has no styles at all.
+ * The number a paragraph begins with: "4.2 Interest", "6. Term", "(1.5) Notices", "2A. Data", "3. [Not used]". Many
+ * contracts number their clauses without Word's heading styles, and a PDF has no styles at all.
  */
 export function leadingNumberOf(text: string): string | undefined {
-  return /^\s*\(?(\d{1,3}(?:\.\d{1,3}){0,4})[.)]{0,2}(?=\s+["(]?[A-Z\u00C0-\u00DE]|\s*$)/.exec(text)?.[1];
+  const m = /^\s*(\(?)(\d{1,3}[A-Z]{0,2}(?:\.\d{1,3}[A-Z]?){0,4})([.)]{0,2})(?=\s+(\S)|\s*$)/.exec(text);
+  if (!m) return undefined;
+  // "45 days" begins with a number too: without a dot or bracket after it, the words must begin like a title.
+  const marked = !!m[3] || m[2]!.includes('.');
+  if (!marked && (!m[4] || !/["[(A-Z\u00C0-\u00DE]/.test(m[4]) || MONTH_RE.test(text.trim().slice(m[2]!.length).trim()))) return undefined;
+  return m[2];
 }
+const MONTH_RE = /^(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/;
 
 /** "6. Term" or "6. TERM AND TERMINATION": a number and a short title, standing alone in its paragraph. */
 export function isNumberedTitle(text: string): boolean {
@@ -300,58 +306,121 @@ function extractClauseStarterLabel(text: string, isHeading: boolean): string | u
   return undefined;
 }
 
+/** A paragraph that may open a top-level clause: its number, and how much it looks like the start of one. */
+interface Opening {
+  at: number;
+  top: number;
+  weight: number;
+}
+
 /**
- * Annotate every block with a human-readable `clauseLabel`.
+ * Which paragraphs open a clause, in a contract whose clauses are numbered but not styled as headings.
  *
- * A 100%-deleted block receives its own original clause label for findings
- * inside that block, but does NOT overwrite the active label for subsequent
- * surviving blocks.
+ * Seen alone, "2. Support" may be clause 2 or the second item of a list, and nothing in it tells which. So the whole
+ * document is read at once: of all rising runs of numbers, the one that looks most like clauses is taken. A styled
+ * heading or a "4.2" counts for most, then a short title with words below it, then any other numbered paragraph.
  */
-export function annotateClauseLabels(blocks: IntelBlock[]): IntelBlock[] {
-  let activeLabel = 'Preamble';
-  // The top-level clause reached so far. "3." opens clause 3 only after clause 2: any other lone number is an item of a list.
-  let reached = 0;
-  const starterOf = (text: string, isHeading: boolean): string | undefined => {
-    const number = leadingNumberOf(squashWhitespace(text));
-    const top = number === undefined ? 0 : parseInt(number, 10);
-    const opensNext = number !== undefined && !number.includes('.') && top === reached + 1;
-    const label =
-      extractClauseStarterLabel(text, isHeading || (opensNext && isNumberedTitle(text))) ??
-      (opensNext || number?.includes('.') ? `Section ${number}` : undefined);
-    if (label && number !== undefined && (isHeading || opensNext || top === reached + 1)) reached = top;
-    return label;
+function clauseOpenings(texts: readonly string[], blocks: readonly IntelBlock[]): Set<number> {
+  const chosen = new Set<number>();
+  const simple = (text: string | undefined): number => Number(/^\s*(\d{1,3})(?:[.)]\s|\s+[A-Z\u00C0-\u00DE])/.exec(text ?? '')?.[1] ?? NaN);
+  const part = (openings: Opening[]): void => {
+    // The best run that ends with each number so far.
+    const best = new Map<number, { score: number; run: Opening; before?: { run: Opening; before?: unknown } }>();
+    for (const one of openings) {
+      let last: { score: number; run: Opening; before?: unknown } | undefined;
+      let score = 0;
+      for (const [top, run] of best) {
+        if (top > one.top || (top === one.top && one.weight < 4)) continue;
+        const missing = Math.min(3, Math.max(0, one.top - top - 1));
+        if (run.score - missing * 0.5 > score) {
+          score = run.score - missing * 0.5;
+          last = run;
+        }
+      }
+      const total = score + one.weight;
+      if (total > (best.get(one.top)?.score ?? 0)) best.set(one.top, { score: total, run: one, before: last as never });
+    }
+    let end = [...best.values()].sort((a, b) => b.score - a.score)[0] as { run: Opening; before?: unknown } | undefined;
+    const run = new Set<Opening>();
+    while (end) {
+      run.add(end.run);
+      end = end.before as { run: Opening; before?: unknown } | undefined;
+    }
+    // The items that follow on a list are of that list, though the last clause has a lower number than they do.
+    let previous: Opening | undefined;
+    for (const one of openings) {
+      if (run.has(one) && one.weight < 4 && previous && previous.top === one.top - 1 && !run.has(previous) && previous.weight < 4) run.delete(one);
+      previous = one;
+    }
+    for (const one of run) chosen.add(one.at);
   };
 
+  let openings: Opening[] = [];
+  texts.forEach((raw, at) => {
+    const block = blocks[at]!;
+    if (block.kind === 'footnote' || block.kind === 'running' || block.kind === 'table_row') return;
+    const text = squashWhitespace(raw);
+    if (!text || isTocLeaderLine(text)) return;
+    // Each schedule numbers its paragraphs from 1 again.
+    if (/^(?:Schedule|SCHEDULE|Exhibit|EXHIBIT|Annexe?|ANNEXE?|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+[\dA-Z]+(?:\s*[-:.(\u2013\u2014]|$)/.test(text)) {
+      part(openings);
+      openings = [];
+      return;
+    }
+    const number = leadingNumberOf(text);
+    // "(1) ACME LIMITED" names a party or an item. Clauses are not numbered so.
+    if (!number || /^\(\d+[A-Z]*\)/.test(text)) return;
+    const top = parseInt(number, 10);
+    if (/[.A-Z]/.test(number)) return void openings.push({ at, top, weight: 4 });
+    if (block.kind === 'heading') return void openings.push({ at, top, weight: 5 });
+    const below = texts.slice(at + 1, at + 8).find((next, n) => next.trim() && blocks[at + 1 + n]!.kind !== 'running');
+    const title = isNumberedTitle(text) && below !== undefined && simple(below) !== top + 1;
+    openings.push({ at, top, weight: title ? 3 : 1 });
+  });
+  part(openings);
+  return chosen;
+}
+
+/**
+ * Annotate every block with a human-readable `clauseLabel`.
+ */
+export function annotateClauseLabels(blocks: IntelBlock[]): IntelBlock[] {
   const projections = blocks.map(projectBlockText);
-  const modified = versionTexts(projections, 'mod');
+  const startersOf = (side: 'orig' | 'mod'): (string | undefined)[] => {
+    const texts = versionTexts(projections, side);
+    const opens = clauseOpenings(texts, blocks);
+    return texts.map((text, i) => {
+      const isHeading = blocks[i]!.kind === 'heading';
+      if (!text.trim()) return undefined;
+      const label = extractClauseStarterLabel(text, isHeading || (opens.has(i) && isNumberedTitle(text)));
+      if (label) return label;
+      const number = leadingNumberOf(squashWhitespace(text));
+      return number && (opens.has(i) || number.includes('.')) ? `Section ${number}` : undefined;
+    });
+  };
+  const original = startersOf('orig');
+  const modified = startersOf('mod');
+  let active = 'Preamble';
+  // The clause that went, for the paragraphs that went with it.
+  let gone: string | undefined;
 
   return blocks.map((block, i) => {
     const proj = projections[i]!;
-    const modTrim = modified[i]!.trim();
-    const origTrim = proj.originalText.trim();
-
+    const modTrim = proj.modifiedText.trim();
     if (block.kind === 'footnote') {
-      const m = LEADING_FOOTNOTE_NUM_RE.exec(modTrim || origTrim);
-      const label = m ? `Footnote ${m[1]}` : 'Footnotes';
-      return { ...block, clauseLabel: label };
+      const m = LEADING_FOOTNOTE_NUM_RE.exec(modTrim || proj.originalText.trim());
+      return { ...block, clauseLabel: m ? `Footnote ${m[1]}` : 'Footnotes' };
     }
-
-    const isFullyDeleted = modTrim.length === 0 && origTrim.length > 0;
-    const isHeading = block.kind === 'heading';
-
-    if (isFullyDeleted) {
-      const before = reached;
-      const deletedLabel = starterOf(origTrim, isHeading);
-      reached = before; // the clause after it takes its number
-      return { ...block, clauseLabel: deletedLabel ?? activeLabel };
+    if (block.kind === 'running') return { ...block, clauseLabel: 'Header or footer' };
+    if (!modTrim && proj.originalText.trim()) {
+      gone = original[i] ?? gone;
+      return { ...block, clauseLabel: gone ?? active };
     }
-
-    const starter = starterOf(modTrim, isHeading);
-    if (starter) {
-      activeLabel = starter;
+    if (modified[i]) {
+      active = modified[i];
+      gone = undefined;
     }
-
-    return { ...block, clauseLabel: activeLabel };
+    return { ...block, clauseLabel: active };
   });
 }
 

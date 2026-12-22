@@ -1191,6 +1191,9 @@ function jumpTo(part: HTMLElement, stop: number | undefined): void {
     steering = false;
     if (pageScrolls()) window.scrollTo({ top: part.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3 });
     else viewer.scrollTo({ top: part.getBoundingClientRect().top - viewer.getBoundingClientRect().top + viewer.scrollTop - viewer.clientHeight / 3 });
+    // One place is shown at a time.
+    ringed = false;
+    renderRing();
     for (const old of Array.from(contentOf(doc).querySelectorAll('.rl-here'))) old.classList.remove('rl-here');
     part.classList.add('rl-here');
     window.clearTimeout(placeShown);

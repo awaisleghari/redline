@@ -262,7 +262,7 @@ describe('Code Review Regression Tests (Critical + Important)', () => {
     expect(legacy?.usages).toHaveLength(1);
 
     const report = analyzeLegalInsights({ blocks });
-    expect(report.digest.fullPlainText).toContain('used in 1 other clause');
+    expect(report.digest.fullPlainText).toContain('used in 1 other place');
   });
 
   it('IMPORTANT #8: cross-refs avoid false shift warnings when two clauses share the same generic title', () => {

@@ -80,7 +80,7 @@ One thing the Insights view found: a figure, a defined term or a reference.
 - **Pressed.** Goes to its place in the redline, in the Page view. A change gets its ring; a clause that did not change is shaded for a moment (`.rl-here`).
 - **Wrong.** “Definition deleted” with uses left, and “Not found”, are `--rl-del`; “Renumbered” is `--rl-fmt`. Always with the word, never the colour alone.
 - **Off.** Where its place on the page was not found, the row says so and cannot be pressed.
-- **More.** “Used in 3 other clauses” unfolds the clauses under it, as rows of the same kind.
+- **More.** “Used in 3 other places” unfolds the places under it, as rows of the same kind.
 - **Nothing, working, failed.** One sentence in `--rl-soft` in place of the rows.
 
 On a phone the clause and page stand above the finding.
@@ -490,7 +490,7 @@ The room and Side by side always show the whole redline as text. “Changed page
 
 The last view used is remembered in the browser (`redline.view`), like the format and the paper. Insights is not: it is a look at one comparison, and a new comparison opens on the redline.
 
-Pressing a change in the list while Insights is open goes to the Page view. J and K wait until then.
+Pressing a change in the list while Insights is open, or J or K, goes to that change in the Page view. A finding opens in the text of the redline, so “Original pages” is switched back to the flowing redline.
 
 ### Docs
 

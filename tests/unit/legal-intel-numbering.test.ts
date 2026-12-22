@@ -3,7 +3,7 @@
  * must never be called broken, whichever way was used.
  */
 import { describe, expect, it } from 'vitest';
-import { analyzeLegalInsights, type IntelBlock } from '../../src/producer/legal-intel';
+import { analyzeLegalInsights, formatFiguresDigestPlainText, type IntelBlock } from '../../src/producer/legal-intel';
 
 type Row = string | { heading: string } | { was: string; now: string };
 const blocks = (rows: Row[]): IntelBlock[] =>
@@ -52,5 +52,50 @@ describe('references to clauses, however they are numbered', () => {
       blocks: blocks(['1. Definitions', 'Words have their usual meaning.', '2. Payment', 'The fee is as follows.', '1. First, the deposit.', { was: 'The fee is $50.', now: 'The fee is $60.' }, '30 June 2027', { was: '$5', now: '$6' }]),
     });
     expect(report.figures.map((one) => one.clauseLabel)).toEqual(['Section 2 — Payment', 'Section 2 — Payment']);
+  });
+});
+
+describe('what an ordinary contract holds that is easily misread', () => {
+  const fee = (n: number): Row => ({ was: `The fee for part ${n} is $${n}00.`, now: `The fee for part ${n} is $${n}50.` });
+  const labels = (rows: Row[], kinds: Record<number, IntelBlock['kind']> = {}): string[] =>
+    analyzeLegalInsights({ blocks: blocks(rows).map((block, i) => ({ ...block, kind: kinds[i] ?? block.kind })) }).figures.filter((one) => one.after).map((one) => one.clauseLabel);
+
+  it('labels a clause rightly after parties, inner lists, page numbers, an unused clause and a gap', () => {
+    expect(labels(['(1) ACME LIMITED of London; and', '(2) BETA LIMITED of Leeds.', '1. Definitions', fee(1), '2. Payment', fee(2), '3. Term', fee(3)])).toEqual(['Section 1 — Definitions', 'Section 2 — Payment', 'Section 3 — Term']);
+    expect(labels(['1. Services', 'The Provider supplies:', '1. Hosting', '2. Support', '3. Training', '2. Payment', fee(2), '3. Term', fee(3), '4. Liability', fee(4)])).toEqual(['Section 2 — Payment', 'Section 3 — Term', 'Section 4 — Liability']);
+    expect(labels(['1. Definitions', fee(1), '2. Payment', fee(2), '3. [Not used]', '4. Liability', fee(4), '10. Term', fee(5)])).toEqual(['Section 1 — Definitions', 'Section 2 — Payment', 'Section 4 — Liability', 'Section 10 — Term']);
+    // The numbers 3 and 5 stand at the foot of a page.
+    expect(labels(['1. Definitions', '2', fee(1), '3', '2. Payment', fee(2)], { 1: 'running', 3: 'running' })).toEqual(['Section 1 — Definitions', 'Section 2 — Payment']);
+    // A list in the last clause has higher numbers than the clause.
+    expect(labels(['1. Services', 'Words.', '2. General', 'The parties agree:', '1. to act fairly;', '2. to keep records;', '3. The third thing.', '4. The fourth thing.', fee(9)])).toEqual(['Section 2 — General']);
+  });
+
+  it('labels what went with the clause it went from', () => {
+    const report = analyzeLegalInsights({ blocks: blocks(['1. Payment', 'Words.', { was: '2. Deposit', now: '' }, { was: 'The deposit is $500.', now: '' }, { was: '3. Term', now: '2. Term' }, fee(3)]) });
+    expect(report.figures.map((one) => one.clauseLabel)).toEqual(['Section 2 — Deposit', 'Section 2 — Term']);
+  });
+
+  it('never calls these right references broken', () => {
+    for (const [there, reference] of [
+      ['2A. Data Protection', 'clause 2A'], ['Schedule 1A', 'Schedule 1A'], ['Schedule 1 (Service Levels)', 'Schedule 1'], ['3. [Not used]', 'clause 3'], ['1. payment', 'clause 1'],
+    ]) expect(found([there!, 'Words.', `This is subject to ${reference}.`]), reference).toEqual([]);
+    expect(found(['1. Payment', 'a) in pounds; and', 'b) without set-off.', 'See clause 1(b).'])).toEqual([]);
+    expect(found(['1. Payment', 'a. in pounds; and', 'b. without set-off.', 'See clause 1(b).'])).toEqual([]);
+    expect(found(['1. Payment', '1.1 The Buyer shall', '(a) (i) pay; and', '(ii) confirm.', 'See clause 1.1(i) and clause 1.1(a).'])).toEqual([]);
+    // Its clause is there and no sub-clause was seen at all: nothing can be said.
+    expect(found(['1. Payment', 'The Buyer pays.', 'See clause 1(b).'])).toEqual([]);
+  });
+
+  it('does not take a figure or a law for a clause', () => {
+    const start = ['1. Data', 'Words.', '2. Term', 'Words.'];
+    expect(found([...start, 'It ends under clause 1 and 30 days after notice, or under clause 2, 10 Business Days later, or clause 1 and 5% more.'])).toEqual([]);
+    expect(found([...start, 'Article 28 GDPR, Article 6(1)(f) of the GDPR, section 172 Companies Act 2006, section 1 of the Contracts (Rights of Third Parties) Act 1999 and Section 409A of the Code apply.'])).toEqual([]);
+    expect(found([...start, 'See clauses 1, 2 and 9.'])).toEqual(['No Clause 9 was found in the modified document.']);
+  });
+
+  it('gives no page where none is known', () => {
+    const report = analyzeLegalInsights({ blocks: blocks(['1. Payment', fee(1)]) });
+    report.figures[0]!.page = 0;
+    expect(formatFiguresDigestPlainText(report)).toContain('Section 1 — Payment: $100 → $150');
   });
 });

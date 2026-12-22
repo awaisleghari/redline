@@ -527,6 +527,8 @@ function groupBlocksToFlowItems(
 
   for (const block of blocks) {
     const built = buildBlockElement(block, isFootnote, layout, nextStop, stopHints, onInspect);
+    // Insights finds its way back to a paragraph by this name (legal-insights-adapter.ts).
+    built.el.dataset.block = `${isFootnote ? 'footnote' : 'body'}-${block.id}`;
     if (block.kind === 'TableRow' && !isFootnote) {
       if (!activeRows) activeRows = [];
       activeRows.push({ tr: built.el as HTMLTableRowElement, hasChange: built.hasChange });

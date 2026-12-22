@@ -1,6 +1,6 @@
 /** Browser tests of the Insights view: what it lists, going from a finding to its place in the redline, and copying. */
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { Document, HeadingLevel, LevelFormat, Packer, Paragraph } from 'docx';
+import { Document, Footer, HeadingLevel, LevelFormat, Packer, PageNumber, Paragraph, TextRun } from 'docx';
 import { ORIGINAL, MODIFIED, asPdf, asWord } from '../fixtures/insights';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -62,7 +62,7 @@ for (const kinds of [['word', 'word'], ['pdf', 'pdf'], ['word', 'pdf'], ['pdf', 
     await expect(list).toHaveCount(3);
     const gone = list.filter({ hasText: '“Key Person”' }).first();
     await expect(gone).toContainText('Definition deleted');
-    await gone.getByRole('button', { name: /^Still used in \d clauses?$/ }).click();
+    await gone.getByRole('button', { name: /^Still used in \d places?$/ }).click();
     const usage = gone.locator('.rl-uses .rl-find', { hasText: 'keep the Key Person on the project' });
     await usage.click();
     // A clause that did not change: it is shown for a moment.
@@ -121,6 +121,50 @@ test('clauses that Word numbers itself are found: only the reference that leads 
   await page.locator('#insights-refs').click();
   await expect(page.locator('#insights-list > li')).toHaveCount(1);
   await expect(page.locator('#insights-list')).toContainText('No Clause 9 was found');
+});
+
+for (const kind of ['word', 'pdf'] as Kind[]) {
+  test(`${kind}: the same sentence in three clauses is three findings, each with its own page and place`, { tag: '@browser-only' }, async ({ page }) => {
+    const filler = Array.from({ length: 14 }, (_, i) => `Point ${'abcdefghijklmn'[i]} is recorded here so that this clause fills a page of its own, and nothing in it touches the remainder of this Agreement or the advice that each party has taken before signing it.`);
+    const contract = (hall: string): string[] => ['AGREEMENT', '1. Place', `The parties meet in the ${hall} hall.`, ...['2. Payment', '3. Term', '4. Liability'].flatMap((title) => [title, 'This clause is subject to Schedule 9.', ...filler])];
+    await compare(page, await fileOf(kind, contract('large')), await fileOf(kind, contract('small')), [kind, kind]);
+    await page.locator('#view-insights').click();
+    await page.locator('#insights-refs').click();
+    const rows = page.locator('#insights-list > li > .rl-find');
+    await expect(rows).toHaveCount(3);
+    await expect(rows.locator('.rl-findclause')).toHaveText(['Section 2 — Payment', 'Section 3 — Term', 'Section 4 — Liability']);
+    const pages = await rows.locator('.rl-findpage').allTextContents();
+    expect(new Set(pages).size).toBeGreaterThan(1);
+    for (let i = 0; i < 3; i++) {
+      await page.locator('#view-insights').click();
+      await rows.nth(i).click();
+      const at = await page.locator('#doc').evaluate((host) => {
+        const all = Array.from(host.shadowRoot!.querySelectorAll<HTMLElement>('.page-box p, .page-box h2')).filter((one) => one.textContent!.includes('subject to Schedule 9'));
+        const here = host.shadowRoot!.querySelector<HTMLElement>('.rl-here')!;
+        return [all.indexOf(here), here.closest<HTMLElement>('.page-box')!.dataset.page];
+      });
+      expect(at).toEqual([i, pages[i]!.replace('Page ', '')]);
+      expect((await marked(page, 'rl-cur')).length).toBe(0);
+    }
+  });
+}
+
+test('page numbers at the foot of the pages are not clauses, and a paragraph that runs over a page is read whole', { tag: '@browser-only' }, async ({ page }) => {
+  const long = Array.from({ length: 170 }, (_, i) => `the matter of item ${'abcdefghijklmnopqrstuvwxyz'[i % 26]}`).join(', ');
+  const contract = async (fee: string): Promise<Uint8Array> => new Uint8Array(await Packer.toBuffer(new Document({
+    sections: [{
+      footers: { default: new Footer({ children: [new Paragraph({ children: [new TextRun({ children: [PageNumber.CURRENT] })] })] }) },
+      children: ['1. Definitions', `“Fee” means the ${fee === '$500' ? 'sum' : 'amount'} in clause 2.`, ...Array.from({ length: 6 }, () => `The Fee covers ${long}, and what else the Fee is for.`), '2. Payment', `The Fee is ${fee}.`].map((text) => new Paragraph(text)),
+    }],
+  })));
+  await compare(page, await contract('$500'), await contract('$600'));
+  await page.locator('#view-insights').click();
+  await expect(row(page, '$600').locator('.rl-findclause')).toHaveText('Section 2 — Payment');
+  const split = await page.locator('#doc').evaluate((host) => host.shadowRoot!.querySelectorAll('.page-box p[data-fragment-index]:not([data-fragment-index="0"])').length);
+  expect(split).toBeGreaterThan(0);
+  // Six paragraphs that name it at both ends, and the clause that sets it.
+  await page.locator('#insights-terms').click();
+  await expect(page.locator('.rl-findmore')).toHaveText('Used in 7 other places');
 });
 
 test('nothing found is said in words; a new comparison starts afresh, on the view of the redline', { tag: '@browser-only' }, async ({ page }) => {

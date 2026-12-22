@@ -111,12 +111,16 @@ function titleFingerprintOf(rest: string): string {
   return cleaned.split(' ').filter((w) => w.length > 1).slice(0, 5).join(' ');
 }
 
+/** "Schedule 1A", "Exhibit B (Form of Notice)": a paragraph that begins with the name of a part and is not a sentence about it. */
+const NAMED_PART_RE = /^\s*(Article|Section|Clause|Schedule|Exhibit|Annexe?|Appendix|Attachment)\s+(\d+(?:\.\d+)*[A-Z]?|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*)(?![\w])(?!\s+[a-z])/i;
+
 const TARGET_KEYWORD_RE =
   /^\s*(Article|ARTICLE|Section|SECTION|Clause|CLAUSE|Schedule|SCHEDULE|Exhibit|EXHIBIT|Annex|ANNEX|Annexe|ANNEXE|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+(\d+(?:\.\d+)*|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*)(?:\s*[(]([a-zA-Z0-9]+)[)])?(?:\s*[:.\-\u2013\u2014]?\s*(.*))?$/;
 
-const TARGET_NUMERIC_RE = /^\s*(\d+(?:\.\d+){1,4})\.?(?:\s+(.*)|\s*)$/;
-const TARGET_SIMPLE_NUM_HEADING_RE = /^\s*(\d{1,3})\.\s+(.*)$/;
-const INLINE_SUBCLAUSE_RE = /(?:^|[\s.;:])\(([a-zA-Z0-9]{1,3})\)\s+/g;
+const TARGET_NUMERIC_RE = /^\s*(\d+[A-Z]?(?:\.\d+[A-Z]?){1,4})\.?(?:\s+(.*)|\s*)$/;
+const TARGET_SIMPLE_NUM_HEADING_RE = /^\s*(\d{1,3}[A-Z]?)\.\s+(.*)$/;
+// "(a) ", and at the start of a paragraph also "a) " and "a. ".
+const INLINE_SUBCLAUSE_RE = /(?:^|[\s.;:])\(([a-zA-Z0-9]{1,3})\)(?=\s)|^\s*([a-z]|[ivx]{1,4})[.)](?=\s)/g;
 
 function extractTargetFromBlock(
   block: IntelBlock,
@@ -188,7 +192,7 @@ interface TargetInventory {
   targets: Map<string, TargetRecord>;
   baseTargets: Map<string, TargetRecord>;
   subclausesByBase: Map<string, Set<string>>;
-  /** Every number a paragraph begins with, and the clauses above it ("7.1" means that there is a 7). */
+  /** Every number or name a paragraph begins with, and the clauses above it ("7.1" means that there is a 7). */
   numbers: Set<string>;
 }
 
@@ -202,13 +206,26 @@ function targetOf(ref: ParsedRef, inv: TargetInventory): TargetRecord | undefine
   return bare?.bare ? bare : undefined;
 }
 
+/** (a) and (b) are counted one way, (i) and (ii) another, (1) and (2) a third. */
+const countedAs = (sub: string): string => (/^\d+$/.test(sub) ? 'number' : /^[ivx]+$/.test(sub) ? 'roman' : 'letter');
+
 /** To call a reference broken is a serious thing to say, so any sign that its clause is there is enough. */
-function pointsSomewhere(ref: ParsedRef, inv: TargetInventory): boolean {
+function clauseIsThere(ref: ParsedRef, inv: TargetInventory): boolean {
+  return !!targetOf(ref, inv) || inv.numbers.has(ref.baseKey) || (isClauseKind(ref.kind) && inv.numbers.has(ref.number));
+}
+function subclauseIsThere(ref: ParsedRef, inv: TargetInventory): boolean {
+  const sub = ref.subclause!.toLowerCase();
   const target = targetOf(ref, inv);
-  if (target && ref.subclause) {
-    return inv.targets.has(ref.key) || (inv.subclausesByBase.get(target.baseKey)?.has(ref.subclause.toLowerCase()) ?? false);
-  }
-  return !!target || (isClauseKind(ref.kind) && inv.numbers.has(ref.number));
+  return inv.targets.has(ref.key) || (!!target && (inv.subclausesByBase.get(target.baseKey)?.has(sub) ?? false));
+}
+/** Its sub-clause is missed only if it was there before, or if its clause has others that are counted the same way. */
+function isMissing(ref: ParsedRef, orig: TargetInventory, mod: TargetInventory): boolean {
+  if (!clauseIsThere(ref, mod)) return true;
+  if (!ref.subclause || subclauseIsThere(ref, mod)) return false;
+  const sub = ref.subclause.toLowerCase();
+  const target = targetOf(ref, mod);
+  const others = [...((target && mod.subclausesByBase.get(target.baseKey)) ?? [])];
+  return subclauseIsThere(ref, orig) || others.some((other) => countedAs(other) === countedAs(sub));
 }
 
 function buildInventory(blocks: IntelBlock[], projections: BlockProjection[], side: 'orig' | 'mod'): TargetInventory {
@@ -221,15 +238,20 @@ function buildInventory(blocks: IntelBlock[], projections: BlockProjection[], si
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    if (block.kind === 'footnote') continue;
+    if (block.kind === 'footnote' || block.kind === 'running') continue;
     const text = texts[i]!;
     if (!text.trim()) continue;
 
     const begins = leadingNumberOf(squashWhitespace(text));
     if (begins && !isTocLeaderLine(text)) {
       const parts = begins.split('.');
-      parts.forEach((_, n) => numbers.add(parts.slice(0, n + 1).join('.')));
+      parts.forEach((_, n) => {
+        const above = parts.slice(0, n + 1).join('.').toLowerCase();
+        numbers.add(above).add(above.replace(/[a-z]+$/, ''));
+      });
     }
+    const named = isTocLeaderLine(text) ? null : NAMED_PART_RE.exec(text);
+    if (named) numbers.add(makeTargetKey(normalizeKind(named[1]!), named[2]!).baseKey);
 
     const target = extractTargetFromBlock(block, text);
     if (target) {
@@ -250,7 +272,7 @@ function buildInventory(blocks: IntelBlock[], projections: BlockProjection[], si
           set = new Set<string>();
           subclausesByBase.set(currentBaseKey, set);
         }
-        set.add(m[1]!.toLowerCase());
+        set.add((m[1] ?? m[2])!.toLowerCase());
       }
     }
   }
@@ -273,6 +295,12 @@ const EXTERNAL_QUALIFIER_CAP_RE =
   /^\s*(?:of\s+the\s+(?!this\b)[A-Z][A-Za-z0-9.&'-]*|of\s+(?:the\s+)?(?:Internal\s+Revenue\s+Code|Code|Act|Statute|Regulation|Regulations|Directive|Treaty|Charter|Constitution|Credit\s+Agreement|Loan\s+Agreement|Indenture|Purchase\s+Agreement|Master\s+Agreement|Bylaws|By-Laws)|pursuant\s+to\s+the\s+[A-Z])/;
 const EXTERNAL_QUALIFIER_LOWER_RE =
   /^\s*(?:of\s+the\s+(?:internal\s+revenue|securities|exchange|bankruptcy|tax|civil|criminal|federal|state|provincial|local|general\s+corporate|uniform\s+commercial)\b|du\s+(?:code|r[eè]glement|loi|statut|trait[eé]|contrat)|de\s+la\s+(?:loi|charte|constitution|directive))/i;
+
+const FIGURE_AHEAD_RE = /^\s*(?:\([\w\s]+\)\s*)?(?:%|per\s?cent|(?:(?:calendar|clear|full|consecutive|business|working|banking)\s+)*(?:day|week|month|quarter|year|hour|minute)s?\b|(?:January|February|March|April|May|June|July|August|September|October|November|December)\b)/i;
+
+/** A law or rule named straight after the number, with or without "of the": "section 172 Companies Act 2006", "Article 28 GDPR". */
+const NAMED_LAW_RE =
+  /^,?\s*(?:of\s+)?(?:the\s+)?(?:(?:[A-Z][\w&'\u2019.-]*|\([^)]{1,30}\)|and|of|for|on|in|to),?\s+){0,10}(?:Act|Acts|Code|Regulations?|Directive|Rules|Order|Ordinance|Statute|Treaty|Convention|Constitution|GDPR|TFEU|TEU|TUPE|CCPA|HIPAA|ERISA|MAR)\b/;
 
 const INTERNAL_QUALIFIER_RE = /^\s*(?:of\s+this\s+(?:Agreement|Contract|Deed|Lease|Plan|Schedule|Exhibit|Annex|Amendment)|hereof|hereto|herein|above|below|du\s+pr[eé]sent\s+(?:Contrat|Accord))/i;
 
@@ -303,10 +331,11 @@ function scanReferences(text: string): ParsedRef[] {
     const keywordRaw = m[1]!;
     const kind = normalizeKind(keywordRaw);
     const matchEnd = m.index + m[0].length;
-    const after = text.slice(matchEnd, matchEnd + 80);
+    // "Article 6(1)(f) of the GDPR": what follows the last bracket tells.
+    const after = text.slice(matchEnd, matchEnd + 140).replace(/^(?:\s?\([a-zA-Z0-9]{1,4}\))+/, '');
 
     // Exclude external statute/agreement references, unless explicitly "of this Agreement" / "hereof".
-    const isExternal = EXTERNAL_QUALIFIER_CAP_RE.test(after) || EXTERNAL_QUALIFIER_LOWER_RE.test(after);
+    const isExternal = NAMED_LAW_RE.test(after) || EXTERNAL_QUALIFIER_CAP_RE.test(after) || EXTERNAL_QUALIFIER_LOWER_RE.test(after);
     if (!INTERNAL_QUALIFIER_RE.test(after) && isExternal) {
       continue;
     }
@@ -347,6 +376,8 @@ function scanReferences(text: string): ParsedRef[] {
           const itemSub = item[2];
           if (!isValidRefNumber(kind, itemNum)) continue;
           const itemEnd = item.index + item[0].length;
+          // "clause 1 and 30 days after", "clause 2, 10 Business Days", "clause 3 and 5%": a figure, not a clause.
+          if (FIGURE_AHEAD_RE.test(text.slice(tailStart + itemEnd)) || /^(?:19|20)\d\d$/.test(itemNum)) break;
           if (itemEnd < tail.length && /[A-Za-z0-9]/.test(tail[itemEnd]!)) continue;
           const ids = makeTargetKey(kind, itemNum, itemSub);
           refs.push({
@@ -440,13 +471,13 @@ export function auditCrossReferences(
 
     const refs = scanReferences(text);
     for (const ref of refs) {
-      const targetExists = pointsSomewhere(ref, modInv);
+      const targetExists = !isMissing(ref, origInv, modInv);
 
       const dedupeKey = `${block.index}:${ref.key}`;
       if (seenIssueKeys.has(dedupeKey)) continue;
 
       if (!targetExists) {
-        const existedInOrig = pointsSomewhere(ref, origInv);
+        const existedInOrig = clauseIsThere(ref, origInv) && (!ref.subclause || !clauseIsThere(ref, modInv) || subclauseIsThere(ref, origInv));
         const reason = existedInOrig
           ? `${ref.display} was deleted in this turn.`
           : `No ${ref.display} was found in the modified document.`;
@@ -529,6 +560,7 @@ export function auditCrossReferences(
         targetKey: `field:${field.targetName || field.kind}`,
         severity: 'error',
         reasonKind: 'word_field_error',
+        printsError: field.hasCachedError,
         reason,
         clauseLabel:
           matchedBlock?.clauseLabel ??

@@ -20,7 +20,8 @@ export interface IntelSpan {
   isOldNumber?: boolean;
 }
 
-export type IntelBlockKind = 'heading' | 'paragraph' | 'table_row' | 'footnote';
+/** `running`: a header or footer, which is on the page but in no clause. */
+export type IntelBlockKind = 'heading' | 'paragraph' | 'table_row' | 'footnote' | 'running';
 
 export interface IntelBlock {
   /** Zero-based index within `LegalInsightsDoc.blocks`. */
@@ -30,6 +31,8 @@ export interface IntelBlock {
   page: number;
   /** Ordered runs composing this block. */
   spans: IntelSpan[];
+  /** Which block of the PDF comparison it was made from (`data-block` in the flowing view). */
+  sourceBlock?: string;
   /** Nearest preceding heading or clause label, filled by `annotateClauseLabels`. */
   clauseLabel?: string;
 }
@@ -124,6 +127,8 @@ export interface CrossRefIssue {
   targetKey: string;
   severity: CrossRefSeverity;
   reasonKind: CrossRefReasonKind;
+  /** For a Word field: Word itself prints an error in the place of the reference. */
+  printsError?: boolean;
   reason: string;
   clauseLabel: string;
   page: number;

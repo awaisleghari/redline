@@ -6,7 +6,6 @@
  * the browser, sends nothing anywhere and keeps nothing.
  */
 import type { CrossRefIssue, DefinedTermRipple, FigureCategory, FigureChange, JumpTarget, LegalInsightsDoc, LegalInsightsReport } from '../producer/legal-intel';
-import { indexBlocks, locate, pageOf, type PlacedBlock } from './insights-places';
 
 type Kind = 'figures' | 'terms' | 'refs';
 const KINDS = ['figures', 'terms', 'refs'] as const;
@@ -87,9 +86,10 @@ export class Insights {
       window.clearTimeout(this.waiting);
       try {
         const [adapter, engine] = await Promise.all([import('./legal-insights-adapter'), import('../producer/legal-intel')]);
-        const report = engine.analyzeLegalInsights(await read(adapter));
+        const doc = await read(adapter);
+        const report = engine.analyzeLegalInsights(doc);
         if (round !== this.round) return;
-        this.place(report, indexBlocks(root), (target) => adapter.findJumpElement(root, target));
+        this.place(report, (target) => adapter.placeOf(root, doc, target));
         report.digest = {
           figuresPlainText: engine.formatFiguresDigestPlainText(report),
           figuresMarkdown: engine.formatFiguresDigestMarkdown(report),
@@ -113,24 +113,23 @@ export class Insights {
   }
 
   /**
-   * Find each finding in the redline on the screen, and take its page number from there: the rules know the page of an
-   * unchanged clause of a PDF only in the PDF itself, and the pages of the redline are numbered otherwise.
+   * Find the place of each finding in the redline on the screen, and take its page number from there: the rules know
+   * the page of an unchanged clause of a PDF only in the PDF itself, and the pages of the redline are numbered otherwise.
    */
-  private place(report: LegalInsightsReport, blocks: PlacedBlock[], guess: (target: JumpTarget) => HTMLElement | null): void {
-    const put = (target: JumpTarget, words: string, page: (n: number) => void): void => {
-      const part = locate(blocks, target, words) ?? (target.stopId !== undefined ? guess(target) : null);
-      if (!part) return;
-      this.places.set(target, part);
-      const n = pageOf(part);
-      if (n) page(n);
-    };
+  private place(report: LegalInsightsReport, find: (target: JumpTarget) => HTMLElement | undefined): void {
     this.places = new Map();
-    for (const one of report.figures) put(one.jump, one.contextSnippet, (n) => (one.page = n));
+    const put = (target: JumpTarget): number => {
+      const part = find(target);
+      const page = Number(part?.closest<HTMLElement>('.page-box')?.dataset.page) || 0;
+      if (part && page) this.places.set(target, part);
+      return page;
+    };
+    for (const one of report.figures) one.page = put(one.jump);
     for (const one of report.definedTerms) {
-      put(one.definitionJump, one.afterSnippet || one.beforeSnippet, (n) => (one.definitionPage = n));
-      for (const usage of one.usages) put(usage.jump, usage.snippet, (n) => (usage.page = n));
+      one.definitionPage = put(one.definitionJump);
+      for (const usage of one.usages) usage.page = put(usage.jump);
     }
-    for (const one of report.crossRefs) put(one.jump, one.contextSnippet, (n) => (one.page = n));
+    for (const one of report.crossRefs) one.page = put(one.jump);
   }
 
   private async copy(which: 'figuresPlainText' | 'fullPlainText', done: string): Promise<void> {
@@ -224,13 +223,13 @@ export class Insights {
     const item = make('li', '', this.row(one.definitionJump, one.definitionClauseLabel, one.definitionPage, ...what));
     const n = one.usages.length;
     if (!n) {
-      item.append(make('p', 'rl-findnone', 'Not used in any other clause.'));
+      item.append(make('p', 'rl-findnone', 'Not used anywhere else.'));
       return item;
     }
     const uses = make('ul', 'rl-uses');
     uses.id = `uses-${one.id}`;
     const fill = (): void => uses.replaceChildren(...one.usages.map((usage) => make('li', '', this.row(usage.jump, usage.clauseLabel, usage.page, make('span', 'rl-findcontext', usage.snippet)))));
-    const more = make('button', 'rl-ghost rl-btn rl-findmore', one.status === 'deleted' ? `Still used in ${counted(n, 'clause')}` : `Used in ${counted(n, 'other clause')}`);
+    const more = make('button', 'rl-ghost rl-btn rl-findmore', one.status === 'deleted' ? `Still used in ${counted(n, 'place')}` : `Used in ${counted(n, 'other place')}`);
     more.insertAdjacentHTML('beforeend', '<svg class="rl-chev" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.25 7 8.75l3.5-3.5"></path></svg>');
     more.type = 'button';
     more.setAttribute('aria-controls', uses.id);
@@ -251,7 +250,7 @@ export class Insights {
   }
 
   private ref(one: CrossRefIssue): HTMLElement {
-    const sort = make('span', 'rl-findsort', one.reasonKind === 'word_field_error' ? 'Word shows an error here' : SEVERITY[one.severity]);
+    const sort = make('span', 'rl-findsort', one.printsError ? 'Word shows an error here' : one.reasonKind === 'word_field_error' ? 'Its bookmark is missing' : SEVERITY[one.severity]);
     sort.dataset.severity = one.severity;
     return make('li', '', this.row(one.jump, one.clauseLabel, one.page, make('span', 'rl-findname', one.referenceText), sort, make('span', 'rl-findreason', one.reason), make('span', 'rl-findcontext', one.contextSnippet)));
   }

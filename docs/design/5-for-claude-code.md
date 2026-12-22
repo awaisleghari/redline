@@ -18,7 +18,7 @@ The kit's tests of the document start in the Page view, so they could not see wh
 - A page the room could not paint (it was not laid out at that moment) is painted when the reader is back: `paint` returns false, `resume()` tries again.
 
 - The note “¶ break removed” is the redline's own; the panel no longer takes it for words of the clause.
-- A fourth view, Insights (`insights.ts`, `insights-places.ts`), on the engine of [pull request 61](https://github.com/awaisleghari/redline/pull/61). `insights.spec.ts` guards it.
+- A fourth view, Insights (`insights.ts`, `legal-insights-adapter.ts`), on the engine of [pull request 61](https://github.com/awaisleghari/redline/pull/61). `insights.spec.ts` guards it.
 
 The base is commit `f8e5780` of `awaisleghari/redline`. `code/` holds complete files under their repository paths. `redline-design.patch` is the same change as one Git patch.
 
