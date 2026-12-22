@@ -76,6 +76,7 @@ export class Room {
   private lean = { x: 0, y: 0 };
   private hovered = 0;
   private held: { x: number; yaw: number; page: number; moved: boolean } | undefined;
+  private openedAt = -Infinity;
   private frame = 0;
   private last = 0;
   private awake = true;
@@ -171,7 +172,8 @@ export class Room {
     if (this.at && this.at !== n) this.enlarge(this.at, false);
     if (!n) {
       if (this.at) {
-        this.to.yaw = this.angle(this.at);
+        // A short wall is seen whole from the middle: it turns back there, or its far end would be left out of sight.
+        this.to.yaw = this.whole ? 0 : this.angle(this.at);
         this.turned = 0;
       }
       this.at = 0;
@@ -184,6 +186,7 @@ export class Room {
     if (n !== this.at) {
       this.hover(0);
       this.enlarge(n, true);
+      this.openedAt = performance.now();
     }
     this.at = n;
     this.turned = 0;
@@ -197,7 +200,7 @@ export class Room {
   /** Face a page without opening it, and lift it off the wall. */
   turnTo(n: number): void {
     this.turned = 0;
-    if (n) this.to.yaw = this.nearest(this.now.yaw, this.angle(n));
+    if (n && !this.whole) this.to.yaw = this.nearest(this.now.yaw, this.angle(n));
     this.hover(n, false);
     this.wake();
   }
@@ -230,6 +233,11 @@ export class Room {
   }
 
   // ---------- where things are ----------
+
+  /** The wall is short enough for every page to be in sight at once. There is nothing to turn to. */
+  get whole(): boolean {
+    return !this.shape.round && ((this.shape.columns - 1) / 2) * this.shape.step <= 53;
+  }
 
   private rowOf = (n: number): number => Math.floor((n - 1) / this.shape.columns);
   private angle = (n: number): number => (((n - 1) % this.shape.columns) - (this.shape.columns - 1) / 2) * this.shape.step;
@@ -373,7 +381,7 @@ export class Room {
     const drifting = !still && !this.at && !this.held && this.options.drift !== false && this.shape.round;
     if (drifting) this.turned += dt * 0.55;
     const ease = still ? 0 : this.at ? 0.12 : 1;
-    const goal: Pose = { ...this.to, yaw: this.to.yaw + (this.at ? 0 : this.turned) + this.lean.x * 9 * ease, pitch: this.to.pitch - this.lean.y * 3.5 * ease };
+    const goal: Pose = { ...this.to, yaw: this.to.yaw + (this.at ? 0 : this.turned) + this.lean.x * (this.whole ? 2.5 : 9) * ease, pitch: this.to.pitch - this.lean.y * (this.whole ? 1.5 : 3.5) * ease };
     let moving = false;
     for (const key of Object.keys(goal) as Array<keyof Pose>) {
       const d = goal[key] - this.now[key];
@@ -392,15 +400,63 @@ export class Room {
     if (this.hovered && this.hovered !== this.at) this.sheets[this.hovered]!.style.transform = this.place(this.hovered);
     this.hovered = n;
     if (n && n !== this.at) this.sheets[n]!.style.transform = this.place(n, 70);
+    this.sheets.forEach((sheet, i) => sheet?.classList.toggle('is-near', i === n && n !== this.at));
     if (tell) this.options.onHover?.(n);
   }
 
-  private pageUnder = (event: PointerEvent): number => Number((event.target as Element).closest<HTMLElement>('.room-page')?.dataset.page ?? 0);
+  /**
+   * Which page is under the pointer, worked out from where the pages stand. The browser is not asked: a page that lifts
+   * or glides under the pointer would slip away from it, and browsers disagree about what is in front in 3D.
+   * Between two pages the nearer one counts, so nowhere on the wall is dead. With a page open, only what is really there does.
+   */
+  private pageUnder(event: PointerEvent): number {
+    if (!this.stage.contains(event.target as Node)) return 0;
+    const box = this.stage.getBoundingClientRect();
+    const x = event.clientX - box.left - box.width / 2;
+    const y = event.clientY - box.top - box.height / 2;
+    if (this.at && this.covers(this.at, x, y, 0)) return this.at;
+    for (let n = 1; n <= this.pages.count; n++) {
+      if (n !== this.at && !this.sheets[n]!.classList.contains('is-out') && this.covers(n, x, y, this.at ? 0 : 8)) return n;
+    }
+    return 0;
+  }
+
+  /** Is this point of the stage, counted from its middle, on page `n`? The same steps as `place()` and `put()`, in numbers. */
+  private covers(n: number, x: number, y: number, margin: number): boolean {
+    const sheet = this.sheets[n]!;
+    const open = n === this.at;
+    const w = (Number(sheet.dataset.w) || parseFloat(sheet.style.width)) / 2 + margin * 1.5;
+    const h = (Number(sheet.dataset.h) || parseFloat(sheet.style.height)) / 2 + margin;
+    const rank = this.rank(this.rowOf(n));
+    const turn = (degrees: number): [number, number] => [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+    const [tipC, tipS] = turn(open || !rank ? 0 : -Math.sign(rank) * TIP[Math.abs(rank) - 1]!);
+    const [yawC, yawS] = turn(this.now.yaw - this.angle(n));
+    const [pitchC, pitchS] = turn(this.now.pitch);
+    const corners: Array<[number, number]> = [];
+    for (const [u, v] of [[-w, -h], [w, -h], [w, h], [-w, h]] as const) {
+      const deep = v * tipS - this.reach(n);
+      const across = u * yawC + deep * yawS;
+      const away = deep * yawC - u * yawS;
+      const down = v * tipC + this.rowY(this.rowOf(n), this.now.part) + this.now.dy;
+      const near = this.now.back - (down * pitchS + away * pitchC);
+      // Beside or behind the reader: it cannot be pressed.
+      if (near < 40) return false;
+      corners.push([((across + this.now.dx) * this.perspective) / near, ((down * pitchC - away * pitchS) * this.perspective) / near]);
+    }
+    return corners.every(([ax, ay], i) => {
+      const [bx, by] = corners[(i + 1) % 4]!;
+      return (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0;
+    });
+  }
 
   private moved(event: PointerEvent): void {
     if (this.held) {
       const dx = event.clientX - this.held.x;
-      if (Math.abs(dx) > 5) this.held.moved = true;
+      if (Math.abs(dx) > 8 && !this.held.moved) {
+        this.held.moved = true;
+        this.stage.style.cursor = 'grabbing';
+      }
+      if (!this.held.moved) return;
       if (!this.at) {
         const yaw = this.held.yaw - dx * 0.11;
         const end = ((this.shape.columns - 1) / 2) * this.shape.step;
@@ -409,7 +465,9 @@ export class Room {
     } else if (event.pointerType === 'mouse') {
       const box = this.stage.getBoundingClientRect();
       this.lean = { x: ((event.clientX - box.left) / box.width) * 2 - 1, y: ((event.clientY - box.top) / box.height) * 2 - 1 };
-      this.hover(this.at ? 0 : this.pageUnder(event));
+      const under = this.pageUnder(event);
+      this.stage.toggleAttribute('data-over', under > 0 && !this.held);
+      this.hover(this.at ? 0 : under);
     }
     this.wake();
   }
@@ -419,14 +477,14 @@ export class Room {
     this.held = { x: event.clientX, yaw: this.to.yaw + this.turned, page: this.pageUnder(event), moved: false };
     this.to.yaw += this.turned;
     this.turned = 0;
-    this.stage.style.cursor = 'grabbing';
   }
 
   private released(): void {
     const held = this.held;
     this.held = undefined;
     this.stage.style.cursor = '';
-    if (held && !held.moved && (held.page || this.at)) this.options.onPick?.(held.page === this.at ? 0 : held.page);
+    // The second half of a double click is not a wish to close what the first half opened.
+    if (held && !held.moved && (held.page || this.at) && performance.now() - this.openedAt > 500) this.options.onPick?.(held.page === this.at ? 0 : held.page);
     this.wake();
   }
 }

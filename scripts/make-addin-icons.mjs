@@ -1,4 +1,4 @@
-// Renders public/brand/redline-app-icon-dark.svg to Office Add-In PNG icons (16, 32, 64, 80, 128 px).
+// Renders src/app/brand/redline-app-icon-dark.svg to Office Add-In PNG icons (16, 32, 64, 80, 128 px).
 // Run: npm run make:addin-icons
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const svgPath = join(root, 'public', 'brand', 'redline-app-icon-dark.svg');
+const svgPath = join(root, 'src', 'app', 'brand', 'redline-app-icon-dark.svg');
 const outDir = join(root, 'public', 'addin', 'icons');
 const SIZES = [16, 32, 64, 80, 128];
 

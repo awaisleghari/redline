@@ -91,7 +91,8 @@ export function paintPage(canvas: HTMLCanvasElement, box: HTMLElement, width: nu
       const kind = marked ? hand.kind : undefined;
       if (kind) {
         pen.fillStyle = PAPER_INK[kind];
-        if (!hand.legend) {
+        // From across the room a wash of colour is what can be seen. Close up, a page is a redline: lines, no shading.
+        if (!hand.legend && (width <= 500 || kind === 'fmt')) {
           pen.globalAlpha = width > 500 ? 0.13 : 0.34;
           pen.fillRect(x - 1, y, w + h * 0.24, h);
           pen.globalAlpha = 1;

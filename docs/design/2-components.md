@@ -229,22 +229,23 @@ How a change looks in the interface. The document itself keeps the true redline 
 | Inserted | `--rl-ins`, double underline, standing off by 3px |
 | Deleted | `--rl-del`, struck through once |
 | Moved | `--rl-mov`: struck through twice where it was, double underline where it is |
-| Lit | the kind’s colour at 22% behind the words, for the panel |
+| Lit | what changed inside “Was” and “Now” in the panel: the kind’s colour, struck through in “Was”, double underline in “Now”; shaded only for formatting |
 | Formatting | `--rl-fmt`, shading only |
 
 Colour is never the only sign: each kind also has its own line. On paper in the room the same three are deeper (`#2F55C8`, `#B0344A`, `#1C6E54`). In the Page view they are Word’s own blue, red and green, so that the view matches the download.
 
 Where: `base.css` · `.rl-ins .rl-del .rl-mvf .rl-mvt`
 
-### One change
+### The page’s changes
 
-What it was, what it is now, and one button to say you have seen it.
+The changes on the page in front, one row each. Press one and it opens: what it was, what it is now. One button says you have seen it.
 
 | Part | How it is made |
 | --- | --- |
 | Panel | 336px, `--rl-panel`, full height, 28px inside, no line or shadow |
-| Kind | weight 600, in its colour |
-| Heading | the nearest heading above the change, `.rl-head-type` (26px) |
+| Heading | “Page 4”, `.rl-head-type` (26px), and how many changes; it stays put while the list under it scrolls |
+| Row | `.rl-row` with the kind’s bar, the words that changed on one line, a tick once reviewed, and a chevron |
+| Opened row | the kind, weight 600, in its colour; the nearest heading above the change; “Was” and “Now” |
 | Agreement words | `--rl-serif` 18px on 1.5 |
 | Labels | 15px, `--rl-soft` |
 
@@ -252,12 +253,12 @@ What it was, what it is now, and one button to say you have seen it.
 
 - **Arrives.** Slides in from the right in 340ms on `--rl-drawer`.
 - **Leaves.** The same way, faster.
+- **Scrolling.** The list changes only when another page has taken over the middle of the view. Within a page nothing in the panel moves, and an opened change stays open.
+- **Opening.** One at a time. Pressing the open row folds it away. Pressing a marked change in the document opens it here.
 - **All reviewed.** “You have seen everything.” takes its place, until the reader goes to a change again: then the change is told as before, ticks and all.
 - **Phone.** Becomes a panel at the foot, at most 44% of the height.
 
-Use this panel for the details of any one thing that was chosen from a list.
-
-Where: `workspace.css` · `.rl-detail`
+Where: `workspace.css` · `.rl-detail .rl-onpages .rl-onechange`
 
 ### Between the pages
 
@@ -299,7 +300,7 @@ Which file to download. Any other “pick one” list uses the same rows.
 - **Not offered.** Name and dot at half strength; the reason stays at full strength, in words.
 - **Keys.** Up and down move and choose.
 - **More to choose.** What belongs to one row alone (all changes or material only; a checkbox) stands under the list, above the download button, and only while that row is chosen.
-- **A long list.** It scrolls; the download button, what is said of it and the privacy note stay at the foot of the panel, in sight (`.rl-sheetfoot`).
+- **A long list.** It scrolls; the download button, what is said of it and the privacy note stay at the foot of the panel, in sight (`.rl-sheetfoot`). On a phone what can be ticked scrolls with the list, so that the list keeps its room (`.rl-sheetsend`).
 
 Never hide a format without saying why it is not offered.
 
@@ -504,9 +505,9 @@ One room, walked through by scrolling. `src/app/landing.ts` turns how far the re
 | --- | --- | --- | --- |
 | Empty | “New comparison” | Rows apart, two sheets, one button | nothing |
 | Comparing | The two drafts as rows; nothing of an earlier comparison | Rows close; what is happening, bottom left | nothing |
-| Everything | Drafts, review bar, filters, changes | The room, lit, with the strip | The change, when its page is open |
-| Page | the same | The redline itself, with the page tools at its foot | The change |
-| Side by side | the same | The same page twice: words that were, words that are | The change |
+| Everything | Drafts, review bar, filters, changes | The room, lit, with the strip | The page’s changes, when a page is open |
+| Page | the same | The redline itself, with the page tools at its foot | The page’s changes |
+| Side by side | the same | The same page twice: words that were, struck through, and words that are, underlined | The page’s changes |
 | Insights | the same | What the changes touch: figures, defined terms, references, in rows; “Copy digest” | nothing |
 | Withheld, or cannot be drawn | Drafts | One title, one sentence, “See the checks”; no views to choose from | nothing |
 

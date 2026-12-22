@@ -16,14 +16,14 @@
     <meta property="og:title" content="redline: workspace" />
     <meta property="og:description" content="Compare two Word or PDF documents in your browser and get a legal-style redline. Free, open source, and no AI." />
     <meta property="og:url" content="https://useredline.dev/app" />
-    <meta property="og:image" content="https://useredline.dev/share-image.jpg" />
+    <meta property="og:image" content="https://useredline.dev/share-image-december-2026.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="redline: for the paragraphs someone tweaked at 11:58 PM" />
     <meta name="twitter:card" content="summary_large_image" />
     <script src="/theme.js"></script>
-    <link rel="icon" href="/redline-favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/src/app/brand/redline-favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/src/app/styles/workspace.css" />
   </head>
   <body>
@@ -31,7 +31,7 @@
       <!-- ============ THE LIST: the two drafts, then every change ============ -->
       <aside class="rl-side" id="side" aria-label="This comparison">
         <div class="rl-siderow">
-          <a class="rl-home" href="/" aria-label="redline home"><img class="rl-logo-dark" src="/brand/redline-logo-for-dark-ui.svg" alt="redline" width="112" height="26" /><img class="rl-logo-light" src="/brand/redline-logo-for-light-ui.svg" alt="redline" width="112" height="26" /></a>
+          <a class="rl-home" href="/" aria-label="redline home"><img class="rl-logo-dark" src="/src/app/brand/redline-logo-for-dark-ui.svg" alt="redline" width="112" height="26" /><img class="rl-logo-light" src="/src/app/brand/redline-logo-for-light-ui.svg" alt="redline" width="112" height="26" /></a>
           <button class="rl-btn rl-ghost rl-iconbtn" id="new-redline" type="button" aria-label="Start a new redline" title="New redline"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg></button>
         </div>
 
@@ -71,7 +71,7 @@
         <button class="rl-veil rl-drawerveil" id="drawer-veil" type="button" tabindex="-1" aria-hidden="true"></button>
 
         <header class="rl-topbar">
-          <a class="rl-home rl-barhome" href="/" aria-label="redline home"><img class="rl-logo-dark" src="/brand/redline-logo-for-dark-ui.svg" alt="redline" width="112" height="26" /><img class="rl-logo-light" src="/brand/redline-logo-for-light-ui.svg" alt="redline" width="112" height="26" /></a>
+          <a class="rl-home rl-barhome" href="/" aria-label="redline home"><img class="rl-logo-dark" src="/src/app/brand/redline-logo-for-dark-ui.svg" alt="redline" width="112" height="26" /><img class="rl-logo-light" src="/src/app/brand/redline-logo-for-light-ui.svg" alt="redline" width="112" height="26" /></a>
           <button class="rl-btn rl-outline rl-draweropen" id="drawer-open" type="button">Menu</button>
           <div class="rl-titlewrap"><span class="rl-title" id="viewer-title">new redline</span><span class="rl-subtitle" id="viewer-subtitle" hidden>original → modified</span></div>
           <div class="rl-switch rl-views" id="view-switch" role="group" aria-label="View">
@@ -187,23 +187,30 @@
 
         <!-- everything: where you are, and one rib per page -->
         <div class="rl-strip" id="strip">
-          <div class="rl-striptext"><p id="room-where" role="status"></p><p class="rl-striphint">Drag to turn the room. Open any page to read it.</p></div>
+          <div class="rl-striptext"><p id="room-where" role="status"></p><p class="rl-striphint" id="room-hint">Drag to turn the room. Open any page to read it.</p></div>
           <div class="rl-ribs" id="room-strip" aria-hidden="true" data-solid></div>
         </div>
 
-        <!-- one change -->
-        <aside class="rl-detail rl-scroll" id="detail" aria-label="This change">
-          <div id="detail-one" hidden>
+        <!-- the changes on the page in front, one of them open -->
+        <aside class="rl-detail" id="detail" aria-label="Changes on this page">
+          <div class="rl-detailpage" id="detail-page">
+            <div class="rl-pagehead">
+              <h2 class="rl-head-type" id="detail-where" tabindex="-1"></h2>
+              <p class="rl-where" id="detail-count"></p>
+            </div>
+            <ul class="rl-onpages rl-scroll" id="page-changes" aria-label="Changes on this page"></ul>
+          </div>
+          <!-- the words of the open change: they stand under its row in the list above -->
+          <div class="rl-onechange" id="detail-one" hidden>
             <p class="rl-kind" id="detail-kind"></p>
-            <h2 class="rl-head-type" id="detail-title"></h2>
-            <p class="rl-where" id="detail-where"></p>
+            <h3 class="rl-where" id="detail-title"></h3>
             <p class="rl-sidelabel">Was</p>
             <p class="rl-words" id="detail-was"></p>
             <p class="rl-sidelabel">Now</p>
             <p class="rl-words" id="detail-now"></p>
             <p class="rl-where" id="detail-same" hidden>The words are the same. Only their formatting changed.</p>
           </div>
-          <div id="detail-all" hidden>
+          <div class="rl-detailpage rl-scroll" id="detail-all" hidden>
             <h2 class="rl-title-type rl-alldone">You have seen everything.</h2>
             <p class="rl-where" id="detail-all-text"></p>
             <button class="rl-btn rl-ghost" id="review-again" type="button">Review again</button>
@@ -328,9 +335,11 @@
           </div>
           <label class="rl-options rl-check" id="option-summary" hidden><input type="checkbox" id="add-summary"><span>Add a summary of the insights after the last page<span class="rl-itemsub">For internal use. Its page numbers are those on the screen, not the PDF’s.</span></span></label>
           <label class="rl-options rl-check" id="option-hidden" hidden><input type="checkbox" id="remove-hidden"><span>Also remove hidden text<span class="rl-itemsub">Words formatted as hidden in Word. If this is off, you are told if there are any.</span></span></label>
+          <div class="rl-sheetsend">
           <button class="rl-btn rl-primary rl-download" id="download" type="button"><span class="rl-spin" id="download-spinner" aria-hidden="true" hidden></span><span id="download-icon" hidden></span><span id="download-label">Download PDF</span></button>
           <p class="rl-sloterror" id="pdf-status" role="status" aria-live="polite"></p>
           <p class="rl-menunote" id="pdf-note">Word files and the changed-pages PDF are offered only when every check on them passes; the full PDF is still offered with a notice if its text check flags anything. Making a PDF sends the static redline to our server, where it is deleted straight after conversion. The changed-pages PDF is cut from that PDF in your browser.</p>
+          </div>
         </div>
       </div>
       <div id="section-checks" hidden>

@@ -36,8 +36,8 @@ test.describe('the landing page', { tag: '@browser-only' }, () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
     await expect(page).toHaveTitle('redline: see everything that changed');
-    await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/redline-favicon.svg');
-    expect((await page.request.get('/redline-favicon.svg')).headers()['content-type']).toContain('image/svg+xml');
+    const icon = await page.locator('link[rel="icon"]').getAttribute('href');
+    expect((await page.request.get(icon!)).headers()['content-type']).toContain('image/svg+xml');
     const headline = page.getByRole('heading', { level: 1 });
     await expect(headline).toHaveText('See everything that changed.');
     await expect(headline).toHaveCSS('font-family', /Mona Sans/);
@@ -141,6 +141,24 @@ const HIDDEN = [
   ['privacy', 'Privacy'],
 ] as const;
 
+test('every logo and icon has an address made from its own drawing, so a new logo is never hidden by an old copy in a cache', { tag: '@browser-only' }, async ({ request }) => {
+  const seen = new Set<string>();
+  for (const path of ['/', '/docs', '/app', '/addin/', '/addin/dialog.html', '/404.html']) {
+    const html = await (await request.get(path)).text();
+    const drawings = [...html.matchAll(/(?:src|href)="([^"]+\.svg)"/g)].map((match) => match[1]!);
+    expect(drawings.length, path).toBeGreaterThan(0);
+    for (const drawing of drawings) {
+      expect(drawing, path).toMatch(/^\/assets\/redline-[a-z-]+-[\w-]{8}\.svg$/);
+      seen.add(drawing);
+    }
+  }
+  for (const drawing of seen) {
+    const answer = await request.get(drawing);
+    expect(answer.headers()['content-type'], drawing).toContain('image/svg+xml');
+    expect(await answer.text(), drawing).toContain('<svg');
+  }
+});
+
 test('a shared link shows a title, a description and the picture, without running any script', { tag: '@browser-only' }, async ({ request }) => {
   // Link previews (WhatsApp, LinkedIn, X, iMessage…) read the page as sent, so the tags must be in the HTML itself.
   const tag = (html: string, key: string): string | undefined => new RegExp(`<meta (?:property|name)="${key}" content="([^"]*)"`).exec(html)?.[1];
@@ -148,12 +166,12 @@ test('a shared link shows a title, a description and the picture, without runnin
     const html = await (await request.get(path)).text();
     expect(tag(html, 'og:title'), path).toBe(title);
     expect(tag(html, 'og:description')?.length, path).toBeGreaterThan(40);
-    expect(tag(html, 'og:image'), path).toBe('https://useredline.dev/share-image.jpg');
+    expect(tag(html, 'og:image'), path).toBe('https://useredline.dev/share-image-december-2026.jpg');
     expect(tag(html, 'og:url'), path).toMatch(/^https:\/\/useredline\.dev\//);
     expect(tag(html, 'twitter:card'), path).toBe('summary_large_image');
   }
   // The picture itself: served by the site, a JPEG, and small enough for WhatsApp (which drops large ones).
-  const image = await request.get('/share-image.jpg');
+  const image = await request.get('/share-image-december-2026.jpg');
   expect(image.status()).toBe(200);
   expect(image.headers()['content-type']).toBe('image/jpeg');
   const bytes = await image.body();

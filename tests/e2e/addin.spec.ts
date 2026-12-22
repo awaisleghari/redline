@@ -442,6 +442,8 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
     await page.setViewportSize({ width: 320, height: 760 });
     await page.goto('/addin');
     await expect(page.locator('#host-badge')).toHaveText('Microsoft Outlook (Compose)');
+    // Nothing runs past the edge of the narrow pane.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 
     await page.locator('#addin-original').setInputFiles({
       name: 'v1.docx',

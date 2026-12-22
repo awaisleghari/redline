@@ -25,6 +25,7 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, name: string, text 
 };
 /** A name for a change is its words, without the comma or full stop it happens to begin with. */
 const plain = (words: string): string => words.replace(/^[\s,;:.)\]]+/, '');
+const CHEVRON = '<svg class="rl-chev" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7.5 10 12.5l5-5"></path></svg>';
 const TICK = '<svg class="rl-seen" width="16" height="16" viewBox="0 0 20 20" role="img" aria-label="Reviewed"><path d="M4 10.5 8.5 15l8-9.5" fill="none" stroke="var(--rl-mov)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
 
 export interface Hooks {
@@ -52,9 +53,20 @@ export class Everything {
   private readonly rows = new Map<number, HTMLButtonElement>();
   private readonly seen = new Set<number>();
   private current = 0;
+  /** The page the reader scrolled to in the Page view; 0 while the page of the current change is the one in front. */
+  private place = 0;
+  /** The current change's words were folded away in the panel. */
+  private folded = false;
+  /** The page whose changes the panel holds, so that it is filled again only when the reader is on another one. */
+  private listed = -1;
+  private readonly pageRows = new Map<number, HTMLButtonElement>();
   private shownKind: ChangeKind | 'all' = 'all';
   private lighting = 0;
   private uncounted = 0;
+  /** The one box with a change's words: it moves from row to row in the panel. */
+  private readonly telling = get('detail-one');
+  /** Another change was opened: once its words are in, bring them into the panel's view. */
+  private showOpen = false;
 
   constructor(private readonly hooks: Hooks, view: View) {
     this.view = this.redlineView = view;
@@ -119,6 +131,7 @@ export class Everything {
     this.changes = [];
     this.current = 0;
     this.touched = false;
+    this.fresh();
     this.seen.clear();
     this.shownKind = 'all';
     this.main.dataset.stage = 'idle';
@@ -153,6 +166,7 @@ export class Everything {
     this.changes = [];
     this.current = 0;
     this.touched = false;
+    this.fresh();
     this.closing = false;
     this.seen.clear();
     this.shownKind = 'all';
@@ -179,6 +193,7 @@ export class Everything {
     this.changes = pages ? readChanges(doc, total) : [];
     this.touched = false;
     this.current = 0;
+    this.fresh();
     if (pages) {
       const boxes = pageBoxesOf(doc);
       const small = pages.pages > 400 ? 130 : pages.pages > 120 ? 200 : 280;
@@ -189,6 +204,7 @@ export class Everything {
         ratio: (n) => (boxes[n - 1]!.offsetHeight || 11) / (boxes[n - 1]!.offsetWidth || 8.5),
         paint: (canvas, n, how) => paintPage(canvas, boxes[n - 1]!, how.sharp ? large : small, how.marked),
       });
+      get('room-hint').textContent = this.room.whole ? 'Open any page to read it.' : 'Drag to turn the room. Open any page to read it.';
       this.room.open(false);
       this.lighting = window.setTimeout(() => this.room.light(pages.changed.length > 0), 700);
     }
@@ -229,15 +245,41 @@ export class Everything {
     if (view === 'everything') this.room.resume();
   }
 
+  private fresh(): void {
+    this.place = 0;
+    this.folded = false;
+    this.listed = -1;
+  }
+
+  /** The page in front of the reader: the panel holds the changes on it. */
+  get page(): number {
+    if (this.view === 'everything') return this.room.at;
+    return this.place || (this.changes.find((change) => change.n === this.current)?.page ?? 0);
+  }
+  /** The change whose words are open in the panel. It is one of those on the page in front, or there is none. */
+  private opened(): Change | undefined {
+    const change = this.folded ? undefined : this.changes.find((one) => one.n === this.current);
+    return change?.page === this.page ? change : undefined;
+  }
+
+  /** The first page with a change on it. */
+  get firstPage(): number {
+    return this.changes[0]?.page ?? 0;
+  }
+
+  /** Is this the change whose words are open in the panel? */
+  tells(n: number): boolean {
+    return this.opened()?.n === n;
+  }
+
   private roomy = (): boolean => window.innerWidth > 860;
   private open = (): boolean => !!this.changesOn(this.room.at).length;
   private hosts = (): { was: HTMLElement; now: HTMLElement } => ({ was: get('side-was'), now: get('side-now') });
   private changesOn = (page: number): Change[] => (page ? this.changes.filter((change) => change.page === page) : []);
 
   private sides(): void {
-    const change = this.changes.find((one) => one.n === this.current);
     // With no change to stand on, the first page after the cover: both sides are then the same.
-    if (this.doc && this.pages) showSides(this.doc, this.hosts(), change?.page ?? Math.min(2, this.pages.pages), change?.n ?? 0);
+    if (this.doc && this.pages) showSides(this.doc, this.hosts(), this.page || Math.min(2, this.pages.pages), this.current);
   }
 
   // ---------- going to a change ----------
@@ -249,6 +291,7 @@ export class Everything {
     else {
       const here = this.changesOn(page);
       this.closing = false;
+      this.folded = false;
       this.touched ||= here.length > 0;
       if (here.length && !here.some((one) => one.n === this.current)) this.hooks.goTo(here[0]!.n);
       this.room.page(page);
@@ -261,6 +304,8 @@ export class Everything {
   choose(n: number): void {
     this.touched = true;
     this.closing = false;
+    this.folded = false;
+    this.place = 0;
     // A change is read in the redline.
     if (this.view === 'insights') this.show('page');
     this.hooks.goTo(n);
@@ -272,25 +317,47 @@ export class Everything {
     this.render();
   }
 
-  step(by: number): void {
+  /** `from`: the change the reader is at, which may be one they scrolled to. */
+  step(by: number, from = this.current): void {
     const total = this.changes.length;
     if (!total) return;
-    const at = this.changes.findIndex((change) => change.n === this.current);
+    const at = this.changes.findIndex((change) => change.n === from);
     // In the room the first press goes to the change that is waiting, not past it.
     const next = this.view === 'everything' && !this.room.at && at >= 0 ? at : (at + by + total) % total;
     this.choose(this.changes[next]!.n);
   }
 
-  /** main.ts says which change is current (the reader may have scrolled to it). */
+  /** main.ts says which change was gone to. */
   setCurrent(n: number): void {
-    if (n === this.current) return;
+    if (n === this.current && !this.place) return;
+    if (n !== this.current) this.folded = false;
     this.current = n;
+    this.place = 0;
     this.closing = false;
     this.render();
   }
 
+  /**
+   * The reader scrolled to another page: the panel turns to the changes on it. Scrolling within a page changes nothing
+   * here, and never opens a change: only going to one does.
+   */
+  setPlace(page: number): void {
+    if (page === this.page) return;
+    this.place = page;
+    this.closing = false;
+    this.render();
+  }
+
+  /** A change was pressed in the panel: its words open under it, or fold away again. */
+  private unfold(n: number): void {
+    if (this.opened()?.n === n) {
+      this.folded = true;
+      this.render();
+    } else this.choose(n);
+  }
+
   private review(): void {
-    if (!this.current || !this.changes.length || this.view === 'insights') return;
+    if (!this.opened() || this.view === 'insights') return;
     this.seen.add(this.current);
     const at = this.changes.findIndex((change) => change.n === this.current);
     const next = [...this.changes.slice(at + 1), ...this.changes.slice(0, at)].find((change) => !this.seen.has(change.n));
@@ -358,7 +425,7 @@ export class Everything {
   private render(): void {
     const total = this.changes.length;
     const done = total > 0 && this.changes.every((change) => this.seen.has(change.n));
-    const change = this.changes.find((one) => one.n === this.current);
+    const change = this.opened();
     const telling = this.main.dataset.stage === 'done' && total > 0 && this.view !== 'insights' && (this.view !== 'everything' || this.open());
     this.main.toggleAttribute('data-detail', telling);
 
@@ -385,20 +452,72 @@ export class Everything {
     }
 
     const closing = done && this.closing;
-    get('detail-one').hidden = closing || !change;
+    get('detail-page').hidden = closing;
+    this.pageList(change);
     get('detail-all').hidden = !closing;
     get<HTMLButtonElement>('mark-reviewed').disabled = !change;
+    get('mark-reviewed').textContent = done ? 'All reviewed' : change && this.seen.has(change.n) ? 'Reviewed. Go to the next' : 'Mark as reviewed';
     if (done) get('detail-all-text').textContent = `${total === 1 ? 'The one change is' : `All ${total} changes are`} reviewed. The other ${Math.max(0, (this.pages?.pages ?? 1) - (this.pages?.changed.length ?? 0) - 1)} pages have no marked changes.${this.uncounted ? ` The cover page counts ${total + this.uncounted} changes and this list holds ${total}, so look through the pages as well.` : ''}`;
     if (!change) return;
     const kind = get('detail-kind');
     kind.textContent = LABEL[change.kind];
     kind.dataset.kind = change.kind;
     get('detail-title').textContent = change.heading || plain(change.words).split(' ').slice(0, 8).join(' ');
-    get('detail-where').textContent = `Page ${change.page}`;
     this.tell(get('detail-was'), change.was, change.kind === 'inserted' ? 'Not in the original.' : '', change.kind);
     this.tell(get('detail-now'), change.now, change.kind === 'deleted' ? 'Not in the new version.' : '', change.kind);
     get('detail-same').hidden = change.kind !== 'formatting';
-    get('mark-reviewed').textContent = done ? 'All reviewed' : this.seen.has(change.n) ? 'Reviewed. Go to the next' : 'Mark as reviewed';
+    if (this.showOpen) {
+      this.showOpen = false;
+      // The panel's own list is moved, never the page: the end of the words first, then the row they belong to.
+      const list = get('page-changes');
+      const item = this.telling.parentElement!;
+      const top = item.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+      if (top + item.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + item.offsetHeight - list.clientHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+    }
+  }
+
+  /** The changes on the page in front, one row each; the open one has its words under it. */
+  private pageList(open: Change | undefined): void {
+    const page = this.page;
+    const here = this.changesOn(page);
+    if (page !== this.listed) {
+      this.listed = page;
+      const focused = get('page-changes').contains(document.activeElement);
+      this.telling.remove();
+      this.pageRows.clear();
+      get('detail-where').textContent = page ? `Page ${page}` : '';
+      get('detail-count').textContent = here.length ? `${here.length} change${here.length === 1 ? '' : 's'}` : 'No marked changes on this page.';
+      get('page-changes').replaceChildren(...here.map((change) => {
+        const item = make('li', '');
+        const row = make('button', 'rl-row rl-onpage');
+        row.type = 'button';
+        row.dataset.kind = change.kind;
+        const bar = make('span', 'rl-bar');
+        bar.setAttribute('aria-hidden', 'true');
+        row.append(bar, make('span', 'sr-only', `${LABEL[change.kind]}: `), make('span', 'rl-changewords', plain(change.words) || LABEL[change.kind]));
+        row.insertAdjacentHTML('beforeend', CHEVRON);
+        row.addEventListener('click', () => this.unfold(change.n));
+        item.append(row);
+        this.pageRows.set(change.n, row);
+        return item;
+      }));
+      get('page-changes').scrollTop = 0;
+      // The row that had the keyboard is gone: its place is taken by the row now open, or the first, or the page's name.
+      if (focused) (this.pageRows.get(open?.n ?? 0) ?? this.pageRows.values().next().value ?? get('detail-where')).focus({ preventScroll: true });
+    }
+    for (const [n, row] of this.pageRows) {
+      row.setAttribute('aria-expanded', String(n === open?.n));
+      const tick = row.querySelector('.rl-seen');
+      if (this.seen.has(n) && !tick) row.querySelector('.rl-chev')!.insertAdjacentHTML('beforebegin', TICK);
+      else if (!this.seen.has(n)) tick?.remove();
+    }
+    const item = open && this.pageRows.get(open.n)?.parentElement;
+    if (item && (this.telling.hidden || this.telling.parentElement !== item)) {
+      item.append(this.telling);
+      this.showOpen = true;
+    }
+    this.telling.hidden = !item;
   }
 
   private tell(into: HTMLElement, pieces: Piece[], none: string, kind: ChangeKind): void {

@@ -207,9 +207,12 @@ export function paintSample(canvas: HTMLCanvasElement, page: number, how: { mark
         if (y > foot) return;
         if (mark) {
           pen.fillStyle = PAPER_INK[KIND[mark]];
-          pen.globalAlpha = how.sharp ? 0.13 : 0.34;
-          pen.fillRect(x - 1, y - 14, w + 1, 19.5);
-          pen.globalAlpha = 1;
+          // Seen from across the room; close up a change is lines, as in a redline.
+          if (!how.sharp) {
+            pen.globalAlpha = 0.34;
+            pen.fillRect(x - 1, y - 14, w + 1, 19.5);
+            pen.globalAlpha = 1;
+          }
           pen.fillRect(x, y + (mark === 'deleted' ? -4.5 : 2.5), w, 1);
           if (mark !== 'deleted') pen.fillRect(x, y + 5, w, 0.9);
         } else pen.fillStyle = type;

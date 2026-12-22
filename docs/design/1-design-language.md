@@ -95,6 +95,7 @@ Plain, short, and about the document. "Bring two drafts." "Mark as reviewed." "Y
 
 The mark is the view from inside the room: five pages on a curved wall, the fourth one lit.
 
+- The files are in `src/app/brand/`, not in `public/`: the build then gives each one an address of its own that changes whenever the drawing does, so nobody is shown an old logo from a cache.
 - Use `redline-logo-for-dark-ui.svg` on dark and `redline-logo-for-light-ui.svg` on light. The black and white versions are for print, stamps and places that allow one colour.
 - Keep a clear space of half the mark's height on every side.
 - At 20px high and above use the full mark. Below that, in a browser tab for example, use the icon: it has four pages instead of five so that it stays clear.
