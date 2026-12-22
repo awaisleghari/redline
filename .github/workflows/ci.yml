@@ -40,13 +40,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: shardprobe6-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: shardprobe7-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe7-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe6-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: shardprobe7-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Run unit tests and prepare Chromium
         shell: bash
         run: |
@@ -108,7 +108,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe6-redline-rust-library-native
+          key: shardprobe7-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -149,13 +149,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: shardprobe6-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: shardprobe7-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe7-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -245,7 +245,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe6-redline-rust-library-release
+          key: shardprobe7-redline-rust-library-release
           cache-on-failure: false
       - name: Isolate browser inputs before regenerating the tracked WASM
         run: git worktree add --detach "$RUNNER_TEMP/browser" HEAD
@@ -266,11 +266,11 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe6-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: shardprobe7-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe7-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - name: Run page and long browser cases against committed inputs
         env:
           REDLINE_E2E_PARTITION: browser
@@ -340,7 +340,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=shardprobe6-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=shardprobe7-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -380,7 +380,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe6-redline-rust-library-${{ matrix.rust }}
+          key: shardprobe7-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -409,12 +409,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: shardprobe6-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: shardprobe7-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe6-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: shardprobe7-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies while Docker builds
         env:
           SUITE: ${{ matrix.suite }}
@@ -441,38 +441,41 @@ jobs:
           flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
           test -f "$RUNNER_TEMP/converter.passed"
 
-      - name: Export converter on cache miss
-        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
-        run: |
-          rm -f "$RUNNER_TEMP/export.passed"
-          exec 9>"$RUNNER_TEMP/export.lock"
-          flock 9
-          (
-            docker save -o /tmp/redline-pdf.tar redline-pdf && touch "$RUNNER_TEMP/export.passed"
-          ) >"$RUNNER_TEMP/export.log" 2>&1 </dev/null &
-      - name: Run converter integration tests
+      - name: Start converter integration tests
         if: matrix.suite == 'PDF'
+        shell: bash
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
-        run: npm run test:pdf -- --shard="$SHARD"
+        run: |
+          rm -f "$RUNNER_TEMP/pdf.passed"
+          exec 9>"$RUNNER_TEMP/pdf.lock"
+          flock 9
+          (
+            npm run test:pdf -- --shard="$SHARD" && touch "$RUNNER_TEMP/pdf.passed"
+          ) >"$RUNNER_TEMP/pdf.log" 2>&1 </dev/null &
+      # Cache only the immutable Docker image. Each consumer runs its own tests.
+      - name: Export converter while tests run
+        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
+        run: docker save -o /tmp/redline-pdf.tar redline-pdf
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/redline-pdf.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Require converter integration tests
+        if: ${{ !cancelled() && matrix.suite == 'PDF' }}
+        shell: bash
+        run: |
+          flock "$RUNNER_TEMP/pdf.lock" cat "$RUNNER_TEMP/pdf.log"
+          test -f "$RUNNER_TEMP/pdf.passed"
       - name: Require assigned Rust check
         if: ${{ !cancelled() && matrix.suite == 'PDF' }}
         shell: bash
         run: |
           flock "$RUNNER_TEMP/check.lock" cat "$RUNNER_TEMP/check.log"
           test -f "$RUNNER_TEMP/check.passed"
-
-      - name: Require completed converter export
-        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
-        run: |
-          flock "$RUNNER_TEMP/export.lock" cat "$RUNNER_TEMP/export.log"
-          test -f "$RUNNER_TEMP/export.passed"
-      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
-        with:
-          path: /tmp/redline-pdf.tar
-          key: ${{ steps.image.outputs.key }}
 
       - name: Run all discovered Playwright tests across shards
         if: matrix.suite != 'PDF'
