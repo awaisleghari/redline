@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-lib02-native
+          key: redline-rust-early01-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -210,7 +210,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-lib02-release
+          key: redline-rust-early01-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
@@ -253,6 +253,37 @@ jobs:
             rust: wasm
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # Include file modes, deletions and the entire Docker build context.
+      - id: image
+        if: matrix.suite != 'browser'
+        run: echo "key=converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: converter
+        if: matrix.suite != 'browser'
+        with:
+          path: /tmp/redline-pdf.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Load converter during Node and Rust setup
+        if: matrix.suite != 'browser'
+        shell: bash
+        env:
+          HIT: ${{ steps.converter.outputs.cache-hit }}
+        run: |
+          rm -f "$RUNNER_TEMP/converter.passed"
+          exec 9>"$RUNNER_TEMP/converter.lock"
+          flock 9
+          (
+            set -e
+            if [[ "$HIT" == true ]]; then
+              docker load -i /tmp/redline-pdf.tar
+            else
+              docker build -t redline-pdf pdf-container
+            fi
+            docker image inspect redline-pdf --format '{{.Id}}'
+            touch "$RUNNER_TEMP/converter.passed"
+          ) >"$RUNNER_TEMP/converter.log" 2>&1 </dev/null &
+
       - *node
       - *modules
 
@@ -265,10 +296,10 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-lib02-${{ matrix.rust }}
+          key: redline-rust-early01-${{ matrix.rust }}
           cache-on-failure: false
 
-      - name: Start assigned Rust check before loading the converter
+      - name: Start assigned Rust check while the converter loads
         if: matrix.suite == 'PDF'
         env:
           SHARD: ${{ matrix.shard }}
@@ -290,17 +321,6 @@ jobs:
             touch "$RUNNER_TEMP/check.passed"
           ) >"$RUNNER_TEMP/check.log" 2>&1 </dev/null &
 
-      # Include file modes, deletions and the entire Docker build context.
-      - id: image
-        if: matrix.suite != 'browser'
-        run: echo "key=converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        id: converter
-        if: matrix.suite != 'browser'
-        with:
-          path: /tmp/redline-pdf.tar
-          key: ${{ steps.image.outputs.key }}
-
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
@@ -311,22 +331,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: Prepare converter alongside dependency installation
+      - name: Prepare test dependencies and require converter readiness
         env:
           SUITE: ${{ matrix.suite }}
           MODULES: ${{ steps.modules.outputs.cache-hit }}
-          HIT: ${{ steps.converter.outputs.cache-hit }}
         run: |
-          (
-            if [[ "$SUITE" == browser ]]; then exit 0; fi
-            if [[ "$HIT" == true ]]; then
-              docker load -i /tmp/redline-pdf.tar
-            else
-              docker build -t redline-pdf pdf-container
-            fi
-            docker image inspect redline-pdf --format '{{.Id}}'
-          ) &
-          image_pid=$!
           if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
           if [[ "$SUITE" != PDF ]]; then
             npx playwright install --only-shell chromium
@@ -336,7 +345,10 @@ jobs:
               smoke
             fi
           fi
-          wait "$image_pid"
+          if [[ "$SUITE" != browser ]]; then
+            flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
+            test -f "$RUNNER_TEMP/converter.passed"
+          fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
         with:

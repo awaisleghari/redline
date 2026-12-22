@@ -33,7 +33,7 @@ Two Vitest shards run separate converter containers. Each shard produces redline
 
 The full suite uses ten parallel jobs. At under two minutes end to end, those jobs total at most 20 minutes when rounded up individually. Keep the browser and PDF shards isolated. The clean Node install overlaps .NET setup. Docker starts the converter build early so Wrangler can reuse its layers. Wrangler still builds from its own configuration. Native tests start before Node setup. Each background process holds a lock and writes a success marker only after completing successfully. Each dependent step waits for the lock, prints the log and requires the marker.
 
-The WASM runner rebuilds the locked release and compares all three outputs. PDF shard 1 also runs Clippy and shard 2 runs the locked WASM release target check. Each assigned command starts before converter setup. Its completion check waits for the lock and requires the success marker even if the PDF tests fail. Both the PDF tests and the assigned Rust command must pass. Keep the shard assignments in sync with the shell case statement.
+The WASM runner rebuilds the locked release and compares all three outputs. PDF shard 1 also runs Clippy and shard 2 runs the locked WASM release target check. The converter image starts loading before Node and Rust setup. Each assigned Rust command runs alongside the rest of the setup and PDF tests. The Rust completion check waits for the lock and requires the success marker even if the PDF tests fail. Both the PDF tests and the assigned Rust command must pass. Keep the shard assignments in sync with the shell case statement.
 
 ## Measuring changes
 
