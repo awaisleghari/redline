@@ -163,7 +163,7 @@ test('the creating screen is shown while the redline is made', async ({ page }) 
 });
 
 for (const spec of ALL_PAIR_SPECS) {
-  test(`${spec.id}: both Word files pass every check, show in the viewer and download`, async ({ page }) => {
+  test(`${spec.id}: both Word files pass every check, show in the viewer and download`, { tag: '@browser-only' }, async ({ page }) => {
     const errors = watchForErrors(page);
     const pair = await buildPair(spec);
     await compare(page, pair.original, pair.modified);
@@ -441,7 +441,7 @@ test('the checks read in plain English, open and close, and can be downloaded as
   await expect(page.locator('#rl-checklist')).toBeHidden();
 });
 
-test.describe('reading the redline', () => {
+test.describe('reading the redline', { tag: '@browser-only' }, () => {
   test('the arrows step through the changes, wrap around, ring the current one and bring it into view', async ({ page }) => {
     const pair = await buildPair(pairById('several-changes'));
     await compare(page, pair.original, pair.modified);
@@ -652,7 +652,7 @@ async function inFont(docx: Uint8Array, font: string, points: number): Promise<U
   return zip(files);
 }
 
-test.describe('the pages', () => {
+test.describe('the pages', { tag: '@browser-only' }, () => {
   // A contract of some twelve pages with three changes: near the start, in the middle and at the very end.
   const clause = (n: number, days = 'thirty'): string => `Clause ${n}. The Supplier shall deliver the services described in schedule ${n} within ${days} Business Days of the request, and the Customer shall pay for them within ${days} days of the invoice for schedule ${n}.`;
   const contract = (changed: number[]) => ({ blocks: Array.from({ length: 300 }, (_, i) => ({ kind: 'p' as const, text: clause(i + 1, changed.includes(i + 1) ? 'sixty' : 'thirty') })) });

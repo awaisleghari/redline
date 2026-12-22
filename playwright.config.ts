@@ -8,9 +8,19 @@ import { defineConfig, devices } from '@playwright/test';
 // (Docker is still needed: a few tests make deliberately wrong PDFs locally.)
 const target = process.env.REDLINE_URL?.replace(/\/+$/, '');
 
+// Complementary filters use the same tag. New untagged tests always get
+// a converter. Local runs without a partition still exercise the full suite.
+const partition = process.env.REDLINE_E2E_PARTITION;
+if (partition !== undefined && partition !== 'browser' && partition !== 'converter') {
+  throw new Error('Unknown REDLINE_E2E_PARTITION');
+}
+const browserOnly = /(?:^|\s)@browser-only(?:\s|$)/;
+
 export default defineConfig({
   testDir: 'tests/e2e',
-  globalSetup: './tests/e2e/global-setup.ts',
+  globalSetup: partition === 'browser' ? undefined : './tests/e2e/global-setup.ts',
+  grep: partition === 'browser' ? browserOnly : undefined,
+  grepInvert: partition === 'converter' ? browserOnly : undefined,
   // A converter on Cloudflare that has gone to sleep takes a while to start again.
   timeout: target ? 240_000 : 120_000,
   fullyParallel: true,
