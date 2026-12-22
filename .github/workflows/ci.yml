@@ -57,21 +57,37 @@ jobs:
         with:
           fetch-depth: 2
 
+      - name: Select pinned Rust compiler
+        shell: bash
+        run: bash .github/scripts/setup-rust.sh clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/redline-pdf-core
+          key: native-ci-v6
+          cache-on-failure: false
+      - name: Start native tests and Clippy before Node and .NET setup
+        shell: bash
+        run: |
+          # The child inherits the lock. Acquire it before forking so the
+          # final step cannot race startup, even on an immediate failure.
+          rm -f "$RUNNER_TEMP/native.passed"
+          exec 9>"$RUNNER_TEMP/native.lock"
+          flock 9
+          (
+            set -e
+            export CARGO_BUILD_JOBS=3
+            manifest=crates/redline-pdf-core/Cargo.toml
+            cargo test --locked --manifest-path "$manifest"
+            cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings
+            touch "$RUNNER_TEMP/native.passed"
+          ) >"$RUNNER_TEMP/native.log" 2>&1 </dev/null &
+
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: npm
 
-      - name: Check for a preinstalled .NET 10 SDK
-        id: sdk
-        shell: bash
-        run: |
-          if version=$(dotnet --version) && [[ "$version" =~ ^10\.0\.[0-9]+$ ]]; then
-            echo "Using .NET SDK $version"
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.sdk.outputs.ready != 'true'
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
 
@@ -98,29 +114,10 @@ jobs:
           const result = classify(process.env.BASE, process.env.HEAD_SHA);
           console.log('Rust and WASM impact observation — ' + result + '. All checks remain enabled.');
           NODE
-      - name: Select pinned Rust compiler
-        shell: bash
-        run: bash .github/scripts/setup-rust.sh clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: crates/redline-pdf-core
-          key: native-ci-v5
-          cache-on-failure: false
-      - name: Run native tests, Worker tests, schema validation and lint
+      - name: Run Worker tests, schema validation and lint
         shell: bash
         run: |
-          manifest=crates/redline-pdf-core/Cargo.toml
-          (
-            cargo test --locked --manifest-path "$manifest"
-            cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings
-          ) &
-          native=$!
-          # Overlap a clean Node install with compilation. No Node suite may
-          # start if the install fails, and native checks must still finish.
-          if ! npm ci --prefer-offline; then
-            wait "$native" || echo "::error::Native Rust checks failed"
-            exit 1
-          fi
+          npm ci --prefer-offline
           npm run test:worker &
           worker=$!
           npm run test:schema &
@@ -139,11 +136,16 @@ jobs:
           ) &
           lint=$!
           status=0
-          wait "$native" || { echo "::error::Native Rust checks failed"; status=1; }
           wait "$worker" || { echo "::error::Worker tests failed"; status=1; }
           wait "$schema" || { echo "::error::Schema validation failed"; status=1; }
           wait "$lint" || { echo "::error::Lint failed"; status=1; }
           exit "$status"
+      - name: Require native tests and Clippy to have passed
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          flock "$RUNNER_TEMP/native.lock" cat "$RUNNER_TEMP/native.log"
+          test -f "$RUNNER_TEMP/native.passed"
 
   wasm:
     name: Rust WASM release check and shipped engine verification
@@ -157,7 +159,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wasm-ci-v5
+          key: wasm-ci-v6
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
