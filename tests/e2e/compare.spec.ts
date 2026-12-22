@@ -87,7 +87,7 @@ function watchForErrors(page: Page): string[] {
   return errors;
 }
 
-test('the workspace opens empty, with create disabled until both files are added, and works from the keyboard', async ({ page }) => {
+test('the workspace opens empty, with create disabled until both files are added, and works from the keyboard', { tag: '@browser-only' }, async ({ page }) => {
   const errors = watchForErrors(page);
   await page.goto('/app');
   await expect(page.getByRole('heading', { name: 'create a redline' })).toBeVisible();
@@ -130,7 +130,7 @@ test('the workspace opens empty, with create disabled until both files are added
   expect(errors).toEqual([]);
 });
 
-test('while the redline is created the button and the creating screen count the seconds down', async ({ page }) => {
+test('while the redline is created the button and the creating screen count the seconds down', { tag: '@browser-only' }, async ({ page }) => {
   const pair = await buildPair(PAIR_SPECS[0]!);
   await page.goto('/app');
   await chooseFiles(page, pair.original, pair.modified);
@@ -149,7 +149,7 @@ test('while the redline is created the button and the creating screen count the 
   await expect(page.locator('#create-label')).toHaveText('create redline');
 });
 
-test('the creating screen is shown while the redline is made', async ({ page }) => {
+test('the creating screen is shown while the redline is made', { tag: '@browser-only' }, async ({ page }) => {
   const pair = await buildPair(PAIR_SPECS[0]!);
   await page.goto('/app');
   await chooseFiles(page, pair.original, pair.modified);
@@ -208,7 +208,7 @@ for (const spec of ALL_PAIR_SPECS) {
   });
 }
 
-test('each kind of tracked change has its own author, so Word colours them differently', async ({ page }) => {
+test('each kind of tracked change has its own author, so Word colours them differently', { tag: '@browser-only' }, async ({ page }) => {
   const pair = await buildPair(pairById('moved-paragraph'));
   await compare(page, pair.original, pair.modified);
   const tracked = await download(page, 'tracked');
@@ -222,7 +222,7 @@ test('each kind of tracked change has its own author, so Word colours them diffe
   expect(xml2).toMatch(/<w:del [^>]*w:author="Redline \(deleted\)"/);
 });
 
-test('a link inside a document cannot be followed from the viewer, and the page requests nothing from outside', async ({ page, baseURL }) => {
+test('a link inside a document cannot be followed from the viewer, and the page requests nothing from outside', { tag: '@browser-only' }, async ({ page, baseURL }) => {
   const outside: string[] = [];
   const site = new URL(baseURL!).origin + '/';
   page.on('request', (request) => {
@@ -240,7 +240,7 @@ test('a link inside a document cannot be followed from the viewer, and the page 
   expect(outside).toEqual([]);
 });
 
-test('the viewer keeps the words, structure and look of what the engine hands it, and nothing that runs, fetches, leads away or reaches the site', async ({ page, baseURL }) => {
+test('the viewer keeps the words, structure and look of what the engine hands it, and nothing that runs, fetches, leads away or reaches the site', { tag: '@browser-only' }, async ({ page, baseURL }) => {
   const errors = watchForErrors(page);
   const outside: string[] = [];
   const site = new URL(baseURL!).origin + '/';
@@ -1235,7 +1235,7 @@ test.describe('refusals, in plain English, under the slot the file was added to'
   });
 });
 
-test.describe('an upload that already contains tracked changes is compared as if they had been accepted', () => {
+test.describe('an upload that already contains tracked changes is compared as if they had been accepted', { tag: '@browser-only' }, () => {
   const NOTICE = {
     original: 'The original already contained tracked changes. It was compared as if they had all been accepted.',
     modified: 'The modified document already contained tracked changes. It was compared as if they had all been accepted.',
