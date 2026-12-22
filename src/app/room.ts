@@ -11,8 +11,8 @@
 export interface RoomPages {
   count: number;
   changed: ReadonlySet<number>;
-  /** Paint page `n`. `marked`: show what changed. `sharp`: large enough to read. */
-  paint(canvas: HTMLCanvasElement, n: number, how: { marked: boolean; sharp: boolean }): void;
+  /** Paint page `n`. `marked`: show what changed. `sharp`: large enough to read. False: it cannot be painted now (it is not laid out). */
+  paint(canvas: HTMLCanvasElement, n: number, how: { marked: boolean; sharp: boolean }): boolean | void;
   /** The shape of page `n`, height over width. Letter paper when left out. */
   ratio?(n: number): number;
 }
@@ -216,6 +216,12 @@ export class Room {
     this.wake();
   }
 
+  /** The reader is back in the room: paint the pages that could not be painted while another view was in front. */
+  resume(): void {
+    for (let n = 1; n <= this.pages.count; n++) if (!this.done[n]) this.queue.push(n);
+    this.wake();
+  }
+
   stop(): void {
     this.awake = false;
     cancelAnimationFrame(this.frame);
@@ -316,8 +322,7 @@ export class Room {
     const sheet = this.sheets[n];
     if (!sheet) return;
     const marked = this.lit || this.known.has(n);
-    this.pages.paint(sheet, n, { marked, sharp });
-    this.done[n] = { marked, sharp };
+    if (this.pages.paint(sheet, n, { marked, sharp }) !== false) this.done[n] = { marked, sharp };
   }
 
   /** Paint what is waiting, for a few milliseconds: a long document fills in over some frames instead of holding the page up. */

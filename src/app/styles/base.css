@@ -45,12 +45,12 @@ a { color: inherit; }
 :root[data-theme='light'] .rl-logo-light { display: block !important; }
 
 /* ---------- the shell shared by the workspace and the docs: list, middle, detail ---------- */
-.rl-app { position: relative; height: 100vh; min-height: 600px; display: flex; overflow: hidden; background: var(--rl-room); }
+.rl-app { position: relative; height: 100vh; min-height: 600px; display: flex; overflow: hidden; overflow: clip; background: var(--rl-room); }
 .rl-side { flex: none; width: var(--rl-side); box-sizing: border-box; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 16px 12px 12px; background: var(--rl-panel); overflow-y: auto; }
 .rl-siderow { flex: none; min-height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 12px; }
 .rl-home { display: block; }
 .rl-home img { height: 26px; width: auto; display: block; }
-.rl-main { position: relative; flex: 1; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.rl-main { position: relative; flex: 1; min-width: 0; overflow: hidden; overflow: clip; display: flex; flex-direction: column; }
 .rl-sky { position: absolute; inset: 0; background: var(--rl-sky); pointer-events: none; }
 .rl-spacer { flex: 1; }
 .rl-foot { display: flex; align-items: flex-end; gap: 8px; padding: 10px 0 0 12px; background: var(--rl-panel); }

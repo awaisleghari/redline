@@ -228,7 +228,7 @@ What it was, what it is now, and one button to say you have seen it.
 
 - **Arrives.** Slides in from the right in 340ms on `--rl-drawer`.
 - **Leaves.** The same way, faster.
-- **All reviewed.** “You have seen everything.” takes its place.
+- **All reviewed.** “You have seen everything.” takes its place, until the reader goes to a change again: then the change is told as before, ticks and all.
 - **Phone.** Becomes a panel at the foot, at most 44% of the height.
 
 Use this panel for the details of any one thing that was chosen from a list.
@@ -456,11 +456,11 @@ One room, walked through by scrolling. `src/app/landing.ts` turns how far the re
 | State | Left | Middle | Right |
 | --- | --- | --- | --- |
 | Empty | “New comparison” | Rows apart, two sheets, one button | nothing |
-| Comparing | The two drafts as rows | Rows close; what is happening, bottom left | nothing |
+| Comparing | The two drafts as rows; nothing of an earlier comparison | Rows close; what is happening, bottom left | nothing |
 | Everything | Drafts, review bar, filters, changes | The room, lit, with the strip | The change, when its page is open |
 | Page | the same | The redline itself, with the page tools at its foot | The change |
 | Side by side | the same | The same page twice: words that were, words that are | The change |
-| Withheld | Drafts | One title, one sentence, “See the checks” | nothing |
+| Withheld, or cannot be drawn | Drafts | One title, one sentence, “See the checks”; no views to choose from | nothing |
 
 The room and Side by side always show the whole redline as text. “Changed pages” and “Original pages” are choices of the Page view: they are kept when the reader leaves it, and apply again when the reader comes back. On original pages the list and the marks on the scan speak of the same change wherever that can be told for certain; where it cannot, the page opens and no row is marked.
 

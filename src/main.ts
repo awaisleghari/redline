@@ -211,6 +211,10 @@ function applyZoom(): void {
   element<HTMLButtonElement>('zoom-out').disabled = userZoom <= ZOOM_STEPS[0]! + 0.001;
   element<HTMLButtonElement>('zoom-in').disabled = userZoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]! - 0.001;
   fit(doc, userZoom);
+  // Original pages are as wide as a comfortable page, or as what the panel leaves free, whichever is less.
+  const { paddingLeft, paddingRight } = getComputedStyle(viewer);
+  const free = viewer.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+  if (free > 0) viewer.style.setProperty('--rl-free', `${Math.floor(free)}px`);
   originalView?.setZoom(userZoom);
 }
 
@@ -340,11 +344,13 @@ function render(): void {
   const home = element(stage === 'idle' ? 'pair-idle' : 'pair-side');
   const pair = element('pair');
   if (pair.parentElement !== home) home.append(pair);
-  if (stage === 'idle') closeExport(false);
+  if (!done) closeExport(false);
 }
 
 function setStage(next: Stage): void {
   stage = next;
+  // On a phone the drawer would cover the sheets, the progress and Cancel.
+  document.body.removeAttribute('data-drawer');
   render();
   if (next === 'idle') everything.empty();
   else if (next === 'loading') everything.working();
@@ -607,7 +613,8 @@ let makingPdf = false;
 let cuttingPages = false;
 let annotatingPdf = false;
 function renderExport(): void {
-  const isPhase1 = !!released && released.pairKind !== 'docx-docx';
+  // (A withheld comparison releases nothing; its report still says what kind it was.)
+  const isPhase1 = released ? released.pairKind !== 'docx-docx' : reports[0]?.output === 'pdf-compare';
   const copyMap = isPhase1 ? PHASE1_FORMAT_COPY : WORD_FORMAT_COPY;
   menuItem('tracked').hidden = isPhase1;
   menuItem('pdf-annotated').hidden = !(isPhase1 && hasOriginalPages());
@@ -1770,6 +1777,8 @@ async function createPhase1(
 
   const started = performance.now();
   let outcome: (() => void) | undefined;
+  /** The comparison ran to its end and the Checker spoke, whether or not it let the redline through. */
+  let judged = false;
   let origAnalysisRef: PdfAnalysis | undefined;
   let modAnalysisRef: PdfAnalysis | undefined;
   let totalOcrNeeded = 0;
@@ -1917,6 +1926,7 @@ async function createPhase1(
     );
 
     await showPhase1Result(result, pairKind, original.bytes, modified.bytes, details, when);
+    judged = true;
     await new Promise((resolve) =>
       setTimeout(resolve, Math.max(0, MIN_CREATING_MS - (performance.now() - started))),
     );
@@ -1964,7 +1974,7 @@ async function createPhase1(
     createCountdown = undefined;
     resetLoadingUi();
     running = false;
-    const finished = !!released;
+    const finished = judged;
     if (!finished) clearResults();
     setStage(finished ? 'done' : 'idle');
     outcome?.();

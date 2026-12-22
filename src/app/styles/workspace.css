@@ -91,6 +91,8 @@
 /* ---------- the three views ---------- */
 .rl-main:not([data-view='everything'])[data-stage='done'] :is(.room, .rl-strip) { display: none; }
 .rl-sides { display: none; }
+/* no redline to look at: no views of it to choose from */
+.rl-main[data-blank][data-stage='done'] :is(.rl-views, .rl-sides, .rl-strip) { display: none; }
 .rl-main[data-view='side'][data-stage='done'] .rl-sides { position: absolute; inset: 80px 0 0; overflow: auto; box-sizing: border-box; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 20px; padding: 12px calc(var(--rl-detail) + 24px) 60px 26px; }
 .rl-sides .rl-sidetitle { font-size: 17px; }
 
@@ -235,8 +237,8 @@
 /* ---------- original PDF pages ---------- */
 .rl-orig-host { display: flex; flex-direction: column; align-items: center; gap: 28px; margin: 0 auto; width: fit-content; min-width: 100%; }
 .rl-pdf-spread { display: grid; gap: 18px; align-items: start; margin: 0 auto; }
-.rl-pdf-spread-single { grid-template-columns: calc(740px * var(--rl-orig-zoom, 1)); }
-.rl-pdf-spread-dual { grid-template-columns: repeat(2, calc(435px * var(--rl-orig-zoom, 1))); }
+.rl-pdf-spread-single { grid-template-columns: calc(min(740px, var(--rl-free, 740px)) * var(--rl-orig-zoom, 1)); }
+.rl-pdf-spread-dual { grid-template-columns: repeat(2, calc(min(435px, (var(--rl-free, 888px) - 18px) / 2) * var(--rl-orig-zoom, 1))); }
 .rl-pdf-tile { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .rl-pdf-caption { font-size: 14px; color: var(--rl-soft); }
 .rl-pdf-pagebox { position: relative; width: 100%; background: #FFFFFF; border-radius: var(--rl-r-sheet); overflow: hidden; }
@@ -264,15 +266,15 @@
 .rl-pdf-placeholder { padding: 48px 18px; border-radius: var(--rl-r-card); background: var(--rl-panel); color: var(--rl-soft); font-size: var(--rl-t-ui); text-align: center; }
 .rl-orig-gap { width: min(100%, 520px); margin: 4px auto; padding: 9px 16px; box-sizing: border-box; font-size: var(--rl-t-ui); color: var(--rl-soft); text-align: center; }
 @media (max-width: 960px) {
-  .rl-pdf-spread-single, .rl-pdf-spread-dual { grid-template-columns: calc(min(640px, 92vw) * var(--rl-orig-zoom, 1)); }
+  .rl-pdf-spread-single, .rl-pdf-spread-dual { grid-template-columns: calc(min(640px, 92vw, var(--rl-free, 640px)) * var(--rl-orig-zoom, 1)); }
 }
 
 /* ---------- narrower windows ---------- */
 @media (max-width: 1240px) and (min-width: 861px) { :root { --rl-side: 280px; --rl-detail: 300px; } .rl-striphint { display: none; } }
 /* A phone: the middle fills the screen, the list is a drawer, one change is a panel at the foot. */
 @media (max-width: 860px) {
-  .rl-app { height: 100dvh; min-height: 540px; display: block; overflow: hidden; }
-  .rl-main { position: absolute; inset: 0; min-height: 0; overflow: hidden; }
+  .rl-app { height: 100dvh; min-height: 540px; display: block; overflow: hidden; overflow: clip; }
+  .rl-main { position: absolute; inset: 0; min-height: 0; overflow: hidden; overflow: clip; }
   .rl-side { position: absolute; z-index: 12; left: 0; top: 0; bottom: 0; width: min(330px, 88vw); overflow-y: auto; transform: translateX(-102%); visibility: hidden; transition: transform 240ms var(--rl-arrive), visibility 0s 240ms; }
   [data-drawer] .rl-side { transform: none; visibility: visible; transition: transform var(--rl-panel-in) var(--rl-drawer), visibility 0s; }
   .rl-drawerveil { position: absolute; z-index: 11; }

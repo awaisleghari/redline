@@ -33,9 +33,9 @@ function handOf(element: Element, type: string): Hand {
   };
 }
 
-export function paintPage(canvas: HTMLCanvasElement, box: HTMLElement, width: number, marked: boolean): void {
+export function paintPage(canvas: HTMLCanvasElement, box: HTMLElement, width: number, marked: boolean): boolean {
   const frame = box.getBoundingClientRect();
-  if (!frame.width) return;
+  if (!frame.width) return false;
   const scale = width / frame.width;
   canvas.width = Math.round(width);
   canvas.height = Math.round(frame.height * scale);
@@ -107,4 +107,5 @@ export function paintPage(canvas: HTMLCanvasElement, box: HTMLElement, width: nu
       pen.fillText(word[0], x, y + ascent, w + 1);
     }
   }
+  return true;
 }

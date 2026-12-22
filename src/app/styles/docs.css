@@ -2,7 +2,7 @@
 @import './base.css';
 
 .rl-side { gap: 12px; }
-.rl-main { overflow: hidden; }
+.rl-main { overflow: hidden; overflow: clip; }
 .doc-glow { position: absolute; left: 0; right: 0; top: -150px; height: 620px; background: var(--rl-sky); opacity: .72; pointer-events: none; }
 
 /* ---------- search ---------- */

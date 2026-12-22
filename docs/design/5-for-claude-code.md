@@ -12,6 +12,10 @@ The kit's tests of the document start in the Page view, so they could not see wh
 - A download that fails, or comes with a remark, after Export was closed says so over the document. The Export button shows the time left.
 - On a phone: zoom, the menu before a comparison, and a withheld output are all within reach.
 - The browser's own zoom keys are left alone outside the Page view.
+- A comparison of PDFs that fails its checks keeps its report and says so in the middle; the kit went back to the empty screen.
+- Starting again clears the comparison before it, so that nothing covers the progress and Cancel.
+- `.rl-main` and `.rl-app` use `overflow: clip`. With `hidden`, a browser could scroll towards the panels waiting outside the window and push the workspace aside.
+- A page the room could not paint (it was not laid out at that moment) is painted when the reader is back: `paint` returns false, `resume()` tries again.
 
 The base is commit `f8e5780` of `awaisleghari/redline`. `code/` holds complete files under their repository paths. `redline-design.patch` is the same change as one Git patch.
 

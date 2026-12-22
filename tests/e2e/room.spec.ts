@@ -4,6 +4,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { Document, Packer, Paragraph } from 'docx';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { initialize } from 'docxodus/core';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { buildPair, pairById } from '../fixtures/pairs';
@@ -11,7 +12,7 @@ import { buildPair, pairById } from '../fixtures/pairs';
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 test.use({ storageState: { cookies: [], origins: [] } });
 
-async function compare(page: Page, files?: { original: Uint8Array; modified: Uint8Array }): Promise<string[]> {
+async function compare(page: Page, files?: { original: Uint8Array; modified: Uint8Array }, state = 'done'): Promise<string[]> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => void (message.type() === 'error' && errors.push(message.text())));
@@ -20,7 +21,7 @@ async function compare(page: Page, files?: { original: Uint8Array; modified: Uin
   await page.locator('#original').setInputFiles({ name: 'Services Agreement v6.docx', mimeType: DOCX, buffer: Buffer.from(pair.original) });
   await page.locator('#modified').setInputFiles({ name: 'Services Agreement v7.docx', mimeType: DOCX, buffer: Buffer.from(pair.modified) });
   await page.locator('#create').click();
-  await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
+  await expect(page.locator('#status')).toHaveAttribute('data-state', state, { timeout: 60_000 });
   return errors;
 }
 
@@ -121,6 +122,44 @@ test('on a phone the list is a drawer, one change is a panel at the foot, and no
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
+/** A contract of some pages in which only the second clause changes, so that most pages have no change on them. */
+async function longPair(): Promise<{ original: Uint8Array; modified: Uint8Array }> {
+  const contract = async (days: string): Promise<Uint8Array> => {
+    const clauses = Array.from({ length: 120 }, (_, i) => `${i + 1}. The Supplier shall deliver item ${i + 1} within ${i === 1 ? days : 'thirty'} days of the order, and shall keep a record of each delivery.`);
+    return new Uint8Array(await Packer.toBuffer(new Document({ sections: [{ children: clauses.map((text) => new Paragraph({ text })) }] })));
+  };
+  return { original: await contract('thirty'), modified: await contract('sixty') };
+}
+
+async function choosePdfs(page: Page): Promise<void> {
+  for (const [role, days] of [['original', 'thirty'], ['modified', 'sixty']] as const) {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const sheet = doc.addPage([612, 792]);
+    ['1. The Supplier shall deliver the Goods to the Customer.', `2. The Customer shall pay each invoice within ${days} days.`, '3. This Agreement is governed by the laws of England.'].forEach((text, i) => sheet.drawText(text, { x: 72, y: 700 - i * 42, size: 11, font }));
+    await page.locator(`#${role}`).setInputFiles({ name: `${role}.pdf`, mimeType: 'application/pdf', buffer: Buffer.from(await doc.save()) });
+  }
+  await expect(page.locator('#create')).toBeEnabled();
+}
+
+/** The Checker finds a fault in one output, whatever the output is like. (Only what the page does then is tested here.) */
+async function failCheck(page: Page, output: string): Promise<void> {
+  await page.addInitScript((output) => {
+    const RealWorker = window.Worker;
+    window.Worker = class extends RealWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (options?.name !== 'redline-checker') return;
+        this.addEventListener('message', ({ data }: MessageEvent) => {
+          if (data?.report?.output !== output) return;
+          data.report.passed = false;
+          Object.assign(data.report.checks[0], { passed: false, failure: { message: 'Made to fail by a test.' } });
+        });
+      }
+    };
+  }, output);
+}
+
 /** The colour of the paper of a page on the wall: it differs between the dark and the light room. */
 const paperOf = (page: Page, n: number): Promise<number[]> =>
   page.locator(`.room-page[data-page="${n}"]`).evaluate((sheet: HTMLCanvasElement) => Array.from(sheet.getContext('2d')!.getImageData(1, 1, 1, 1).data));
@@ -143,12 +182,7 @@ test('what the reader must know about the documents is said in every view, and g
 });
 
 test('the room holds every page, also after the Page view was set to the changed pages only', { tag: '@browser-only' }, async ({ page }) => {
-  // Long enough for pages with no change on them; only the second clause changes.
-  const contract = async (days: string): Promise<Uint8Array> => {
-    const clauses = Array.from({ length: 120 }, (_, i) => `${i + 1}. The Supplier shall deliver item ${i + 1} within ${i === 1 ? days : 'thirty'} days of the order, and shall keep a record of each delivery.`);
-    return new Uint8Array(await Packer.toBuffer(new Document({ sections: [{ children: clauses.map((text) => new Paragraph({ text })) }] })));
-  };
-  await compare(page, { original: await contract('thirty'), modified: await contract('sixty') });
+  await compare(page, await longPair());
   const plain = await page.locator('.room-page:not(.is-changed)').last().getAttribute('data-page');
   await page.locator('#view-page').click();
   await page.locator('#pages-changed').click();
@@ -211,4 +245,141 @@ test('on a phone everything the list holds can be reached before a comparison, a
   // The page starts below the tools, however many rows they need.
   const [tools, viewer] = [await page.locator('#viewer-tools').boundingBox(), await page.locator('#viewer').boundingBox()];
   expect(viewer!.y).toBeGreaterThanOrEqual(tools!.y + tools!.height);
+});
+
+test('a page that could not be painted because the reader was already elsewhere is painted on the way back', { tag: '@browser-only' }, async ({ page }) => {
+  await compare(page, await longPair());
+  await page.locator('#view-page').click();
+  await page.locator('#pages-changed').click();
+  await expect(page.locator('#viewer-toast')).toContainText('changed pages');
+  // In and out of the room, with the painting under way each time.
+  await page.evaluate(async () => {
+    const press = (id: string): void => document.getElementById(id)!.click();
+    for (let i = 0; i < 3; i++) {
+      press('view-everything');
+      document.querySelector<HTMLElement>('[data-theme-toggle]')!.click();
+      await new Promise(requestAnimationFrame);
+      press('view-page');
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    press('view-everything');
+  });
+  const papers = (): Promise<number> => page.locator('.room-page').evaluateAll((sheets) => new Set(sheets.map((sheet) => (sheet as HTMLCanvasElement).getContext('2d')!.getImageData(1, 1, 1, 1).data.join())).size);
+  await expect.poll(papers).toBe(1);
+});
+
+test('a comparison of PDFs that fails its checks says so in the middle, with its checks, and offers no views and no files', { tag: '@browser-only' }, async ({ page }) => {
+  await failCheck(page, 'pdf-compare');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app');
+  await choosePdfs(page);
+  await page.locator('#create').click();
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'withheld', { timeout: 60_000 });
+  await expect(page.locator('#idle')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'redline withheld' })).toBeInViewport();
+  await expect(page.locator('#viewer-message')).toHaveText('Made to fail by a test.');
+  await expect(page.locator('#view-everything')).toBeHidden();
+  await page.locator('#withheld-checks').click();
+  await expect(page.locator('#report-pdfcompare li[data-passed="false"]').first()).toBeVisible();
+  await expect(page.locator('#download')).toBeDisabled();
+  // The two drafts are still there, to compare again or to change.
+  await page.locator('#export-close').click();
+  await page.locator('#drawer-open').click();
+  await expect(page.locator('#create-again')).toBeEnabled();
+  await expect(page.locator('#withheld-note')).toBeVisible();
+});
+
+test('on a phone, where the panel stands behind a button, a withheld Word file is said over the document too', { tag: '@browser-only' }, async ({ page }) => {
+  await failCheck(page, 'tracked-changes');
+  await compare(page, undefined, 'withheld');
+  const notice = page.locator('#withheld-notice');
+  await expect(notice).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#withheld-notice-text')).toHaveText('One of the two Word files did not pass its checks and has been withheld. See the checks.');
+  await page.locator('#withheld-notice-open').click();
+  await expect(page.locator('#report-tracked li[data-passed="false"]').first()).toBeVisible();
+});
+
+test('comparing again clears the comparison before it: no panel over Cancel, no drawer, no old list', { tag: '@browser-only' }, async ({ page }) => {
+  // While `held` is a list, what the page asks of its workers waits in it.
+  await page.addInitScript(() => {
+    const RealWorker = window.Worker;
+    window.Worker = class extends RealWorker {
+      override postMessage(message: unknown, transfer?: unknown): void {
+        const send = (): void => super.postMessage(message, transfer as Transferable[]);
+        const { held } = window as unknown as { held?: (() => void)[] };
+        if (held) held.push(send);
+        else send();
+      }
+    };
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/app');
+  await choosePdfs(page);
+  await page.locator('#create').click();
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
+  await page.locator('#view-page').click();
+  await expect(page.locator('#detail')).toBeVisible();
+  await page.locator('#drawer-open').click();
+  // The work is held up, so that the comparison can be looked at while it runs, and cancelled.
+  await page.evaluate(() => void ((window as unknown as { held?: (() => void)[] }).held = []));
+  await page.locator('#create-again').click();
+  await expect(page.locator('#loading')).toBeVisible();
+  await expect(page.locator('body')).not.toHaveAttribute('data-drawer');
+  await expect(page.locator('#detail')).toBeHidden();
+  await expect(page.locator('.rl-change')).toHaveCount(0);
+  await page.locator('#create-cancel').click({ timeout: 5000 });
+  await page.evaluate(() => {
+    const page = window as unknown as { held?: (() => void)[] };
+    const waiting = page.held ?? [];
+    delete page.held;
+    for (const send of waiting) send();
+  });
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'cancelled');
+});
+
+test('a redline that passed but cannot be drawn is not called a redline without changes', { tag: '@browser-only' }, async ({ page }) => {
+  await page.route('**/pdf-flowing-view*.js', (route) => route.abort());
+  await page.goto('/app');
+  await choosePdfs(page);
+  await page.locator('#create').click();
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
+  await expect(page.getByRole('heading', { name: 'redline not shown' })).toBeVisible();
+  await expect(page.locator('#review-tally')).toHaveText('The changes cannot be listed without the redline.');
+  expect(Number(await page.locator('#changes-total').textContent())).toBeGreaterThan(0);
+  await expect(page.locator('#view-page')).toBeHidden();
+});
+
+test('with everything reviewed a change can still be read; two drafts that are the same stand side by side', { tag: '@browser-only' }, async ({ page }) => {
+  const pair = await buildPair(pairById('one-word-change'));
+  await compare(page, pair);
+  const rows = page.locator('.rl-change');
+  await rows.first().click();
+  for (let i = await rows.count(); i > 0; i--) await page.locator('#mark-reviewed').click();
+  await expect(page.locator('#detail-all')).toBeVisible();
+  await rows.first().click();
+  await expect(page.locator('#detail-one')).toBeVisible();
+  await expect(page.locator('#detail-was')).not.toBeEmpty();
+  await expect(page.locator('.rl-seen')).toHaveCount(await rows.count());
+
+  await compare(page, { original: pair.original, modified: pair.original });
+  await expect(page.locator('#review-tally')).toHaveText('No changes to review');
+  await page.locator('#view-side').click();
+  for (const side of ['was', 'now']) await expect(page.locator(`#side-${side} .page-box`)).toContainText('Supplier');
+});
+
+test('the panels that wait outside the window can never push the workspace aside', { tag: '@browser-only' }, async ({ page }) => {
+  for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/app');
+    // Whatever tries it: a browser bringing something into view, a search in the page, the keyboard.
+    const moved = await page.evaluate(() => {
+      const main = document.querySelector('.rl-main')!;
+      main.scrollTo(400, 400);
+      document.getElementById('detail')!.scrollIntoView({ block: 'end', inline: 'end' });
+      return [main.scrollLeft, main.scrollTop, main.getBoundingClientRect().left - document.querySelector('.rl-main')!.parentElement!.getBoundingClientRect().left - (main as HTMLElement).offsetLeft, window.scrollX];
+    });
+    expect(moved).toEqual([0, 0, 0, 0]);
+  }
 });

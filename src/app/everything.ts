@@ -37,6 +37,8 @@ export class Everything {
   view: View;
   /** The reader has gone to a change: from then on, changing the view keeps it in sight. */
   touched = false;
+  /** The last change was just reviewed: the panel says so, until the reader goes to a change again. */
+  private closing = false;
   private readonly main = document.querySelector<HTMLElement>('.rl-main')!;
   private readonly stage = get('room');
   private readonly room: Room;
@@ -136,9 +138,26 @@ export class Everything {
 
   /** The two documents are being compared: the rows close. */
   working(): void {
+    window.clearTimeout(this.lighting);
     this.main.dataset.stage = 'loading';
     get('drawer-open').textContent = 'Menu';
+    // Nothing of the comparison before this one stays: no list, no open page, no panel over the progress and Cancel.
+    this.doc = undefined;
+    this.pages = undefined;
+    this.changes = [];
+    this.current = 0;
+    this.touched = false;
+    this.closing = false;
+    this.seen.clear();
+    this.shownKind = 'all';
+    this.room.page(0);
+    this.room.light(false);
     this.room.open(false);
+    clearSides(this.hosts());
+    this.list();
+    this.strip();
+    this.say(0);
+    this.render();
   }
 
   /**
@@ -147,6 +166,7 @@ export class Everything {
    */
   ready(doc: HTMLElement, pages: PagesView | undefined, total: number, counted?: number): void {
     this.main.dataset.stage = 'done';
+    this.main.toggleAttribute('data-blank', !pages);
     get('drawer-open').textContent = 'Changes';
     this.doc = doc;
     this.pages = pages;
@@ -169,7 +189,8 @@ export class Everything {
     this.uncounted = counted === undefined ? 0 : counted - this.changes.length;
     // Between two PDFs the comparison counts smaller pieces than the reader steps through; those figures stay on the
     // cover page and in the checks. The counts beside the list count its rows.
-    if (counted === undefined) {
+    if (counted === undefined && pages) {
+      get('changes-total').textContent = String(this.changes.length);
       for (const cell of Array.from(document.querySelectorAll<HTMLElement>('#summary [data-kind]'))) {
         cell.querySelector('.rl-count')!.textContent = String(this.changes.filter((change) => change.kind === cell.dataset.kind).length);
       }
@@ -193,11 +214,12 @@ export class Everything {
     this.main.dataset.view = view;
     for (const one of VIEWS) get(`view-${one}`).setAttribute('aria-pressed', String(one === view));
     // The notes about the document go where the reader goes.
-    get({ everything: 'notes-room', page: 'notes-page', side: 'notes-side' }[view]).append(get('notes'));
+    get({ everything: 'notes-room', page: 'notes-page', side: 'notes-side' }[this.pages ? view : 'everything']).append(get('notes'));
     this.render();
     // main.ts lays the pages out for this view first: the room and the two sides are read from them.
     this.hooks.viewChanged(view);
     if (view === 'side') this.sides();
+    if (view === 'everything') this.room.resume();
   }
 
   private roomy = (): boolean => window.innerWidth > 860;
@@ -207,7 +229,8 @@ export class Everything {
 
   private sides(): void {
     const change = this.changes.find((one) => one.n === this.current);
-    if (this.doc && change) showSides(this.doc, this.hosts(), change.page, change.n);
+    // With no change to stand on, the first page after the cover: both sides are then the same.
+    if (this.doc && this.pages) showSides(this.doc, this.hosts(), change?.page ?? Math.min(2, this.pages.pages), change?.n ?? 0);
   }
 
   // ---------- going to a change ----------
@@ -218,6 +241,7 @@ export class Everything {
     if (!page || page === this.room.at) this.room.page(0);
     else {
       const here = this.changesOn(page);
+      this.closing = false;
       this.touched ||= here.length > 0;
       if (here.length && !here.some((one) => one.n === this.current)) this.hooks.goTo(here[0]!.n);
       this.room.page(page);
@@ -229,6 +253,7 @@ export class Everything {
   /** From the list, the arrows or the keyboard. */
   choose(n: number): void {
     this.touched = true;
+    this.closing = false;
     this.hooks.goTo(n);
     const page = this.changes.find((change) => change.n === n)?.page;
     if (this.view === 'everything' && page) this.room.page(page);
@@ -251,6 +276,7 @@ export class Everything {
   setCurrent(n: number): void {
     if (n === this.current) return;
     this.current = n;
+    this.closing = false;
     this.render();
   }
 
@@ -260,7 +286,10 @@ export class Everything {
     const at = this.changes.findIndex((change) => change.n === this.current);
     const next = [...this.changes.slice(at + 1), ...this.changes.slice(0, at)].find((change) => !this.seen.has(change.n));
     if (next) this.choose(next.n);
-    else this.render();
+    else {
+      this.closing = true;
+      this.render();
+    }
   }
 
   // ---------- the list, the strip and the panel ----------
@@ -324,7 +353,7 @@ export class Everything {
     const telling = this.main.dataset.stage === 'done' && total > 0 && (this.view !== 'everything' || this.open());
     this.main.toggleAttribute('data-detail', telling);
 
-    get('review-tally').textContent = !total ? 'No changes to review' : done ? `All ${total} reviewed` : `${this.seen.size} of ${total} reviewed`;
+    get('review-tally').textContent = this.main.hasAttribute('data-blank') && this.main.dataset.stage === 'done' ? 'The changes cannot be listed without the redline.' : !total ? 'No changes to review' : done ? `All ${total} reviewed` : `${this.seen.size} of ${total} reviewed`;
     const whole = get('review-bar').querySelector<HTMLElement>('.is-whole');
     if (whole) whole.style.setProperty('--done', `${(this.seen.size / Math.max(1, total)) * 100}%`);
     else Array.from(get('review-bar').children).forEach((part, i) => part.toggleAttribute('data-seen', this.seen.has(this.changes[i]?.n ?? 0)));
@@ -346,8 +375,9 @@ export class Everything {
       else if (!this.seen.has(one.n)) tick?.remove();
     }
 
-    get('detail-one').hidden = done || !change;
-    get('detail-all').hidden = !done;
+    const closing = done && this.closing;
+    get('detail-one').hidden = closing || !change;
+    get('detail-all').hidden = !closing;
     get<HTMLButtonElement>('mark-reviewed').disabled = !change;
     if (done) get('detail-all-text').textContent = `${total === 1 ? 'The one change is' : `All ${total} changes are`} reviewed. The other ${Math.max(0, (this.pages?.pages ?? 1) - (this.pages?.changed.length ?? 0) - 1)} pages have no marked changes.${this.uncounted ? ` The cover page counts ${total + this.uncounted} changes and this list holds ${total}, so look through the pages as well.` : ''}`;
     if (!change) return;
@@ -359,7 +389,7 @@ export class Everything {
     this.tell(get('detail-was'), change.was, change.kind === 'inserted' ? 'Not in the original.' : '', change.kind);
     this.tell(get('detail-now'), change.now, change.kind === 'deleted' ? 'Not in the new version.' : '', change.kind);
     get('detail-same').hidden = change.kind !== 'formatting';
-    get('mark-reviewed').textContent = this.seen.has(change.n) ? 'Reviewed. Go to the next' : 'Mark as reviewed';
+    get('mark-reviewed').textContent = done ? 'All reviewed' : this.seen.has(change.n) ? 'Reviewed. Go to the next' : 'Mark as reviewed';
   }
 
   private tell(into: HTMLElement, pieces: Piece[], none: string, kind: ChangeKind): void {

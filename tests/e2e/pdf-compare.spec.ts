@@ -567,6 +567,10 @@ test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag
       await page.locator('#orig-layout-dual').click();
       await expect(page.locator('#orig-layout-dual')).toHaveAttribute('aria-pressed', 'true');
       await expect(page.locator('#pdf-original-host .rl-pdf-spread').first().locator('.rl-pdf-pagebox')).toHaveCount(2);
+      // Both pages stand clear of the panel that tells the change.
+      const panel = (await page.locator('#detail').boundingBox())!;
+      const right = await page.locator('#pdf-original-host .rl-pdf-pagebox').evaluateAll((boxes) => Math.max(...boxes.map((box) => box.getBoundingClientRect().right)));
+      expect(right).toBeLessThanOrEqual(panel.x);
       await page.locator('#orig-layout-single').click();
 
       // Zoom controls work on Original Pages
