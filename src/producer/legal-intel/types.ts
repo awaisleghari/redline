@@ -18,10 +18,14 @@ export interface IntelSpan {
   page?: number;
   /** True for struck old clause numbers injected by RedlineOldNumber (originalText only). */
   isOldNumber?: boolean;
+  /** True for a number that Word counts itself, which nobody typed. */
+  isAutoNumber?: boolean;
+  /** What stood here in the original, if Word has counted anew (`withOriginalNumbers`). */
+  originalText?: string;
 }
 
-/** `running`: a header or footer, which is on the page but in no clause. */
-export type IntelBlockKind = 'heading' | 'paragraph' | 'table_row' | 'footnote' | 'running';
+/** `running`: a header or footer, which is on the page but in no clause. `contents`: a line of the table of contents. */
+export type IntelBlockKind = 'heading' | 'paragraph' | 'table_row' | 'footnote' | 'running' | 'contents';
 
 export interface IntelBlock {
   /** Zero-based index within `LegalInsightsDoc.blocks`. */
@@ -33,6 +37,12 @@ export interface IntelBlock {
   spans: IntelSpan[];
   /** Which block of the PDF comparison it was made from (`data-block` in the flowing view). */
   sourceBlock?: string;
+  /** The name of its look on the page (its classes): the clauses of a contract share one. */
+  look?: string;
+  /** The schedule or exhibit that it is in. The body of the contract has none. */
+  part?: string;
+  /** It opens a clause, in the original and now, though it may have no heading's style (`annotateClauseLabels`). */
+  opens?: { orig: boolean; mod: boolean };
   /** Nearest preceding heading or clause label, filled by `annotateClauseLabels`. */
   clauseLabel?: string;
 }
@@ -129,6 +139,11 @@ export interface CrossRefIssue {
   reasonKind: CrossRefReasonKind;
   /** For a Word field: Word itself prints an error in the place of the reference. */
   printsError?: boolean;
+  /**
+   * Found in neither version, and these words are not new. So nothing can be said of it, and it may be right: it can
+   * name a law or another document, or a part that the rules cannot read. `LegalInsightsReport.unfoundBefore` holds these apart.
+   */
+  unfoundBefore?: boolean;
   reason: string;
   clauseLabel: string;
   page: number;
@@ -157,6 +172,8 @@ export interface LegalInsightsReport {
   figures: FigureChange[];
   definedTerms: DefinedTermRipple[];
   crossRefs: CrossRefIssue[];
+  /** References that could not be found in either version. They are not counted as findings about this revision. */
+  unfoundBefore: CrossRefIssue[];
   counts: LegalInsightsCounts;
   digest: LegalInsightsDigest;
   meta?: LegalInsightsDoc['meta'];

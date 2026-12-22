@@ -3,7 +3,9 @@
  * must never be called broken, whichever way was used.
  */
 import { describe, expect, it } from 'vitest';
-import { analyzeLegalInsights, formatFiguresDigestPlainText, type IntelBlock } from '../../src/producer/legal-intel';
+import { analyzeLegalInsights, formatFiguresDigestPlainText, formatFullInsightsPlainText, type IntelBlock } from '../../src/producer/legal-intel';
+import { projectBlockText } from '../../src/producer/legal-intel/context';
+import { withOriginalNumbers } from '../../src/producer/legal-intel/original-numbers';
 
 type Row = string | { heading: string } | { was: string; now: string };
 const blocks = (rows: Row[]): IntelBlock[] =>
@@ -16,7 +18,11 @@ const blocks = (rows: Row[]): IntelBlock[] =>
           : [...(row.was ? [{ op: 'delete' as const, text: row.was, stopId: index + 1, page: 1 }] : []), ...(row.now ? [{ op: 'insert' as const, text: row.now, stopId: index + 1, page: 1 }] : [])];
     return { index, kind: typeof row === 'object' && 'heading' in row ? 'heading' : 'paragraph', page: 1, spans };
   });
-const found = (rows: Row[]): string[] => analyzeLegalInsights({ blocks: blocks(rows) }).crossRefs.map((one) => one.reason);
+/** Every reference that was not found or was renumbered, whether or not this revision is the cause. */
+const found = (rows: Row[], kind?: IntelBlock['kind']): string[] => {
+  const report = analyzeLegalInsights({ blocks: blocks(rows).map((block) => ({ ...block, kind: kind ?? block.kind })) });
+  return [...report.crossRefs, ...report.unfoundBefore].map((one) => one.reason);
+};
 
 describe('references to clauses, however they are numbered', () => {
   it('finds a clause numbered without a word, called clause, section or article', () => {
@@ -32,8 +38,10 @@ describe('references to clauses, however they are numbered', () => {
 
   it('still reports a clause that went, and one that took its number, in the word the reference uses', () => {
     const rows: Row[] = ['5. Liability', 'Subject to clause 6, liability is limited.', { was: '6. Indemnity', now: '' }, { was: '7. Term', now: '6. Term' }, 'It ends in June.'];
-    expect(found(rows)).toEqual(['Clause 7 was renumbered to Clause 6 in this turn; confirm this reference still points to the intended clause.']);
-    expect(found([...rows, 'See clause 7.'])).toContain('Clause 7 was deleted in this turn.');
+    expect(found(rows)).toEqual(['Old Clause 6 was deleted in this turn, and old Clause 7 was renumbered to Clause 6; confirm this reference still points to the intended clause.']);
+    // Clause 7 is not gone: it is clause 6 now.
+    expect(found([...rows, 'See clause 7.'])).toContain('Old Clause 7 was renumbered to Clause 6 in this turn; confirm this reference still points to the intended clause.');
+    expect(found(['5. Liability', 'Subject to clause 6, liability is limited.', { was: '6. Indemnity', now: '' }])).toEqual(['Clause 6 was deleted in this turn.']);
   });
 
   it('sees the renumbering when the redline holds the new heading in two paragraphs', () => {
@@ -44,7 +52,7 @@ describe('references to clauses, however they are numbered', () => {
       { index: 2, kind: 'paragraph', page: 1, spans: spans(['delete', 'The Provider will indemnify the Client.']) },
       { index: 3, kind: 'paragraph', page: 1, spans: spans(['delete', '7. '], ['equal', 'Term']) },
     ];
-    expect(analyzeLegalInsights({ blocks: split }).crossRefs.map((one) => one.reason)).toEqual(['Clause 7 was renumbered to Clause 6 in this turn; confirm this reference still points to the intended clause.']);
+    expect(analyzeLegalInsights({ blocks: split }).crossRefs.map((one) => one.reason)).toEqual(['Old Clause 6 was deleted in this turn, and old Clause 7 was renumbered to Clause 6; confirm this reference still points to the intended clause.']);
   });
 
   it('says which clause a figure is in when the headings have no style, and does not take a list for clauses', () => {
@@ -52,6 +60,80 @@ describe('references to clauses, however they are numbered', () => {
       blocks: blocks(['1. Definitions', 'Words have their usual meaning.', '2. Payment', 'The fee is as follows.', '1. First, the deposit.', { was: 'The fee is $50.', now: 'The fee is $60.' }, '30 June 2027', { was: '$5', now: '$6' }]),
     });
     expect(report.figures.map((one) => one.clauseLabel)).toEqual(['Section 2 — Payment', 'Section 2 — Payment']);
+  });
+});
+
+describe('clauses that Word counts itself', () => {
+  type Part = [number: string, words: string, was?: 'deleted' | 'inserted'];
+  /** As the page shows it: the number that a clause has now, or, on a clause that is gone, the number it had. */
+  const counted = (parts: Part[]): IntelBlock[] => parts.map(([number, words, was], index) => ({
+    index, kind: /^\d+$/.test(number) ? 'heading' : 'paragraph', page: 1,
+    spans: [
+      ...(!number ? [] : was === 'deleted' ? [{ op: 'delete' as const, text: `${number} `, isOldNumber: true }] : [{ op: 'equal' as const, text: `${number} `, isAutoNumber: true }]),
+      { op: was === 'deleted' ? 'delete' as const : was === 'inserted' ? 'insert' as const : 'equal' as const, text: words, stopId: was ? index + 1 : undefined },
+    ],
+  }));
+  const originals = (parts: Part[]): string[] => withOriginalNumbers(counted(parts)).map((block) => /^(?:ARTICLE )?\S*/.exec(projectBlockText(block).originalText)![0]);
+  const reasons = (parts: Part[]): string[] => analyzeLegalInsights({ blocks: counted(parts) }).crossRefs.map((one) => one.reason.replace(/;.*/, ''));
+
+  it('finds the number each clause had', () => {
+    expect(originals([['1', 'Data'], ['1.1', 'A'], ['2', 'Fees', 'deleted'], ['2.1', 'B', 'deleted'], ['2', 'Term'], ['2.1', 'C'], ['2.2', 'D', 'deleted'], ['2.2', 'E'], ['3', 'Law'], ['3.1', 'F']]))
+      .toEqual(['1', '1.1', '2', '2.1', '3', '3.1', '2.2', '3.3', '4', '4.1']);
+    // Added, and written anew.
+    expect(originals([['1', 'Data'], ['2', 'Fees', 'inserted'], ['3', 'Term'], ['3', 'Law', 'deleted'], ['4', 'Courts', 'inserted'], ['5', 'Notices']])).toEqual(['1', '', '2', '3', '', '4']);
+    // Letters, Roman numerals, and "Article 2" over "2.1".
+    expect(originals([['1.', 'Pay'], ['(a)', 'one'], ['(b)', 'two', 'deleted'], ['(b)', 'three'], ['(i)', 'four', 'deleted'], ['(i)', 'five'], ['(c)', 'six'], ['2.', 'Term'], ['(a)', 'seven']])).toEqual(['1.', '(a)', '(b)', '(c)', '(i)', '(ii)', '(d)', '2.', '(a)']);
+    expect(originals([['ARTICLE I', 'Data'], ['ARTICLE II', 'Loans', 'deleted'], ['ARTICLE II', 'Default'], ['2.1', 'It is.'], ['ARTICLE III', 'Law']])).toEqual(['ARTICLE I', 'ARTICLE II', 'ARTICLE III', '3.1', 'ARTICLE IV']);
+    // The number shown on a clause that went can be wrong. Its neighbours tell.
+    expect(originals([['7', 'Data'], ['2', 'Fees', 'deleted'], ['8', 'Term']])).toEqual(['7', '8', '9']);
+    // A list in a clause begins at 1, and the clauses go on after it. So does a schedule.
+    expect(originals([['1', 'Data', 'deleted'], ['1', 'Fees'], ['2', 'Term'], ['1', 'first'], ['2', 'second', 'deleted'], ['2', 'third'], ['3', 'Law'], ['1', 'Hours'], ['2', 'Staff']])).toEqual(['1', '2', '3', '1', '2', '3', '4', '1', '2']);
+  });
+
+  it('warns of every reference that now leads to another clause, in the middle of the contract too', () => {
+    const contract: Part[] = [['1', 'Data'], ['1.1', 'Subject to clause 3 and clause 4.1.'], ['2', 'Fees', 'deleted'], ['2.1', 'They are due.', 'deleted'], ['2', 'Term'], ['2.1', 'It ends in June.'], ['3', 'Law'], ['3.1', 'English law applies.'], ['4', 'Notices'], ['4.1', 'In writing.']];
+    expect(reasons(contract)).toEqual(['Old Clause 3 was renumbered to Clause 2 in this turn (new content now sits at Clause 3)', 'Old Clause 4.1 was renumbered to Clause 3.1 in this turn (new content now sits at Clause 4.1)']);
+    // The words of the sub-clause were changed: the clause above it tells.
+    expect(reasons([['1', 'See clause 3.1.'], ['2', 'Fees', 'deleted'], ['2', 'Term'], ['2.1', 'New words.', 'inserted'], ['2.2', 'Old words.']])).toEqual(['Old Clause 3.1 was renumbered to Clause 2.2 in this turn']);
+    expect(reasons([['1', 'See clause 2.'], ['2', 'Fees'], ['3', 'Term', 'inserted']])).toEqual([]);
+  });
+});
+
+/** "{old|new}" is a change. */
+const marked = (lines: string[]): IntelBlock[] => lines.map((line, index) => ({
+  index, kind: 'paragraph', page: 1,
+  spans: line.split(/(\{[^}]*\})/).filter(Boolean).flatMap((part, n): IntelBlock['spans'] => {
+    if (part[0] !== '{') return [{ op: 'equal', text: part }];
+    const [was, now] = part.slice(1, -1).split('|');
+    return [...(was ? [{ op: 'delete' as const, text: was, stopId: n + 1 }] : []), ...(now ? [{ op: 'insert' as const, text: now, stopId: n + 1 }] : [])];
+  }),
+}));
+const told = (lines: string[]): string[] => analyzeLegalInsights({ blocks: marked(lines) }).crossRefs.map((one) => one.reason.replace(/;.*/, ''));
+
+describe('a paragraph that is in both versions is the same clause, whatever its number and its words', () => {
+  it('follows clauses that begin with the same words', () => {
+    const same = 'The Supplier shall ensure that all';
+    expect(told(['1. Term', 'x', '2. Services', `2.1 ${same} staff are trained.`, `{2.2 ${same} sites are clean.|}`, `2.{3|2} ${same} data are safe.`, `2.{4|3} ${same} tools are tested.`, '3. General', 'See clause 2.3 and clause 2.4.']))
+      .toEqual(['Old Clause 2.3 was renumbered to Clause 2.2 in this turn (new content now sits at Clause 2.3)', 'Old Clause 2.4 was renumbered to Clause 2.3 in this turn']);
+    expect(told(['1. Term', 'x', '{2. Premises|}', '{They are on the plan.|}', '{3|2}. Services', `{3|2}.1 ${same} staff are trained.`, `{3.2 ${same} sites are clean.|}`, `{3.3|2.2} ${same} data are safe.`, `{3.4|2.3} ${same} tools are tested.`, '{4|3}. General', 'See clause 3.3 and clause 3.4.']))
+      .toEqual(['Old Clause 3.3 was renumbered to Clause 2.2 in this turn', 'Old Clause 3.4 was renumbered to Clause 2.3 in this turn']);
+  });
+
+  it('follows the items under a clause, though the clause has no title', () => {
+    for (const clause of ['2. The Customer shall do all of the following:', '2. Duties']) {
+      expect(told(['1. Term', 'x', clause, '(a) pay;', '{(b) report;|}', '({c|b}) keep records.', '3. General', 'See clause 2(c) and clause 2(b).']), clause)
+        .toEqual(['Old Clause 2(c) was renumbered to Clause 2(b) in this turn', 'Old Clause 2(b) was deleted in this turn, and old Clause 2(c) was renumbered to Clause 2(b)']);
+    }
+  });
+
+  it('knows clauses that changed places by their titles, and never takes a paragraph of a schedule for one', () => {
+    expect(told(['1. Term', 'x', '2. {Payment|Liability}', 'a', '3. {Liability|Payment}', 'b', '4. General', 'See clause 2 and clause 3.']))
+      .toEqual(['Old Clause 2 was renumbered to Clause 3 in this turn (new content now sits at Clause 2)', 'Old Clause 3 was renumbered to Clause 2 in this turn (new content now sits at Clause 3)']);
+    expect(told(['1. Term', 'x', '{2. Payment|}', '{Money.|}', '{3|2}. General', 'See clause 2.', 'Schedule 1 - Fees', '1. Rates', 'x', '2. Taxes', 'x', '3. Payment', 'x'])).toEqual(['Old Clause 2 was deleted in this turn, and old Clause 3 was renumbered to Clause 2']);
+  });
+
+  it('counts a reference as new if only a part of its number was taken out', () => {
+    expect(told(['1. Term', 'x', '2. Pay', 'See clause {1|}9 and clause 7{.1|}.', '3. End', 'x'])).toEqual(['No Clause 9 was found in the modified document.', 'No Clause 7 was found in the modified document.']);
   });
 });
 
@@ -122,6 +204,39 @@ describe('what an ordinary contract holds that is easily misread', () => {
     expect(found([...start, 'It ends under clause 1 and 30 days after notice, or under clause 2, 10 Business Days later, or clause 1 and 5% more.'])).toEqual([]);
     expect(found([...start, 'Article 28 GDPR, Article 6(1)(f) of the GDPR, section 172 Companies Act 2006, section 1 of the Contracts (Rights of Third Parties) Act 1999 and Section 409A of the Code apply.'])).toEqual([]);
     expect(found([...start, 'See clauses 1, 2 and 9.'])).toEqual(['No Clause 9 was found in the modified document.']);
+  });
+
+  it('keeps what this revision broke apart from what could not be found before it either', () => {
+    const report = analyzeLegalInsights({ blocks: blocks([
+      '1. Data', 'Words.', '2. Term', 'See section 45, clause 3 and clause 9.', { was: '3. Notices', now: '' }, { was: 'It ends on notice.', now: 'It ends under clause 8.' },
+    ]) });
+    expect(report.crossRefs.map((one) => one.reason)).toEqual(['Clause 3 was deleted in this turn.', 'No Clause 8 was found in the modified document.']);
+    expect(report.unfoundBefore.map((one) => one.referenceText)).toEqual(['Section 45', 'Clause 9']);
+    expect(report.counts).toMatchObject({ crossRefs: 2, crossRefErrors: 2 });
+    expect(formatFullInsightsPlainText(report)).toContain('2 references could not be checked and are not listed here: no such clause or schedule was found in either version. They may name a law or another document.');
+  });
+
+  // Each of these is from a contract that a public body published (tests/corpus).
+  it('reads the wording of real contracts', () => {
+    const start = ['1. Data', 'Words.', '2. Term', '2.1 Words.'];
+    for (const text of [
+      'NOTE FUNDAMENTAL CLAUSES HIGHLIGHTED BLUE', 'USE THE FOLLOWING CLAUSES FOR VOLUNTARY AIDED SCHOOLS', '[Delete Appendix If Not Applicable]', 'as entered in Schedule Part 3A before the award', 'set out in Prescribed Clause LR13 in the register',
+      'a notice under section 146 or section 147 of the Law of Property Act 1925', 'the restrictions in Schedule 4A to the Land Registration Act', 'the Drug Act (21 U.S.C. Section 301 et seq.)', 'within the meaning of Code Section 897(c)-2', 'under section 25 of the National Health Service Act 2006',
+      'a declaration complying with Schedule 2 to that Order', 'Delete clause 2.1e below',
+    ]) expect(found([...start, text]), text).toEqual([]);
+  });
+
+  it('reads a contract in two languages, side by side in a table', () => {
+    const rows: Row[] = ['Artikel 7 Übertragung | Article 7 Transfer of Shares', 'Die Aktien. | The shares.', 'Artikel 8 Einberufung | Article 8 Convocation', { was: 'Binnen 20 Tagen. | Within 20 days, subject to Article 7.', now: 'Binnen 21 Tagen. | Within 21 days, subject to Article 7.' }];
+    const kinds = Object.fromEntries(rows.map((_, i) => [i, 'table_row' as const]));
+    expect(found(rows, 'table_row')).toEqual([]);
+    expect(labels(rows, kinds)).toEqual(['Article 8 — Convocation']);
+  });
+
+  it('does not take the contents, or a list of the schedules, for the schedules', () => {
+    expect(labels(['CONTENTS', 'Schedule 1 – Services', 'Schedule 2 – Fees', 'Schedule 3 – Staff', 'AGREEMENT', fee(9), '1. Definitions', fee(1), '[Schedule 1 – Services', fee(2)])).toEqual(['Preamble', 'Section 1 — Definitions', 'Schedule 1 — Services']);
+    expect(labels(['Schedule 1 – Services', 'A. Hours', 'Schedule 7 – Staff', 'Particulars', fee(9), 'SCHEDULE 1', fee(1)])).toEqual(['Preamble', 'SCHEDULE 1']);
+    expect(labels(['Schedule 2 16', '1. Definitions', fee(1)], { 0: 'contents' })).toEqual(['Section 1 — Definitions']);
   });
 
   it('gives no page where none is known', () => {

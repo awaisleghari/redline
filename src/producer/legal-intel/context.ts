@@ -71,14 +71,14 @@ export function projectBlockText(block: IntelBlock): BlockProjection {
     if (!cleaned) continue;
 
     if (span.isOldNumber) {
-      appendSpan(orig, span, cleaned);
+      appendSpan(orig, span, span.originalText === undefined ? cleaned : normalizeLegalText(span.originalText));
       continue;
     }
 
     if (span.op !== 'equal') hasChange = true;
 
     if (span.op === 'equal') {
-      appendSpan(orig, span, cleaned);
+      appendSpan(orig, span, span.originalText === undefined ? cleaned : normalizeLegalText(span.originalText));
       appendSpan(mod, span, cleaned);
     } else if (span.op === 'delete' || span.op === 'move_from') {
       appendSpan(orig, span, cleaned);
@@ -370,19 +370,28 @@ function openClauses(openings: readonly Opening[], chosen: Set<number>, contents
   }
 }
 
-const PART_RE = /^((?:Schedule|Exhibit|Annexe?|Appendix|Attachment)\s+(?:\d+[A-Z]?|[IVXLCDM]+|[A-Z](?:-\d+)?))(?=\s*[-:.(\u2013\u2014]|\s+["\u201C]?[A-Z]|$)/i;
+const PART_RE = /^\[?((?:Schedule|SCHEDULE|Exhibit|EXHIBIT|Annexe?|ANNEXE?|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+(?:\d+[A-Z]?|[IVXLCDM]+|[A-Z](?:-\d+)?))(?=\s*[-:.(\u2013\u2014\]]|\s+["\u201C]?[A-Z]|$)/;
 
-/** For each paragraph of one version, the clause that it opens, if it opens one. */
-function clauseStarters(texts: readonly string[], blocks: readonly IntelBlock[]): (string | undefined)[] {
+/** "(i) file an application; and/or" is an item, though it has a heading's style. */
+const ITEM_RE = /^\([a-z]{1,4}\)|[;,](?:\s*(?:and|or|and\/or))?$/;
+
+/** For each paragraph of one version: the name of the clause that it opens, if it opens one, and the schedule that it is in. */
+function clauseStarters(texts: readonly string[], blocks: readonly IntelBlock[]): { labels: (string | undefined)[]; opens: ReadonlySet<number>; parts: (string | undefined)[] } {
   const flat = texts.map(squashWhitespace);
-  const inText = blocks.map((block, i) => !!flat[i] && block.kind !== 'footnote' && block.kind !== 'running' && block.kind !== 'table_row' && !isTocLeaderLine(flat[i]!));
+  const inText = blocks.map((block, i) => !!flat[i] && block.kind !== 'footnote' && block.kind !== 'running' && block.kind !== 'contents' && block.kind !== 'table_row' && !isTocLeaderLine(flat[i]!));
   // A schedule named twice in this way is named in the contents first: the last time is the schedule itself.
   const parts = new Map<string, number>();
   flat.forEach((text, i) => {
     const part = inText[i] && text.length <= 120 && PART_RE.exec(text);
     if (part) parts.set(part[1]!.toUpperCase(), i);
   });
-  const opensPart = new Set(parts.values());
+  // Three in a row with nothing between them are a list of the schedules, not the schedules.
+  const order = flat.flatMap((text, i) => (text && inText[i] ? [i] : []));
+  const isPart = (i: number | undefined): boolean => i !== undefined && flat[i]!.length <= 120 && PART_RE.test(flat[i]!);
+  const listed = new Set(order.filter((i, n) => isPart(i) && [[-2, -1], [-1, 1], [1, 2]].some((near) => near.every((d) => isPart(order[n + d])))));
+  // Nor is Schedule 7, if Schedule 1 comes after it: that was the list too.
+  const numbered = [...parts].map(([name, i]) => ({ i, sort: name.split(/\s+/)[0]!, n: parseInt(name.split(/\s+/)[1]!, 10) }));
+  const opensPart = new Set(numbered.filter((one) => !listed.has(one.i) && !numbered.some((later) => later.i > one.i && later.sort === one.sort && later.n < one.n)).map((one) => one.i));
 
   const chosen = new Set<number>();
   const contents = new Set<number>();
@@ -429,17 +438,24 @@ function clauseStarters(texts: readonly string[], blocks: readonly IntelBlock[])
   });
   openClauses(openings, chosen, contents);
 
-  return flat.map((text, i) => {
-    if (!text || contents.has(i)) return undefined;
-    if (opensPart.has(i)) return extractClauseStarterLabel(text, true) ?? partOf[i];
+  const labels = flat.map((text, i) => {
+    if (!text || contents.has(i) || blocks[i]!.kind === 'contents' || (inText[i] && isPart(i) && !opensPart.has(i))) return undefined;
+    if (blocks[i]!.kind === 'table_row') {
+      // A contract in two languages: "Artikel 7 Übertragung | Article 7 Transfer".
+      const cells = texts[i]!.split(' | ').map(squashWhitespace).filter(Boolean);
+      const title = cells.length > 1 && cells.every((cell) => cell.length <= 120) ? cells.find((cell) => /^\[?(?:Article|Section|Clause)\s+\d+[A-Za-z]?\.?\s+[[A-Z]/.test(cell)) : undefined;
+      if (title) return extractClauseStarterLabel(title.replace(/^\[/, ''), true);
+    }
+    if (opensPart.has(i)) return extractClauseStarterLabel(text.replace(/^\[/, ''), true) ?? partOf[i];
     const number = leadingNumberOf(text);
     const dotless = number !== undefined && text.startsWith(`${number} `) && !number.includes('.');
     const label =
-      extractClauseStarterLabel(dotless && chosen.has(i) ? text.replace(number, '$&.') : text, blocks[i]!.kind === 'heading' || (chosen.has(i) && (dotless || isNumberedTitle(text)))) ??
+      extractClauseStarterLabel(dotless && chosen.has(i) ? text.replace(number, '$&.') : text, (blocks[i]!.kind === 'heading' && !ITEM_RE.test(text)) || (chosen.has(i) && (dotless || isNumberedTitle(text)))) ??
       (number && (chosen.has(i) || number.includes('.')) ? `Section ${number}` : undefined);
     // "Section 1" would send the reader to clause 1 of the contract.
     return label && partOf[i] ? `${partOf[i]}, ${label.replace(/^Section /, 'paragraph ')}` : label;
   });
+  return { labels, opens: chosen, parts: partOf };
 }
 
 /**
@@ -453,20 +469,24 @@ export function annotateClauseLabels(blocks: IntelBlock[]): IntelBlock[] {
   // The clause that went, for the paragraphs that went with it.
   let gone: string | undefined;
 
-  return blocks.map((block, i) => {
+  return blocks.map((plain, i) => {
     const proj = projections[i]!;
+    const part = (proj.modifiedText.trim() ? modified : original).parts[i];
+    const block = { ...plain, part, opens: { orig: original.opens.has(i), mod: modified.opens.has(i) } };
     const modTrim = proj.modifiedText.trim();
     if (block.kind === 'footnote') {
       const m = LEADING_FOOTNOTE_NUM_RE.exec(modTrim || proj.originalText.trim());
       return { ...block, clauseLabel: m ? `Footnote ${m[1]}` : 'Footnotes' };
     }
     if (block.kind === 'running') return { ...block, clauseLabel: 'Header or footer' };
+    if (block.kind === 'contents') return { ...block, clauseLabel: 'Contents' };
     if (!modTrim && proj.originalText.trim()) {
-      gone = original[i] ?? gone;
+      gone = original.labels[i] ?? gone;
       return { ...block, clauseLabel: gone ?? active };
     }
-    if (modified[i]) {
-      active = modified[i];
+    const label = modified.labels[i];
+    if (label) {
+      active = label;
       gone = undefined;
     }
     return { ...block, clauseLabel: active };

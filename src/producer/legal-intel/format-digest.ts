@@ -34,6 +34,13 @@ function figureTransition(before: string | null, after: string | null): string {
 const pageNote = (page: number): string => (page > 0 ? ` (p. ${page})` : '');
 const places = (n: number): string => `other place${n === 1 ? '' : 's'}`;
 
+/** The references that no version of the document has a place for are told of, but not as findings about this revision. */
+function unfoundNote(report: LegalInsightsReport): string[] {
+  const n = report.unfoundBefore.length;
+  if (!n) return [];
+  return ['', `${n === 1 ? '1 reference' : `${n} references`} could not be checked and ${n === 1 ? 'is' : 'are'} not listed here: no such clause or schedule was found in either version. ${n === 1 ? 'It' : 'They'} may name a law or another document.`];
+}
+
 function escapeMdCell(value: string): string {
   return value.replace(/\|/g, '\\|');
 }
@@ -73,7 +80,7 @@ export function formatFullInsightsPlainText(report: LegalInsightsReport): string
   const lines = headerLines(report, 'Redline — Legal Insights Brief');
   if (report.counts.total === 0) {
     lines.push('', 'No findings were flagged across Figures & Dates, Defined Terms, or Cross-References.');
-    return lines.join('\n');
+    return [...lines, ...unfoundNote(report)].join('\n');
   }
 
   lines.push('', 'Figures & Dates Digest', ...figuresPlainBody(report));
@@ -96,14 +103,14 @@ export function formatFullInsightsPlainText(report: LegalInsightsReport): string
     }
   }
 
-  return lines.join('\n');
+  return [...lines, ...unfoundNote(report)].join('\n');
 }
 
 export function formatFullInsightsMarkdown(report: LegalInsightsReport): string {
   const lines = headerLines(report, '# Redline — Legal Insights Brief');
   if (report.counts.total === 0) {
     lines.push('', '_No findings were flagged across Figures & Dates, Defined Terms, or Cross-References._');
-    return lines.join('\n');
+    return [...lines, ...unfoundNote(report)].join('\n');
   }
 
   lines.push('', '## Figures & Dates Digest', '', ...figuresMarkdownBody(report));
@@ -126,5 +133,5 @@ export function formatFullInsightsMarkdown(report: LegalInsightsReport): string 
     }
   }
 
-  return lines.join('\n');
+  return [...lines, ...unfoundNote(report)].join('\n');
 }

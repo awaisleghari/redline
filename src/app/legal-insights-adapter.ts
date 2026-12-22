@@ -46,6 +46,7 @@ function blockKindOf(el: Element): IntelBlockKind {
   const tag = (el.localName || el.tagName).toLowerCase();
   // The viewer draws every Word paragraph as <p>, with the name of its style in a class.
   if (/^h[1-6]$/.test(tag) || Array.from(el.classList).some((name) => /^docx-heading/i.test(name))) return 'heading';
+  if (Array.from(el.classList).some((name) => /^docx-TOC\d/i.test(name))) return 'contents';
   if (tag === 'tr') return 'table_row';
   if (el.closest('.page-header, .page-footer, [data-hf-type]')) return 'running';
   if (el.closest('[data-footnote-id]') || el.classList.contains('rl-fn-p')) return 'footnote';
@@ -60,13 +61,15 @@ function pageNumberOf(pageBox: Element): number {
 
 function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
   const spans: IntelSpan[] = [];
+  // Inside a number that Word counts itself.
+  let counted = false;
   const pushText = (text: string, curOp: IntelOp, curStopId: number | undefined, isOldNumber: boolean): void => {
     if (!text) return;
     const prev = spans[spans.length - 1];
-    if (prev && prev.op === curOp && prev.stopId === curStopId && !!prev.isOldNumber === isOldNumber) {
+    if (prev && prev.op === curOp && prev.stopId === curStopId && !!prev.isOldNumber === isOldNumber && !!prev.isAutoNumber === counted) {
       prev.text += text;
     } else {
-      spans.push({ op: curOp, text, stopId: curStopId, page, isOldNumber: isOldNumber || undefined });
+      spans.push({ op: curOp, text, stopId: curStopId, page, isOldNumber: isOldNumber || undefined, isAutoNumber: counted || undefined });
     }
   };
   const walk = (node: Node, curOp: IntelOp, curStopId: number | undefined, isOldNumber: boolean): void => {
@@ -81,10 +84,14 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
     // Skip synthetic paragraph-break notes so they don't pollute clause text.
     if (typeof cls === 'string' && cls.includes('docx-RedlineParagraphSign')) return;
 
+    // The mark of a footnote is no part of the number before it: "clause 20.1" and note 30 are not clause 20.130.
+    if (typeof cls === 'string' && /\b(?:foot|end)note-ref\b/.test(cls)) return;
+
     const tag = (el.localName || el.tagName).toLowerCase();
-    if (tag === 'br') {
+    // A tab is an empty box on the page. Without it "Schedule 2" and its page 16 are read as Schedule 216.
+    if (tag === 'br' || el.getAttribute('data-docx-tab') !== null) {
       pushText(' ', curOp, curStopId, isOldNumber);
-      return;
+      if (tag === 'br' || !el.childNodes.length) return;
     }
 
     const nextOldNum = isOldNumber || (typeof cls === 'string' && cls.includes('docx-RedlineOldNumber'));
@@ -93,6 +100,8 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
     const parsedChg = chgAttr ? parseInt(chgAttr, 10) : NaN;
     const nextStop = Number.isFinite(parsedChg) && parsedChg > 0 ? parsedChg : curStopId;
 
+    const marker = !counted && el.getAttribute('data-list-marker') !== null && !nextOldNum;
+    if (marker) counted = true;
     let seenCell = false;
     let seenBlockChild = false;
     for (let i = 0; i < el.childNodes.length; i++) {
@@ -111,6 +120,7 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
     }
     // A number that Word counts itself stands apart from its clause on the page, but not in the text: "2.1The Customer".
     const last = spans[spans.length - 1];
+    if (marker) counted = false;
     if (el.getAttribute('data-list-marker') && !el.parentElement?.closest('[data-list-marker]') && last && !/\s$/.test(last.text)) last.text += ' ';
   };
 
@@ -198,7 +208,7 @@ export async function buildWordInsightsDoc(
       drawnAs.get(begun)!.push(el as HTMLElement);
       continue;
     }
-    const block: IntelBlock = { index: blocks.length, kind, page, spans };
+    const block: IntelBlock = { index: blocks.length, kind, page, spans, look: el.getAttribute('class') ?? undefined };
     blocks.push(block);
     drawnAs.set(block, [el as HTMLElement]);
     if (anchor) byAnchor.set(anchor, block);

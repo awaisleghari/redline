@@ -81,6 +81,7 @@ One thing the Insights view found: a figure, a defined term or a reference.
 - **Wrong.** “Definition deleted” with uses left, and “Not found”, are `--rl-del`; “Renumbered” is `--rl-fmt`. Always with the word, never the colour alone.
 - **Off.** Where its place on the page was not found, the row says so and cannot be pressed.
 - **More.** “Used in 3 other places” unfolds the places under it, as rows of the same kind.
+- **Kept apart.** References whose clause was found in neither version could not be checked. They are folded under the list (`#insights-before`), with one sentence on what they are likely to be, and are in no count.
 - **Nothing, working, failed.** One sentence in `--rl-soft` in place of the rows.
 
 On a phone the clause and page stand above the finding.

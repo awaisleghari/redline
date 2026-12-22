@@ -4,6 +4,7 @@
  * Pure TypeScript, zero DOM dependencies, zero AI APIs, `$0` server compute.
  * Complies with Redline's Producer/Checker independence boundary.
  */
+import { withOriginalNumbers } from './original-numbers';
 import { annotateClauseLabels } from './context';
 import { auditCrossReferences } from './cross-refs';
 import { extractDefinedTermRipples } from './defined-terms';
@@ -33,10 +34,12 @@ export {
  * and return structured findings, counts, and ready-to-copy digests.
  */
 export function analyzeLegalInsights(doc: LegalInsightsDoc): LegalInsightsReport {
-  const annotatedBlocks = annotateClauseLabels(doc.blocks);
+  const annotatedBlocks = annotateClauseLabels(withOriginalNumbers(doc.blocks));
   const figures = extractFigureChanges(annotatedBlocks);
   const definedTerms = extractDefinedTermRipples(annotatedBlocks);
-  const crossRefs = auditCrossReferences(annotatedBlocks, doc.wordFieldRefs);
+  const references = auditCrossReferences(annotatedBlocks, doc.wordFieldRefs);
+  const crossRefs = references.filter((x) => !x.unfoundBefore);
+  const unfoundBefore = references.filter((x) => x.unfoundBefore);
 
   const definedTermUsages = definedTerms.reduce((sum, t) => sum + t.usageCount, 0);
   const crossRefErrors = crossRefs.filter((x) => x.severity === 'error').length;
@@ -56,6 +59,7 @@ export function analyzeLegalInsights(doc: LegalInsightsDoc): LegalInsightsReport
     figures,
     definedTerms,
     crossRefs,
+    unfoundBefore,
     counts,
     digest: {
       figuresPlainText: '',

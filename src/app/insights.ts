@@ -18,7 +18,7 @@ const STATUS = { modified: 'Definition changed', added: 'New definition', delete
 const NONE: Record<Kind, string> = {
   figures: 'No amounts, percentages, periods, dates or ratios were found among the changes.',
   terms: 'No definition was found to be added, deleted or changed.',
-  refs: 'No broken or renumbered cross-reference was found.',
+  refs: 'No cross-reference was found to be broken or renumbered by these changes.',
 };
 
 const get = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -129,7 +129,7 @@ export class Insights {
       one.definitionPage = put(one.definitionJump);
       for (const usage of one.usages) usage.page = put(usage.jump);
     }
-    for (const one of report.crossRefs) one.page = put(one.jump);
+    for (const one of [...report.crossRefs, ...report.unfoundBefore]) one.page = put(one.jump);
   }
 
   private async copy(which: 'figuresPlainText' | 'fullPlainText', done: string): Promise<void> {
@@ -169,6 +169,9 @@ export class Insights {
           ? report.definedTerms.map((one) => this.term(one))
           : report.crossRefs.filter((one) => !this.filter || one.severity === this.filter).map((one) => this.ref(one));
     get('insights-list').replaceChildren(...rows);
+    const before = this.kind === 'refs' && !this.filter ? (report?.unfoundBefore ?? []) : [];
+    get('insights-before').hidden = !before.length;
+    get('insights-before').replaceChildren(...(before.length ? this.before(before) : []));
   }
 
   /** The counts of each sort, which are also the filters. One sort alone needs none. */
@@ -226,27 +229,45 @@ export class Insights {
       item.append(make('p', 'rl-findnone', 'Not used anywhere else.'));
       return item;
     }
+    item.append(...this.more(
+      one.id,
+      one.status === 'deleted' ? `Still used in ${counted(n, 'place')}` : `Used in ${counted(n, 'other place')}`,
+      () => one.usages.map((usage) => make('li', '', this.row(usage.jump, usage.clauseLabel, usage.page, make('span', 'rl-findcontext', usage.snippet)))),
+    ));
+    return item;
+  }
+
+  /** The references that this revision did not break: folded away, with what they are likely to be. */
+  private before(refs: CrossRefIssue[]): HTMLElement[] {
+    return [
+      ...this.more('before', `${refs.length} more could not be checked`, () => [
+        make('li', 'rl-findnote', 'These rules found no such clause or schedule in either version. The reference may name a law or another document, or a part that the rules cannot read.'),
+        ...refs.map((one) => make('li', '', this.row(one.jump, one.clauseLabel, one.page, make('span', 'rl-findname', one.referenceText), make('span', 'rl-findcontext', one.contextSnippet)))),
+      ]),
+    ];
+  }
+
+  /** A button that unfolds a list under it. The rows are made when they are first asked for. */
+  private more(id: string, words: string, rows: () => HTMLElement[]): [HTMLButtonElement, HTMLUListElement] {
     const uses = make('ul', 'rl-uses');
-    uses.id = `uses-${one.id}`;
-    const fill = (): void => uses.replaceChildren(...one.usages.map((usage) => make('li', '', this.row(usage.jump, usage.clauseLabel, usage.page, make('span', 'rl-findcontext', usage.snippet)))));
-    const more = make('button', 'rl-ghost rl-btn rl-findmore', one.status === 'deleted' ? `Still used in ${counted(n, 'place')}` : `Used in ${counted(n, 'other place')}`);
+    uses.id = `uses-${id}`;
+    const more = make('button', 'rl-ghost rl-btn rl-findmore', words);
     more.insertAdjacentHTML('beforeend', '<svg class="rl-chev" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.25 7 8.75l3.5-3.5"></path></svg>');
     more.type = 'button';
     more.setAttribute('aria-controls', uses.id);
     const set = (open: boolean): void => {
       more.setAttribute('aria-expanded', String(open));
       uses.hidden = !open;
-      if (open) fill();
+      if (open) uses.replaceChildren(...rows());
     };
     more.addEventListener('click', () => {
-      const open = !this.opened.has(one.id);
-      if (open) this.opened.add(one.id);
-      else this.opened.delete(one.id);
+      const open = !this.opened.has(id);
+      if (open) this.opened.add(id);
+      else this.opened.delete(id);
       set(open);
     });
-    set(this.opened.has(one.id));
-    item.append(more, uses);
-    return item;
+    set(this.opened.has(id));
+    return [more, uses];
   }
 
   private ref(one: CrossRefIssue): HTMLElement {

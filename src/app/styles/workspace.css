@@ -131,6 +131,9 @@
 .rl-uses { margin: 0 0 14px; }
 .rl-uses .rl-find { padding-block: 9px; }
 .rl-uses .rl-findcontext { margin: 0; }
+.rl-findbefore { margin-top: 20px; }
+.rl-findbefore .rl-findmore { margin-left: 0; text-align: left; }
+.rl-findnote { margin: 6px 16px 10px; max-width: 60ch; font-size: var(--rl-t-ui); line-height: 1.45; color: var(--rl-soft); }
 .rl-findcaution { margin: 34px 16px 0; font-size: var(--rl-t-small); color: var(--rl-soft); }
 
 /* the page */

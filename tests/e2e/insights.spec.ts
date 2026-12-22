@@ -103,7 +103,7 @@ test('the filters show one sort at a time, and Copy digest copies the figures as
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/Key Person[\s\S]*Section 7 was renumbered/);
 });
 
-test('clauses that Word numbers itself are found: only the reference that leads nowhere is listed', { tag: '@browser-only' }, async ({ page }) => {
+test('clauses that Word numbers itself are found: only the new reference that leads nowhere is listed', { tag: '@browser-only' }, async ({ page }) => {
   const contract = (days: number): Promise<Uint8Array> => {
     const at = (level: number, text: string, heading?: (typeof HeadingLevel)[keyof typeof HeadingLevel]): Paragraph => new Paragraph({ text, heading, numbering: { reference: 'clauses', level } });
     return Packer.toBuffer(new Document({
@@ -111,7 +111,7 @@ test('clauses that Word numbers itself are found: only the reference that leads 
       sections: [{ children: [
         at(0, 'Definitions', HeadingLevel.HEADING_1), at(1, 'Words have their usual meaning.'),
         at(0, 'PAYMENT'), at(1, `The Customer shall pay each invoice within ${days} days:`), at(2, 'in pounds; and'), at(2, 'without set-off.'),
-        at(1, 'Interest runs under clause 2.1, clause 2.1(b) and clause 1, but not under clause 9.'),
+        at(1, `Interest runs under clause 2.1, clause 2.1(b) and clause 1, but not under clause ${days === 30 ? 2 : 9}.`),
       ] }],
     })).then((buffer) => new Uint8Array(buffer));
   };
@@ -127,7 +127,8 @@ for (const kind of ['word', 'pdf'] as Kind[]) {
   test(`${kind}: the same sentence in three clauses is three findings, each with its own page and place`, { tag: '@browser-only' }, async ({ page }) => {
     const filler = Array.from({ length: 14 }, (_, i) => `Point ${'abcdefghijklmn'[i]} is recorded here so that this clause fills a page of its own, and nothing in it touches the remainder of this Agreement or the advice that each party has taken before signing it.`);
     const contract = (hall: string): string[] => ['AGREEMENT', '1. Place', `The parties meet in the ${hall} hall.`, ...['2. Payment', '3. Term', '4. Liability'].flatMap((title) => [title, 'This clause is subject to Schedule 9.', ...filler])];
-    await compare(page, await fileOf(kind, contract('large')), await fileOf(kind, contract('small')), [kind, kind]);
+    // The schedule they name is taken out.
+    await compare(page, await fileOf(kind, [...contract('large'), 'Schedule 9', 'The hall has forty seats.']), await fileOf(kind, contract('small')), [kind, kind]);
     await page.locator('#view-insights').click();
     await page.locator('#insights-refs').click();
     const rows = page.locator('#insights-list > li > .rl-find');
@@ -167,6 +168,36 @@ test('page numbers at the foot of the pages are not clauses, and a paragraph tha
   await expect(page.locator('.rl-findmore')).toHaveText('Used in 7 other places');
 });
 
+test('Word counts the clauses: a clause taken out makes the references to those after it wrong, and what was never there is kept apart', { tag: '@browser-only' }, async ({ page }) => {
+  const contract = async (titles: string[]): Promise<Uint8Array> => new Uint8Array(await Packer.toBuffer(new Document({
+    numbering: { config: [{ reference: 'clauses', levels: [{ level: 0, format: LevelFormat.DECIMAL, text: '%1.' }, { level: 1, format: LevelFormat.DECIMAL, text: '%1.%2' }] }] },
+    sections: [{ children: titles.flatMap((title) => [
+      new Paragraph({ text: title, heading: HeadingLevel.HEADING_1, numbering: { reference: 'clauses', level: 0 } }),
+      new Paragraph({ text: title === 'Services' ? 'The Services end under clause 4 or clause 3.1, and section 172 is not affected.' : `The parties agree on the ${title.toLowerCase()} as set out here.`, numbering: { reference: 'clauses', level: 1 } }),
+    ]) }],
+  })));
+  await compare(page, await contract(['Services', 'Fees', 'Data', 'Term', 'Law']), await contract(['Services', 'Data', 'Term', 'Law']));
+  await page.locator('#view-insights').click();
+  await page.locator('#insights-refs').click();
+  const rows = page.locator('#insights-list > li > .rl-find');
+  await expect(rows.locator('.rl-findreason')).toHaveText([/^Old Clause 4 was renumbered to Clause 3 in this turn/, /^Old Clause 3\.1 was renumbered to Clause 2\.1 in this turn/]);
+  await expect(rows.locator('.rl-findclause')).toHaveText(['Section 1.1', 'Section 1.1']);
+
+  const more = page.locator('#insights-before .rl-findmore');
+  await expect(more).toHaveText('1 more could not be checked');
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#insights-before .rl-find')).toHaveCount(0);
+  await more.click();
+  await expect(more).toBeFocused();
+  await expect(page.locator('#insights-before .rl-findnote')).toContainText('These rules found no such clause or schedule in either version.');
+  await page.locator('#insights-before .rl-find', { hasText: 'Section 172' }).click();
+  expect(await marked(page, 'rl-here')).toMatchObject([{ text: expect.stringContaining('section 172 is not affected'), inSight: true }]);
+  // The other sorts have no such group.
+  await page.locator('#view-insights').click();
+  await page.locator('#insights-figures').click();
+  await expect(more).toBeHidden();
+});
+
 test('nothing found is said in words; a new comparison starts afresh, on the view of the redline', { tag: '@browser-only' }, async ({ page }) => {
   const lines = ['NOTICE', 'The meeting takes place in the large hall.'];
   await compare(page, await asWord(ORIGINAL), await asWord(MODIFIED));
@@ -185,7 +216,7 @@ test('nothing found is said in words; a new comparison starts afresh, on the vie
   await expect(page.locator('#insights-copy')).toBeDisabled();
   await expect(page.locator('#insights-copy-all')).toBeDisabled();
   await page.locator('#insights-refs').click();
-  await expect(page.locator('#insights-none')).toHaveText('No broken or renumbered cross-reference was found.');
+  await expect(page.locator('#insights-none')).toHaveText('No cross-reference was found to be broken or renumbered by these changes.');
 });
 
 test('if the insights cannot be worked out it says so, and the redline and its downloads are as usual', { tag: '@browser-only' }, async ({ page }) => {
