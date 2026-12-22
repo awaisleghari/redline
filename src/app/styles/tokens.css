@@ -1,0 +1,71 @@
+/* redline: design tokens. The only place a colour, size or curve is written down.
+   Dark is the default room; light is chosen by data-theme="light" on <html> (public/theme.js sets it before the first paint).
+   Rule: a stylesheet or a script never writes a hex colour. It uses one of these names. */
+:root {
+  color-scheme: dark;
+  /* surfaces, back to front */
+  --rl-room: #101319;      /* behind everything */
+  --rl-panel: #161A21;     /* lists, detail, export */
+  --rl-lift: #212733;      /* the current or hovered item; small controls */
+  --rl-hair: #2B313C;      /* the few lines there are */
+  /* words */
+  --rl-ink: #F4F1EE;       /* text, and the fill of the one main button */
+  --rl-soft: #A9ACB5;      /* second-rank text */
+  /* what changed. Never used for decoration. */
+  --rl-ins: #A3B6FF;       /* inserted */
+  --rl-del: #EE9AA3;       /* deleted; also "this went wrong" */
+  --rl-mov: #86D3B2;       /* moved; also "this passed" */
+  --rl-fmt: #C9BFA6;       /* formatting only; also "worth knowing" */
+  /* the paper */
+  --rl-sheet: #ECEAEC;     /* a page in the dark room: off-white, so it does not glare */
+  --rl-type: #2C2D34;      /* words on a page */
+  /* light */
+  --rl-fog: 16 19 25;      /* the room's colour as numbers, for fades: rgb(var(--rl-fog) / .9) */
+  --rl-sky: radial-gradient(46% 17% at 50% 50%, #8C7682 0%, #4E4854 38%, rgb(var(--rl-fog) / 0) 100%);
+  --rl-veil: rgb(8 9 13 / .5);
+
+  /* type */
+  --rl-sans: 'Mona Sans', 'Helvetica Neue', Arial, sans-serif;
+  --rl-serif: 'Source Serif 4', Georgia, serif;
+  --rl-t-hero: clamp(36px, 5.2vw, 84px);
+  --rl-t-title: clamp(32px, 4vw, 62px);
+  --rl-t-head: 26px;
+  --rl-t-sub: 19px;
+  --rl-t-body: 17px;
+  --rl-t-ui: 15.5px;
+  --rl-t-small: 14.5px;
+
+  /* shape */
+  --rl-r-sheet: 3px;       /* anything that is a page */
+  --rl-r-row: 9px;         /* a list row, a field, a menu item */
+  --rl-r-card: 12px;       /* a group of rows */
+  --rl-r-pill: 999px;      /* anything you press */
+  --rl-side: 316px;
+  --rl-detail: 336px;
+
+  /* motion */
+  --rl-arrive: cubic-bezier(.23, 1, .32, 1);
+  --rl-drawer: cubic-bezier(.32, .72, 0, 1);
+  --rl-press: 160ms;
+  --rl-quick: 220ms;
+  --rl-panel-in: 340ms;
+  --rl-camera: 700ms;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --rl-room: #D7D7DF;
+  --rl-panel: #E9E9EE;
+  --rl-lift: #FFFFFF;
+  --rl-hair: #C3C4CE;
+  --rl-ink: #17181D;
+  --rl-soft: #50535D;
+  --rl-ins: #2A4FBF;
+  --rl-del: #A02F43;
+  --rl-mov: #1A6850;
+  --rl-fmt: #6A5A33;
+  --rl-sheet: #FFFFFF;
+  --rl-type: #26272D;
+  --rl-fog: 215 215 223;
+  --rl-sky: radial-gradient(60% 26% at 50% 50%, #FFFFFF 0%, #F2EFF1 40%, rgb(var(--rl-fog) / 0) 100%);
+  --rl-veil: rgb(40 41 52 / .34);
+}

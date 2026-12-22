@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <style>
-    .r{fill:#E5383B} .g{fill:#16A06A} .b{fill:#2F62E6}
-    @media (prefers-color-scheme: dark) {
-      .r{fill:#FF5A5C} .g{fill:#2CC285} .b{fill:#5585FF}
-    }
-  </style>
-  <rect class="r" x="1" y="1" width="10" height="1" rx="0.5"/>
-  <rect class="r" x="1" y="3" width="10" height="1" rx="0.5"/>
-  <rect class="g" x="5" y="6" width="10" height="1" rx="0.5"/>
-  <rect class="g" x="5" y="8" width="10" height="1" rx="0.5"/>
-  <rect class="b" x="1" y="11" width="10" height="1" rx="0.5"/>
-  <rect class="b" x="1" y="13" width="10" height="1" rx="0.5"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="redline"><title>redline</title><rect width="64" height="64" rx="14" fill="#101319"/><path fill="#F4F1EE" d="M10 12L22 17V47L10 52ZM26 18.5H34V45.5H26ZM51 14L55 12V52L51 50Z"/><path fill="#EE9AA3" d="M38 18.5L48 15V49L38 45.5Z"/></svg>
