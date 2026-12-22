@@ -1,0 +1,304 @@
+/**
+ * Shared text-projection, heading/clause context annotation, and snippet
+ * helpers for Legal Insights analyzers.
+ */
+import type { IntelBlock, IntelOp, IntelSpan } from './types';
+
+export interface SpanRange {
+  start: number;
+  end: number;
+  span: IntelSpan;
+  op: IntelOp;
+  stopId?: number;
+}
+
+export interface BlockProjection {
+  originalText: string;
+  modifiedText: string;
+  origSpanRanges: SpanRange[];
+  modSpanRanges: SpanRange[];
+  hasChange: boolean;
+}
+
+/** Normalize typography artifacts (NBSP, thin/narrow spaces, smart quotes, dashes). */
+export function normalizeLegalText(input: string): string {
+  return input
+    .replace(/[\u00AD\u200B\u200C\u200D\uFEFF]/g, '')
+    .replace(/[\u00A0\u2002\u2003\u2007\u2009\u202F]/g, ' ')
+    .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
+    .replace(/[\u201C\u201D\u201F\u2033]/g, '"')
+    .replace(/[\u2013\u2014\u2212]/g, '-');
+}
+
+/** Collapse whitespace runs and trim; used for normalized equality checks and snippets. */
+export function squashWhitespace(input: string): string {
+  return normalizeLegalText(input).replace(/\s+/g, ' ').trim();
+}
+
+/** Normalize a value string for "did this figure actually change?" comparison. */
+export function normalizeCompareValue(input: string): string {
+  return squashWhitespace(input).toLowerCase();
+}
+
+function needsSpaceBetween(prev: string, next: string): boolean {
+  if (!prev || !next) return false;
+  const last = prev[prev.length - 1]!;
+  const first = next[0]!;
+  if (/\s/.test(last) || /\s/.test(first)) return false;
+  // Don't insert spaces inside tightly attached punctuation or before closing chars.
+  if (/^[,.;:!?%)\]}\u201D\u2019\u00BB]/.test(first)) return false;
+  if (/[([{\u201C\u2018\u00AB$€£¥/\\-]$/.test(last)) return false;
+  // Keep currency prefix symbols and trailing units naturally spaced when adjacent words meet.
+  if (/^[€£¥$]/.test(first) && /[a-zA-Z0-9,.;:!?)]$/.test(last)) return true;
+  if (/^-$/.test(first) || /^-$/.test(last)) return false;
+  return true;
+}
+
+function appendSpan(
+  target: { text: string; ranges: SpanRange[] },
+  span: IntelSpan,
+  cleaned: string,
+): void {
+  if (!cleaned) return;
+  if (target.text.length > 0 && needsSpaceBetween(target.text, cleaned)) {
+    target.text += ' ';
+  }
+  const start = target.text.length;
+  target.text += cleaned;
+  target.ranges.push({
+    start,
+    end: target.text.length,
+    span,
+    op: span.op,
+    stopId: span.stopId,
+  });
+}
+
+/**
+ * Project an `IntelBlock` into its clean `originalText` (equal + delete + move_from + old numbers)
+ * and `modifiedText` (equal + insert + move_to), preserving character-range mappings back to spans.
+ */
+export function projectBlockText(block: IntelBlock): BlockProjection {
+  const orig = { text: '', ranges: [] as SpanRange[] };
+  const mod = { text: '', ranges: [] as SpanRange[] };
+  let hasChange = false;
+
+  for (const span of block.spans) {
+    const cleaned = normalizeLegalText(span.text);
+    if (!cleaned) continue;
+
+    if (span.isOldNumber) {
+      appendSpan(orig, span, cleaned);
+      continue;
+    }
+
+    if (span.op !== 'equal') hasChange = true;
+
+    if (span.op === 'equal') {
+      appendSpan(orig, span, cleaned);
+      appendSpan(mod, span, cleaned);
+    } else if (span.op === 'delete' || span.op === 'move_from') {
+      appendSpan(orig, span, cleaned);
+    } else if (span.op === 'insert' || span.op === 'move_to') {
+      appendSpan(mod, span, cleaned);
+    }
+  }
+
+  return {
+    originalText: orig.text,
+    modifiedText: mod.text,
+    origSpanRanges: orig.ranges,
+    modSpanRanges: mod.ranges,
+    hasChange,
+  };
+}
+
+/** First non-equal `stopId` overlapping `[start, end)`, or undefined. */
+export function firstChangedStopInRange(
+  ranges: SpanRange[],
+  start: number,
+  end: number,
+): number | undefined {
+  for (const r of ranges) {
+    if (r.end <= start) continue;
+    if (r.start >= end) break;
+    if (r.op !== 'equal' && r.stopId !== undefined) return r.stopId;
+  }
+  return undefined;
+}
+
+/** True when `[start, end)` overlaps at least one non-equal span. */
+export function overlapsChangedSpan(
+  ranges: SpanRange[],
+  start: number,
+  end: number,
+): boolean {
+  for (const r of ranges) {
+    if (r.end <= start) continue;
+    if (r.start >= end) break;
+    if (r.op !== 'equal') return true;
+  }
+  return false;
+}
+
+/** First non-equal `stopId` anywhere in a block's spans. */
+export function firstBlockChangeStop(block: IntelBlock): number | undefined {
+  for (const s of block.spans) {
+    if (s.op !== 'equal' && s.stopId !== undefined) return s.stopId;
+  }
+  return undefined;
+}
+
+/** Return a single-line trimmed context snippet centered around `[matchStart, matchEnd)`. */
+export function buildContextSnippet(
+  text: string,
+  matchStart: number,
+  matchEnd: number,
+  maxLen = 140,
+): string {
+  const flat = text.replace(/\s+/g, ' ');
+  if (!flat.trim()) return '';
+  if (flat.length <= maxLen) return flat.trim();
+
+  const safeStart = Math.max(0, Math.min(matchStart, flat.length));
+  const safeEnd = Math.max(safeStart, Math.min(matchEnd, flat.length));
+  const matchLen = safeEnd - safeStart;
+  const budget = Math.max(20, maxLen - matchLen);
+  const leftPad = Math.floor(budget / 2);
+  let sliceStart = Math.max(0, safeStart - leftPad);
+  let sliceEnd = Math.min(flat.length, sliceStart + maxLen);
+  if (sliceEnd === flat.length) {
+    sliceStart = Math.max(0, sliceEnd - maxLen);
+  }
+
+  // Snap outward/inward to word boundaries where convenient.
+  if (sliceStart > 0) {
+    const nextSpace = flat.indexOf(' ', sliceStart);
+    if (nextSpace !== -1 && nextSpace < safeStart && nextSpace - sliceStart < 18) {
+      sliceStart = nextSpace + 1;
+    }
+  }
+  if (sliceEnd < flat.length) {
+    const prevSpace = flat.lastIndexOf(' ', sliceEnd);
+    if (prevSpace > safeEnd && sliceEnd - prevSpace < 18) {
+      sliceEnd = prevSpace;
+    }
+  }
+
+  const prefix = sliceStart > 0 ? '…' : '';
+  const suffix = sliceEnd < flat.length ? '…' : '';
+  return `${prefix}${flat.slice(sliceStart, sliceEnd).trim()}${suffix}`;
+}
+
+/** Detect TOC dot-leader lines (`Schedule B .......... 15`) so they aren't treated as headings/targets. */
+export function isTocLeaderLine(text: string): boolean {
+  const t = text.trim();
+  return /\.{4,}\s*\d+\s*$/.test(t) || /(?:\s\.\s){3,}\s*\d+\s*$/.test(t);
+}
+
+const LEADING_KEYWORD_RE =
+  /^\s*((?:Article|ARTICLE|Section|SECTION|Clause|CLAUSE|Schedule|SCHEDULE|Exhibit|EXHIBIT|Annex|ANNEX|Annexe|ANNEXE|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*)(?:\s*[(][a-zA-Z0-9]+[)])?)(?:\s*[:.\-\u2013\u2014]?\s*(.*))?$/;
+
+const LEADING_NUMERIC_CLAUSE_RE =
+  /^\s*(\d+(?:\.\d+){1,4})\.?(?:\s+([A-Z\u00C0-\u00DE][^\n]{0,80})|\s*)$/;
+
+const LEADING_SIMPLE_NUM_HEADING_RE =
+  /^\s*(\d{1,3})\.\s+([A-Z\u00C0-\u00DE][A-Za-z\u00C0-\u00FF0-9&,'"\s/-]{1,65})$/;
+
+const LEADING_FOOTNOTE_NUM_RE = /^\s*(\d{1,3})(?:\s|\.|\)|:)/;
+
+function cleanHeadingTitle(raw: string): string {
+  const single = squashWhitespace(raw);
+  if (single.length <= 72) return single;
+  const cut = single.slice(0, 72);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 24 ? cut.slice(0, space) : cut).trim()}…`;
+}
+
+function extractClauseStarterLabel(text: string, isHeading: boolean): string | undefined {
+  const trimmed = squashWhitespace(text);
+  if (!trimmed || isTocLeaderLine(trimmed)) return undefined;
+
+  const kw = LEADING_KEYWORD_RE.exec(trimmed);
+  if (kw) {
+    const label = kw[1]!.replace(/\s+/g, ' ').trim();
+    const rest = (kw[2] ?? '').trim();
+    // Require either heading style, punctuation after the label, or capitalized title text
+    // so mid-sentence prose starting with "Section 5 applies..." isn't mistaken for a heading.
+    if (
+      isHeading ||
+      rest === '' ||
+      /^\s*(?:Article|ARTICLE|Section|SECTION|Clause|CLAUSE|Schedule|SCHEDULE|Exhibit|EXHIBIT|Annex|ANNEX|Annexe|ANNEXE|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+(?:\d+|[IVXLCDM]+|[A-Z](?:-\d+)?)\s*[:.\-\u2013\u2014]/.test(trimmed) ||
+      /^(?:[A-Z\u00C0-\u00DE][^\n]{0,48})$/.test(rest)
+    ) {
+      if (isHeading && rest && rest.length <= 50 && !/[.;]$/.test(rest)) {
+        return cleanHeadingTitle(`${label} — ${rest}`);
+      }
+      return label;
+    }
+  }
+
+  const dec = LEADING_NUMERIC_CLAUSE_RE.exec(trimmed);
+  if (dec) {
+    const num = dec[1]!;
+    if (isHeading && dec[2] && dec[2].length <= 50 && !/[.;]$/.test(dec[2].trim())) {
+      return cleanHeadingTitle(`Section ${num} — ${dec[2]}`);
+    }
+    return `Section ${num}`;
+  }
+
+  if (isHeading) {
+    const simple = LEADING_SIMPLE_NUM_HEADING_RE.exec(trimmed);
+    if (simple) {
+      return cleanHeadingTitle(`Section ${simple[1]} — ${simple[2]}`);
+    }
+    if (trimmed.length <= 80 && !/[;]$/.test(trimmed)) {
+      return cleanHeadingTitle(trimmed);
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Annotate every block with a human-readable `clauseLabel`.
+ *
+ * A 100%-deleted block receives its own original clause label for findings
+ * inside that block, but does NOT overwrite the active label for subsequent
+ * surviving blocks.
+ */
+export function annotateClauseLabels(blocks: IntelBlock[]): IntelBlock[] {
+  let activeLabel = 'Preamble';
+
+  return blocks.map((block) => {
+    const proj = projectBlockText(block);
+    const modTrim = proj.modifiedText.trim();
+    const origTrim = proj.originalText.trim();
+
+    if (block.kind === 'footnote') {
+      const m = LEADING_FOOTNOTE_NUM_RE.exec(modTrim || origTrim);
+      const label = m ? `Footnote ${m[1]}` : 'Footnotes';
+      return { ...block, clauseLabel: label };
+    }
+
+    const isFullyDeleted = modTrim.length === 0 && origTrim.length > 0;
+    const isHeading = block.kind === 'heading';
+
+    if (isFullyDeleted) {
+      const deletedLabel = extractClauseStarterLabel(origTrim, isHeading);
+      return { ...block, clauseLabel: deletedLabel ?? activeLabel };
+    }
+
+    const starter = extractClauseStarterLabel(modTrim, isHeading);
+    if (starter) {
+      activeLabel = starter;
+    }
+
+    return { ...block, clauseLabel: activeLabel };
+  });
+}
+
+/** Safe RegExp escaper. */
+export function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
