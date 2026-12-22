@@ -8,8 +8,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makePrintCopy } from '../../src/producer/print-copy';
 
-export const CONTAINER_NAME = 'redline-pdf-test';
-export const CONTAINER_PORT = 8791;
+const second = process.env.REDLINE_SECOND_PDF === '1';
+export const CONTAINER_NAME = second ? 'redline-pdf-test-2' : 'redline-pdf-test';
+export const CONTAINER_PORT = second ? 8795 : 8791;
 export const CONVERT_URL = `http://127.0.0.1:${CONTAINER_PORT}/convert`;
 export const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 

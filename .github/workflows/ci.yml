@@ -46,7 +46,7 @@ jobs:
       - run: npx --no-install tsc --noEmit -p worker
       - run: npm run build
       - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
-      - run: npm test
+      - run: npm test -- --config vitest.ci.config.ts
 
   ooxml-schema:
     name: Word OOXML Schema and lint
@@ -184,16 +184,14 @@ jobs:
       fail-fast: false
       matrix:
         suite: [browser]
-        shard: [1/3, 2/3, 3/3]
+        shard: [1/2, 2/2]
         include:
           - suite: converter
             shard: 1/2
           - suite: converter
             shard: 2/2
           - suite: PDF
-            shard: 1/2
-          - suite: PDF
-            shard: 2/2
+            shard: both
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - *node
@@ -247,16 +245,16 @@ jobs:
           fi
           wait "$image_pid"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
+        if: matrix.suite == 'browser' && matrix.shard == '2/2' && steps.modules.outputs.cache-hit != 'true'
         with:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
 
       - name: Export converter on cache miss
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && steps.converter.outputs.cache-hit != 'true'
         run: docker save -o /tmp/redline-pdf.tar redline-pdf
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && steps.converter.outputs.cache-hit != 'true'
         with:
           path: /tmp/redline-pdf.tar
           key: ${{ steps.image.outputs.key }}
@@ -265,8 +263,17 @@ jobs:
         if: matrix.suite == 'PDF'
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
-          SHARD: ${{ matrix.shard }}
-        run: npm run test:pdf -- --shard="$SHARD"
+        shell: bash
+        run: |
+          # Separate Vitest processes and containers share only the prepared image.
+          npm run test:pdf -- --no-cache --shard=1/2 &
+          first=$!
+          REDLINE_SECOND_PDF=1 npm run test:pdf -- --no-cache --shard=2/2 &
+          second=$!
+          status=0
+          wait "$first" || status=1
+          wait "$second" || status=1
+          exit "$status"
 
       - name: Run all discovered Playwright tests across shards
         if: matrix.suite != 'PDF'
@@ -274,7 +281,8 @@ jobs:
           REDLINE_E2E_PARTITION: ${{ matrix.suite }}
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
-        run: npx playwright test --workers=2 --shard="$SHARD"
+          WORKERS: ${{ matrix.suite == 'browser' && '3' || '2' }}
+        run: npx playwright test --workers="$WORKERS" --shard="$SHARD"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && matrix.suite != 'PDF'
         with:

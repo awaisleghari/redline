@@ -156,7 +156,9 @@ print("done")`;
 
   it('a conversion that runs out of time is stopped completely: no process, no file, no log', async () => {
     const name = 'redline-pdf-timeout-test';
-    startExtraContainer(name, 8792, { CONVERT_TIMEOUT_SECONDS: '0.3' });
+    // A warm x2t can finish this document within 300 ms. Give the real
+    // process just 10 ms after Popen returns, well below its startup time.
+    startExtraContainer(name, 8792, { CONVERT_TIMEOUT_SECONDS: '0.01' });
     try {
       const url = 'http://127.0.0.1:8792';
       for (let attempt = 0; attempt < 60; attempt++) {
