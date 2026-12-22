@@ -10,8 +10,10 @@ import { Room } from './room';
 import { pageBoxesOf, paintPage } from './room-paint';
 import { clearSides, showSides } from './side-by-side';
 
-export type View = 'everything' | 'page' | 'side';
-export const VIEWS = ['everything', 'page', 'side'] as const;
+/** The three views of the redline. The last one used is remembered. */
+export const REDLINE_VIEWS = ['everything', 'page', 'side'] as const;
+export const VIEWS = [...REDLINE_VIEWS, 'insights'] as const;
+export type View = (typeof VIEWS)[number];
 const LABEL: Record<ChangeKind, string> = { inserted: 'Inserted', deleted: 'Deleted', moved: 'Moved', formatting: 'Formatting' };
 
 const get = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -35,6 +37,8 @@ export interface Hooks {
 
 export class Everything {
   view: View;
+  /** The view of the redline used last: a new comparison opens on it, not on Insights. */
+  private redlineView: View;
   /** The reader has gone to a change: from then on, changing the view keeps it in sight. */
   touched = false;
   /** The last change was just reviewed: the panel says so, until the reader goes to a change again. */
@@ -53,7 +57,7 @@ export class Everything {
   private uncounted = 0;
 
   constructor(private readonly hooks: Hooks, view: View) {
-    this.view = view;
+    this.view = this.redlineView = view;
     this.room = new Room(this.stage, {
       back: 0.52,
       // Still unless the reader moves it: the computer is busy comparing, and later the reader is reading.
@@ -118,6 +122,7 @@ export class Everything {
     this.seen.clear();
     this.shownKind = 'all';
     this.main.dataset.stage = 'idle';
+    this.view = this.redlineView;
     get('drawer-open').textContent = 'Menu';
     this.room.load({
       count: 96,
@@ -140,6 +145,7 @@ export class Everything {
   working(): void {
     window.clearTimeout(this.lighting);
     this.main.dataset.stage = 'loading';
+    this.view = this.redlineView;
     get('drawer-open').textContent = 'Menu';
     // Nothing of the comparison before this one stays: no list, no open page, no panel over the progress and Cancel.
     this.doc = undefined;
@@ -210,11 +216,12 @@ export class Everything {
 
   show(view: View): void {
     this.view = view;
+    if (view !== 'insights') this.redlineView = view;
     if (view !== 'everything') this.room.page(0);
     this.main.dataset.view = view;
     for (const one of VIEWS) get(`view-${one}`).setAttribute('aria-pressed', String(one === view));
     // The notes about the document go where the reader goes.
-    get({ everything: 'notes-room', page: 'notes-page', side: 'notes-side' }[this.pages ? view : 'everything']).append(get('notes'));
+    get({ everything: 'notes-room', page: 'notes-page', side: 'notes-side', insights: 'notes-insights' }[this.pages ? view : 'everything']).append(get('notes'));
     this.render();
     // main.ts lays the pages out for this view first: the room and the two sides are read from them.
     this.hooks.viewChanged(view);
@@ -254,6 +261,8 @@ export class Everything {
   choose(n: number): void {
     this.touched = true;
     this.closing = false;
+    // A change is read in the redline.
+    if (this.view === 'insights') this.show('page');
     this.hooks.goTo(n);
     const page = this.changes.find((change) => change.n === n)?.page;
     if (this.view === 'everything' && page) this.room.page(page);
@@ -281,7 +290,7 @@ export class Everything {
   }
 
   private review(): void {
-    if (!this.current || !this.changes.length) return;
+    if (!this.current || !this.changes.length || this.view === 'insights') return;
     this.seen.add(this.current);
     const at = this.changes.findIndex((change) => change.n === this.current);
     const next = [...this.changes.slice(at + 1), ...this.changes.slice(0, at)].find((change) => !this.seen.has(change.n));
@@ -350,7 +359,7 @@ export class Everything {
     const total = this.changes.length;
     const done = total > 0 && this.changes.every((change) => this.seen.has(change.n));
     const change = this.changes.find((one) => one.n === this.current);
-    const telling = this.main.dataset.stage === 'done' && total > 0 && (this.view !== 'everything' || this.open());
+    const telling = this.main.dataset.stage === 'done' && total > 0 && this.view !== 'insights' && (this.view !== 'everything' || this.open());
     this.main.toggleAttribute('data-detail', telling);
 
     get('review-tally').textContent = this.main.hasAttribute('data-blank') && this.main.dataset.stage === 'done' ? 'The changes cannot be listed without the redline.' : !total ? 'No changes to review' : done ? `All ${total} reviewed` : `${this.seen.size} of ${total} reviewed`;

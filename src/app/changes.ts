@@ -22,12 +22,14 @@ export interface Change {
 }
 
 const BLOCKS = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote';
+/** What the redline says beside the words of the document: "¶ break removed". It is not part of any clause. */
+const SIGN = '[class*="RedlineParagraphSign"]';
 const squash = (text: string): string => text.replace(/\s+/g, ' ');
 const pageOf = (element: Element): number => Number(element.closest<HTMLElement>('.page-box')?.dataset.page ?? 0);
 
 /** A short line that stands above others: a real heading, or a numbered, bold or all-capitals line without a full stop. */
 function headingOf(block: Element): string {
-  const text = squash(block.textContent ?? '').trim();
+  const text = piecesOf(block, 0, '[class*="RedlineOldNumber"]').map((piece) => piece.text).join('').trim();
   if (!text || text.length > 90) return '';
   if (/^H[1-6]$/.test(block.tagName)) return text;
   if (/[.;:,]$/.test(text) || text.split(' ').length > 12) return '';
@@ -40,15 +42,21 @@ function headingOf(block: Element): string {
 /** The text of a block as pieces, leaving out the marks of one side; `n` is the change being told about. */
 function piecesOf(block: Element, n: number, leaveOut: string): Piece[] {
   const pieces: Piece[] = [];
+  let numbered = false;
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement!;
     const changed = parent.closest<HTMLElement>('[data-chg]')?.dataset.chg === String(n);
     const missing = !!parent.closest(leaveOut);
     if (missing && !changed) continue;
+    if (!changed && parent.closest(SIGN)) continue;
     // Words that are not on this side leave an empty piece: it says where they would stand.
-    const text = missing ? '' : squash(node.nodeValue ?? '');
+    let text = missing ? '' : squash(node.nodeValue ?? '');
     const last = pieces[pieces.length - 1];
+    // A number that Word counts itself stands apart from its clause on the page, but not in the text: "2.1The Customer".
+    const number = !!parent.closest('[data-list-marker]');
+    if (numbered && !number && text && last && !last.text.endsWith(' ')) text = ` ${text}`;
+    if (text) numbered = number;
     if (last && last.changed === changed) last.text = squash(last.text + text);
     else if (text || missing) pieces.push({ text, changed });
   }
@@ -119,7 +127,8 @@ export function readChanges(doc: HTMLElement, total: number): Change[] {
         // Nothing but the change: the whole paragraph is new, or gone.
         return pieces.some((piece) => piece.text.trim()) ? around(pieces, Math.max(0, at)).filter((piece) => piece.text) : [];
       };
-      was = sideOf('.rl-ins, .rl-mvt');
+      // A break that came or went is said once, on the side of the new version.
+      was = sideOf(`.rl-ins, .rl-mvt, ${SIGN}`);
       now = sideOf('.rl-del, .rl-mvf');
     }
     changes.push({ n, kind, page, words, heading: headings.get(first) ?? '', was, now });

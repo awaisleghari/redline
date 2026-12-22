@@ -3,10 +3,11 @@
  * reviewing. They are in the app, not in the outputs: nothing here is a check on a file (that is src/checker/).
  */
 import { expect, test, type Page } from '@playwright/test';
-import { Document, Packer, Paragraph } from 'docx';
+import { Document, LevelFormat, Packer, Paragraph } from 'docx';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { initialize } from 'docxodus/core';
 import { produceTrackedChanges } from '../../src/producer/produce';
+import { ORIGINAL, MODIFIED, asWord } from '../fixtures/insights';
 import { buildPair, pairById } from '../fixtures/pairs';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -382,4 +383,26 @@ test('the panels that wait outside the window can never push the workspace aside
     });
     expect(moved).toEqual([0, 0, 0, 0]);
   }
+});
+
+test('the panel tells the words of the clause: not the redline\'s own notes, and a counted number apart from its words', { tag: '@browser-only' }, async ({ page }) => {
+  await compare(page, { original: await asWord(ORIGINAL), modified: await asWord(MODIFIED) });
+  await page.locator('.rl-change', { hasText: 'Indemnity' }).first().click();
+  await expect(page.locator('#detail-title')).toHaveText('6. Indemnity');
+  await expect(page.locator('#detail-was')).toHaveText('6. Indemnity');
+  await expect(page.locator('#detail-now')).toHaveText('6.');
+  // The change that is the note says so once.
+  await page.locator('.rl-change', { hasText: 'break removed' }).first().click();
+  await expect(page.locator('#detail-was')).toHaveText('6. Indemnity');
+  await expect(page.locator('#detail-now .rl-lit')).toHaveText('¶ break removed');
+
+  const counted = async (days: number): Promise<Uint8Array> =>
+    new Uint8Array(await Packer.toBuffer(new Document({
+      numbering: { config: [{ reference: 'clauses', levels: [{ level: 0, format: LevelFormat.DECIMAL, text: '%1.' }, { level: 1, format: LevelFormat.DECIMAL, text: '%1.%2' }] }] },
+      sections: [{ children: [new Paragraph({ text: 'Payment', numbering: { reference: 'clauses', level: 0 } }), new Paragraph({ text: `The Customer pays within ${days} days.`, numbering: { reference: 'clauses', level: 1 } })] }],
+    })));
+  await compare(page, { original: await counted(30), modified: await counted(45) });
+  await page.locator('.rl-change').first().click();
+  await expect(page.locator('#detail-title')).toHaveText('1. Payment');
+  await expect(page.locator('#detail-now')).toContainText('1.1 The Customer pays');
 });

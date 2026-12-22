@@ -92,6 +92,7 @@ const FLOWING_CSS = `
   text-align: center;
   user-select: none;
 }
+.rl-here { border-radius: 2px; box-shadow: 0 0 0 6px rgb(23 24 29 / .1); background-color: rgb(23 24 29 / .1); }
 .rl-cur {
   border-radius: 2px;
   background-color: rgb(23 24 29 / .07) !important;

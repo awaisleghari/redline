@@ -78,6 +78,7 @@
             <button class="rl-btn rl-seg" id="view-everything" type="button" aria-pressed="true">Everything</button>
             <button class="rl-btn rl-seg" id="view-page" type="button" aria-pressed="false">Page</button>
             <button class="rl-btn rl-seg" id="view-side" type="button" aria-pressed="false">Side by side</button>
+            <button class="rl-btn rl-seg" id="view-insights" type="button" aria-pressed="false">Insights<span class="rl-segcount" id="insights-total"></span></button>
           </div>
           <button class="rl-btn rl-primary rl-exportopen" id="export-open" type="button" aria-haspopup="dialog" aria-controls="export-sheet">Export</button>
         </header>
@@ -160,6 +161,28 @@
           <section><h2 class="rl-sidetitle">Original</h2><div class="rl-sidepage" id="side-was"></div></section>
           <section><h2 class="rl-sidetitle">Modified</h2><div class="rl-sidepage" id="side-now"></div></section>
         </div>
+
+        <!-- insights: what the changes touch that is asked about first -->
+        <section class="rl-insights rl-scroll" id="insights-view" aria-label="Insights">
+          <div class="rl-notes" id="notes-insights"></div>
+          <div class="rl-insightsin">
+            <div class="rl-insightsbar">
+              <div class="rl-switch" role="group" aria-label="Insights about">
+                <button class="rl-btn rl-seg" id="insights-figures" type="button" aria-pressed="true">Figures<span class="rl-segcount" id="insights-figures-count"></span></button>
+                <button class="rl-btn rl-seg" id="insights-terms" type="button" aria-pressed="false">Defined terms<span class="rl-segcount" id="insights-terms-count"></span></button>
+                <button class="rl-btn rl-seg" id="insights-refs" type="button" aria-pressed="false">References<span class="rl-segcount" id="insights-refs-count"></span></button>
+              </div>
+              <div class="rl-insightscopy">
+                <button class="rl-btn rl-outline" id="insights-copy" type="button" title="Copy the changed figures as text">Copy digest</button>
+                <button class="rl-btn rl-ghost" id="insights-copy-all" type="button" title="Copy the figures, the defined terms and the references as text">Copy all</button>
+              </div>
+            </div>
+            <div class="rl-findfilters" id="insights-filters" role="group" aria-label="Show only"></div>
+            <p class="rl-findempty" id="insights-none" role="status"></p>
+            <ul class="rl-finds" id="insights-list"></ul>
+            <p class="rl-findcaution">Found by fixed rules, in your browser, without AI. Rules can miss things, so read the redline as well.</p>
+          </div>
+        </section>
 
         <!-- everything: where you are, and one rib per page -->
         <div class="rl-strip" id="strip">

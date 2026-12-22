@@ -7,7 +7,8 @@
  */
 import { ProducerError, runAnnotatedOriginalPdf, runChangedPages, runComparison, runPdf, runPdfComparison, type FlowResult, type PdfFlowResult } from './app/flow';
 import { displayName, formatComparedAt } from './app/format';
-import { Everything, VIEWS } from './app/everything';
+import { Everything, REDLINE_VIEWS } from './app/everything';
+import { Insights } from './app/insights';
 import type { StopPageHint } from './app/pdf-flowing-view';
 import type { OriginalLayout, OriginalPagesView } from './app/pdf-original-view';
 import {
@@ -360,6 +361,7 @@ function setStage(next: Stage): void {
 
 /** Results on screen belong to the files they were made from: a new choice clears them. */
 function clearResults(): void {
+  insights.reset();
   released = undefined;
   model = undefined;
   pages = undefined;
@@ -1048,7 +1050,8 @@ const everything = new Everything(
   {
     goTo,
     viewChanged: (view) => {
-      remember('redline.view', view);
+      if (view !== 'insights') remember('redline.view', view);
+      else insights.shown();
       // The pages stay laid out behind the room: it is painted from them.
       viewer.classList.toggle('is-behind', view !== 'page');
       if (stage !== 'done') return;
@@ -1059,8 +1062,9 @@ const everything = new Everything(
     },
     step,
   },
-  recall('redline.view', VIEWS, 'everything'),
+  recall('redline.view', REDLINE_VIEWS, 'everything'),
 );
+const insights = new Insights({ jump: jumpTo, say: (message) => showViewerToast(message, { autoHideMs: 2500 }) });
 wireTheme(() => everything.repaint());
 
 const exportSheet = element('export-sheet');
@@ -1167,6 +1171,32 @@ function setOrigStop(n: number, tells = links.toFlowing.get(n) ?? 0): void {
   origStopNow = n;
   origTells = tells;
   if (tells) stopNow = tells;
+}
+
+/** Go to a place in the redline that Insights speaks of: a change, or a clause that did not change. */
+let placeShown = 0;
+function jumpTo(part: HTMLElement, stop: number | undefined): void {
+  hideViewerToast();
+  // It is a place in the text of the redline, not on the original pages.
+  viewMode = 'flowing';
+  if (stop && stopElements(stop).length) {
+    everything.choose(stop);
+  } else {
+    everything.show('page');
+    if (part.closest('.page-box')?.hasAttribute('hidden')) {
+      pagesShown = 'all';
+      syncViewerModeUi();
+    }
+    // The scrolling is the page's own, not a change being looked for: the counter follows it as it follows the reader.
+    steering = false;
+    if (pageScrolls()) window.scrollTo({ top: part.getBoundingClientRect().top + window.scrollY - window.innerHeight / 3 });
+    else viewer.scrollTo({ top: part.getBoundingClientRect().top - viewer.getBoundingClientRect().top + viewer.scrollTop - viewer.clientHeight / 3 });
+    for (const old of Array.from(contentOf(doc).querySelectorAll('.rl-here'))) old.classList.remove('rl-here');
+    part.classList.add('rl-here');
+    window.clearTimeout(placeShown);
+    placeShown = window.setTimeout(() => part.classList.remove('rl-here'), 2500);
+  }
+  viewer.focus({ preventScroll: true });
 }
 
 /** Make change `n` the current one, and bring it into view. Going from change to change happens all day: it jumps, it does not glide. */
@@ -1938,6 +1968,10 @@ async function createPhase1(
       renderExport();
       viewer.scrollTop = 0;
       everything.ready(doc, model ? pages : undefined, model?.stops ?? 0, released?.pairKind === 'docx-docx' ? Number(element('changes-total').textContent) : undefined);
+      const { released: found } = result;
+      if (model && found) {
+        insights.ready(contentOf(doc), (from) => from.buildPdfInsightsDoc(found.diff, { viewerRoot: contentOf(doc), modifiedDocxBytes: modified.kind === 'docx' ? modified.bytes : undefined, meta: { ...names, comparedAt: details.comparedAt, pairKind: `${original.kind}-${modified.kind}` } }));
+      }
       renderCounter();
       if (result.released) {
         say('done', 'Done. Every check passed.');
@@ -2029,6 +2063,7 @@ async function create(): Promise<void> {
       renderExport();
       viewer.scrollTop = 0;
       everything.ready(doc, model ? pages : undefined, model?.stops ?? 0, released?.pairKind === 'docx-docx' ? Number(element('changes-total').textContent) : undefined);
+      if (model) insights.ready(contentOf(doc), (from) => from.buildWordInsightsDoc(contentOf(doc), { modifiedDocxBytes: modified.bytes, meta: { ...names, comparedAt: details.comparedAt, pairKind } }));
       renderCounter();
       const count = [result.tracked.file, result.staticRedline.file].filter(Boolean).length;
       if (count === 2) say('done', 'Done. Every check passed.');

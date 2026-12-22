@@ -29,7 +29,8 @@ function markOpOf(el: Element): IntelOp | undefined {
 
 function blockKindOf(el: Element): IntelBlockKind {
   const tag = (el.localName || el.tagName).toLowerCase();
-  if (/^h[1-6]$/.test(tag)) return 'heading';
+  // The viewer draws every Word paragraph as <p>, with the name of its style in a class.
+  if (/^h[1-6]$/.test(tag) || Array.from(el.classList).some((name) => /^docx-heading/i.test(name))) return 'heading';
   if (tag === 'tr') return 'table_row';
   if (el.closest('[data-footnote-id]') || el.classList.contains('rl-fn-p')) return 'footnote';
   return 'paragraph';
@@ -92,6 +93,9 @@ function collectSpansFromBlock(blockEl: Element, page: number): IntelSpan[] {
       }
       walk(child, nextOp, nextStop, nextOldNum);
     }
+    // A number that Word counts itself stands apart from its clause on the page, but not in the text: "2.1The Customer".
+    const last = spans[spans.length - 1];
+    if (el.getAttribute('data-list-marker') && !el.parentElement?.closest('[data-list-marker]') && last && !/\s$/.test(last.text)) last.text += ' ';
   };
 
   let seenCell = false;

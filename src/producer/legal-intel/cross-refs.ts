@@ -13,10 +13,13 @@
 import {
   buildContextSnippet,
   firstChangedStopInRange,
+  isNumberedTitle,
   isTocLeaderLine,
+  leadingNumberOf,
   overlapsChangedSpan,
   projectBlockText,
   squashWhitespace,
+  versionTexts,
   type BlockProjection,
 } from './context';
 import type { CrossRefIssue, IntelBlock, WordFieldRef } from './types';
@@ -32,6 +35,8 @@ interface TargetRecord {
   blockIndex: number;
   page: number;
   titleFingerprint: string;
+  /** It has a number but no word before it ("4.2 Interest"): a clause, section or article 4.2, as the contract calls it. */
+  bare?: boolean;
 }
 
 interface ParsedRef {
@@ -151,13 +156,14 @@ function extractTargetFromBlock(
       kind: 'section',
       number: ids.number,
       display: `Section ${dec[1]!}`,
+      bare: true,
       blockIndex: block.index,
       page: block.page,
       titleFingerprint: titleFingerprintOf(dec[2] ?? ''),
     };
   }
 
-  if (isHeading) {
+  if (isHeading || isNumberedTitle(trimmed)) {
     const simple = TARGET_SIMPLE_NUM_HEADING_RE.exec(trimmed);
     if (simple) {
       const ids = makeTargetKey('section', simple[1]!);
@@ -167,6 +173,7 @@ function extractTargetFromBlock(
         kind: 'section',
         number: ids.number,
         display: `Section ${simple[1]!}`,
+        bare: true,
         blockIndex: block.index,
         page: block.page,
         titleFingerprint: titleFingerprintOf(simple[2] ?? ''),
@@ -181,19 +188,48 @@ interface TargetInventory {
   targets: Map<string, TargetRecord>;
   baseTargets: Map<string, TargetRecord>;
   subclausesByBase: Map<string, Set<string>>;
+  /** Every number a paragraph begins with, and the clauses above it ("7.1" means that there is a 7). */
+  numbers: Set<string>;
+}
+
+const isClauseKind = (kind: RefKind): boolean => kind === 'section' || kind === 'clause' || kind === 'article';
+
+/** The clause a reference points to. A clause without a word before its number answers to each of the three words. */
+function targetOf(ref: ParsedRef, inv: TargetInventory): TargetRecord | undefined {
+  const own = inv.targets.get(ref.key) ?? inv.baseTargets.get(ref.baseKey);
+  if (own || !isClauseKind(ref.kind)) return own;
+  const bare = inv.baseTargets.get(`section:${ref.number}`);
+  return bare?.bare ? bare : undefined;
+}
+
+/** To call a reference broken is a serious thing to say, so any sign that its clause is there is enough. */
+function pointsSomewhere(ref: ParsedRef, inv: TargetInventory): boolean {
+  const target = targetOf(ref, inv);
+  if (target && ref.subclause) {
+    return inv.targets.has(ref.key) || (inv.subclausesByBase.get(target.baseKey)?.has(ref.subclause.toLowerCase()) ?? false);
+  }
+  return !!target || (isClauseKind(ref.kind) && inv.numbers.has(ref.number));
 }
 
 function buildInventory(blocks: IntelBlock[], projections: BlockProjection[], side: 'orig' | 'mod'): TargetInventory {
   const targets = new Map<string, TargetRecord>();
   const baseTargets = new Map<string, TargetRecord>();
   const subclausesByBase = new Map<string, Set<string>>();
+  const numbers = new Set<string>();
+  const texts = versionTexts(projections, side);
   let currentBaseKey: string | undefined;
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
     if (block.kind === 'footnote') continue;
-    const text = side === 'orig' ? projections[i]!.originalText : projections[i]!.modifiedText;
+    const text = texts[i]!;
     if (!text.trim()) continue;
+
+    const begins = leadingNumberOf(squashWhitespace(text));
+    if (begins && !isTocLeaderLine(text)) {
+      const parts = begins.split('.');
+      parts.forEach((_, n) => numbers.add(parts.slice(0, n + 1).join('.')));
+    }
 
     const target = extractTargetFromBlock(block, text);
     if (target) {
@@ -219,7 +255,7 @@ function buildInventory(blocks: IntelBlock[], projections: BlockProjection[], si
     }
   }
 
-  return { targets, baseTargets, subclausesByBase };
+  return { targets, baseTargets, subclausesByBase, numbers };
 }
 
 // Reference scanner: captures single and compound internal references (including alphanumeric like 409A and "&").
@@ -346,7 +382,8 @@ export function auditCrossReferences(
   // Detect shifted/renumbered targets in BOTH directions:
   //   (a) Deletion shift: old 7.4 disappeared and moved up into surviving 7.3
   //   (b) Insertion shift: new 3.2 inserted, pushing old 3.2 out to a new 3.3
-  const shiftedInfo = new Map<string, string>();
+  // The words of each reason are made for the reference: it may say "clause" where this list says "Section".
+  const shiftedInfo = new Map<string, (word: (target: TargetRecord) => string) => string>();
   for (const [baseKey, modTarget] of modInv.baseTargets) {
     const origTarget = origInv.baseTargets.get(baseKey);
     if (!origTarget) continue;
@@ -364,9 +401,10 @@ export function auditCrossReferences(
       }
     }
     if (movedFrom) {
+      const from = movedFrom;
       shiftedInfo.set(
         baseKey,
-        `${movedFrom.display} was renumbered to ${modTarget.display} in this turn; confirm this reference still points to the intended clause.`,
+        (word) => `${word(from)} was renumbered to ${word(modTarget)} in this turn; confirm this reference still points to the intended clause.`,
       );
       continue;
     }
@@ -382,9 +420,10 @@ export function auditCrossReferences(
       }
     }
     if (movedTo) {
+      const to = movedTo;
       shiftedInfo.set(
         baseKey,
-        `Old ${origTarget.display} was renumbered to ${movedTo.display} in this turn (new content now sits at ${modTarget.display}); confirm this reference still points to the intended clause.`,
+        (word) => `Old ${word(origTarget)} was renumbered to ${word(to)} in this turn (new content now sits at ${word(modTarget)}); confirm this reference still points to the intended clause.`,
       );
     }
   }
@@ -401,20 +440,16 @@ export function auditCrossReferences(
 
     const refs = scanReferences(text);
     for (const ref of refs) {
-      const targetExists = ref.subclause
-        ? modInv.targets.has(ref.key) ||
-          (modInv.baseTargets.has(ref.baseKey) &&
-            (modInv.subclausesByBase.get(ref.baseKey)?.has(ref.subclause.toLowerCase()) ?? false))
-        : modInv.targets.has(ref.key) || modInv.baseTargets.has(ref.baseKey);
+      const targetExists = pointsSomewhere(ref, modInv);
 
       const dedupeKey = `${block.index}:${ref.key}`;
       if (seenIssueKeys.has(dedupeKey)) continue;
 
       if (!targetExists) {
-        const existedInOrig = origInv.targets.has(ref.key) || origInv.baseTargets.has(ref.baseKey);
+        const existedInOrig = pointsSomewhere(ref, origInv);
         const reason = existedInOrig
           ? `${ref.display} was deleted in this turn.`
-          : `${ref.display} does not exist in the modified document.`;
+          : `No ${ref.display} was found in the modified document.`;
 
         seenIssueKeys.add(dedupeKey);
         issues.push({
@@ -438,7 +473,8 @@ export function auditCrossReferences(
       }
 
       // Check shifted/renumbered target warning. Skip references the lawyer already updated in this redline!
-      const shiftReason = shiftedInfo.get(ref.baseKey);
+      const target = targetOf(ref, modInv);
+      const shiftReason = target && shiftedInfo.get(target.baseKey);
       if (shiftReason && !overlapsChangedSpan(proj.modSpanRanges, ref.start, ref.end)) {
         seenIssueKeys.add(dedupeKey);
         issues.push({
@@ -447,7 +483,7 @@ export function auditCrossReferences(
           targetKey: ref.key,
           severity: 'warning',
           reasonKind: 'shifted',
-          reason: shiftReason,
+          reason: shiftReason((one) => (one.bare ? `${kindDisplay(ref.kind)} ${one.display.slice('Section '.length)}` : one.display)),
           clauseLabel: block.clauseLabel ?? 'Preamble',
           page: block.page,
           contextSnippet: buildContextSnippet(text, ref.start, ref.end, 140),

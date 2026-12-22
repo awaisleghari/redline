@@ -48,7 +48,7 @@ Where: `base.css` · `.rl-outline`, `.rl-ghost`, `.rl-iconbtn`
 
 ### Switch between views
 
-Two to four ways of seeing the same thing: Everything, Page, Side by side.
+Two to four ways of seeing the same thing: Everything, Page, Side by side, Insights. A number after a name (`.rl-segcount`) says how much is behind it, in the soft colour; without anything to count there is no number.
 
 | Part | How it is made |
 | --- | --- |
@@ -63,6 +63,29 @@ Two to four ways of seeing the same thing: Everything, Page, Side by side.
 The page tools at the foot of the document use the same switch in a quieter form: the chosen part is `--rl-lift`, not ink, so that they never compete with Export.
 
 Where: `workspace.css` · `.rl-switch .rl-seg`
+
+### A finding
+
+One thing the Insights view found: a figure, a defined term or a reference.
+
+| Part | How it is made |
+| --- | --- |
+| Surface | straight on `--rl-room`; `--rl-lift` when the pointer is over it. No line, no box |
+| Left, 210px | the clause, weight 500, and under it the page, `--rl-soft` |
+| Right | what it is: the old and new figure in the document type with `.rl-del` and `.rl-ins`, or the term or reference at 19px; then its sort in the soft colour; then the words around it |
+| Space | 14px above and below, 6px between two |
+
+**What it does**
+
+- **Pressed.** Goes to its place in the redline, in the Page view. A change gets its ring; a clause that did not change is shaded for a moment (`.rl-here`).
+- **Wrong.** “Definition deleted” with uses left, and “Not found”, are `--rl-del`; “Renumbered” is `--rl-fmt`. Always with the word, never the colour alone.
+- **Off.** Where its place on the page was not found, the row says so and cannot be pressed.
+- **More.** “Used in 3 other clauses” unfolds the clauses under it, as rows of the same kind.
+- **Nothing, working, failed.** One sentence in `--rl-soft` in place of the rows.
+
+On a phone the clause and page stand above the finding.
+
+Where: `workspace.css` · `.rl-find`, `.rl-finds`; `insights.ts`
 
 ### Page tools
 
@@ -460,11 +483,14 @@ One room, walked through by scrolling. `src/app/landing.ts` turns how far the re
 | Everything | Drafts, review bar, filters, changes | The room, lit, with the strip | The change, when its page is open |
 | Page | the same | The redline itself, with the page tools at its foot | The change |
 | Side by side | the same | The same page twice: words that were, words that are | The change |
+| Insights | the same | What the changes touch: figures, defined terms, references, in rows; “Copy digest” | nothing |
 | Withheld, or cannot be drawn | Drafts | One title, one sentence, “See the checks”; no views to choose from | nothing |
 
 The room and Side by side always show the whole redline as text. “Changed pages” and “Original pages” are choices of the Page view: they are kept when the reader leaves it, and apply again when the reader comes back. On original pages the list and the marks on the scan speak of the same change wherever that can be told for certain; where it cannot, the page opens and no row is marked.
 
-The last view used is remembered in the browser (`redline.view`), like the format and the paper.
+The last view used is remembered in the browser (`redline.view`), like the format and the paper. Insights is not: it is a look at one comparison, and a new comparison opens on the redline.
+
+Pressing a change in the list while Insights is open goes to the Page view. J and K wait until then.
 
 ### Docs
 
@@ -477,6 +503,6 @@ The landing page’s room with its rows apart, one sentence and two ways out.
 ### Phones (860px and narrower)
 
 - The middle fills the screen. The list becomes a drawer behind “Changes”; before there is a comparison the button says “Menu”, because the new comparison, the docs, the source code and the light or dark room are in there too. One change becomes a panel at the foot, at most 44% of the height.
-- The three views stand in one row under the top bar.
+- The four views stand in one row under the top bar.
 - The page tools move above the document, in as many rows as they need.
 - The home page keeps its whole story except the list and the panel arriving.

@@ -229,6 +229,32 @@ function joinHeading(label: string, rest: string): string {
   return `${(space > 24 ? cut.slice(0, space) : cut).trim()}…`;
 }
 
+/**
+ * The number a paragraph begins with: "4.2 Interest", "6. Term", "(1.5) Notices", "12) Costs". Many contracts number
+ * their clauses without Word's heading styles, and a PDF has no styles at all.
+ */
+export function leadingNumberOf(text: string): string | undefined {
+  return /^\s*\(?(\d{1,3}(?:\.\d{1,3}){0,4})[.)]{0,2}(?=\s+["(]?[A-Z\u00C0-\u00DE]|\s*$)/.exec(text)?.[1];
+}
+
+/** "6. Term" or "6. TERM AND TERMINATION": a number and a short title, standing alone in its paragraph. */
+export function isNumberedTitle(text: string): boolean {
+  return LEADING_SIMPLE_NUM_HEADING_RE.test(text.trim());
+}
+
+/**
+ * The words of each paragraph in one version. Where clause 6 went and clause 7 became 6, the redline can hold the new
+ * heading in two paragraphs: "6. [Indemnity]" and "[7.] Term". The number is put back with its title.
+ */
+export function versionTexts(projections: readonly BlockProjection[], side: 'orig' | 'mod'): string[] {
+  const texts = projections.map((one) => (side === 'orig' ? one.originalText : one.modifiedText));
+  return texts.map((text, i) => {
+    if (!/^\s*\d{1,3}(?:\.\d{1,3})*\.?\s*$/.test(text)) return text;
+    const title = texts.slice(i + 1, i + 40).find((next) => next.trim()) ?? '';
+    return isNumberedTitle(`${text.trim().replace(/\.$/, '')}. ${title.trim()}`) ? `${text.trim()} ${title.trim()}` : text;
+  });
+}
+
 function extractClauseStarterLabel(text: string, isHeading: boolean): string | undefined {
   const trimmed = squashWhitespace(text);
   if (!trimmed || isTocLeaderLine(trimmed)) return undefined;
@@ -283,10 +309,25 @@ function extractClauseStarterLabel(text: string, isHeading: boolean): string | u
  */
 export function annotateClauseLabels(blocks: IntelBlock[]): IntelBlock[] {
   let activeLabel = 'Preamble';
+  // The top-level clause reached so far. "3." opens clause 3 only after clause 2: any other lone number is an item of a list.
+  let reached = 0;
+  const starterOf = (text: string, isHeading: boolean): string | undefined => {
+    const number = leadingNumberOf(squashWhitespace(text));
+    const top = number === undefined ? 0 : parseInt(number, 10);
+    const opensNext = number !== undefined && !number.includes('.') && top === reached + 1;
+    const label =
+      extractClauseStarterLabel(text, isHeading || (opensNext && isNumberedTitle(text))) ??
+      (opensNext || number?.includes('.') ? `Section ${number}` : undefined);
+    if (label && number !== undefined && (isHeading || opensNext || top === reached + 1)) reached = top;
+    return label;
+  };
 
-  return blocks.map((block) => {
-    const proj = projectBlockText(block);
-    const modTrim = proj.modifiedText.trim();
+  const projections = blocks.map(projectBlockText);
+  const modified = versionTexts(projections, 'mod');
+
+  return blocks.map((block, i) => {
+    const proj = projections[i]!;
+    const modTrim = modified[i]!.trim();
     const origTrim = proj.originalText.trim();
 
     if (block.kind === 'footnote') {
@@ -299,11 +340,13 @@ export function annotateClauseLabels(blocks: IntelBlock[]): IntelBlock[] {
     const isHeading = block.kind === 'heading';
 
     if (isFullyDeleted) {
-      const deletedLabel = extractClauseStarterLabel(origTrim, isHeading);
+      const before = reached;
+      const deletedLabel = starterOf(origTrim, isHeading);
+      reached = before; // the clause after it takes its number
       return { ...block, clauseLabel: deletedLabel ?? activeLabel };
     }
 
-    const starter = extractClauseStarterLabel(modTrim, isHeading);
+    const starter = starterOf(modTrim, isHeading);
     if (starter) {
       activeLabel = starter;
     }

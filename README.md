@@ -26,7 +26,8 @@ three screens: the landing page (`/`), the workspace (`/app`) and the docs
 create redline. The workspace opens on every page of the redline at once, with
 the pages that changed lit, a list of the changes, and what each one was and is
 now. The Page view shows the redline as it downloads; Side by side shows one
-page before and after. The Export panel holds the checks and four downloads: a PDF, a PDF of the changed
+page before and after. Insights lists the figures, defined terms and
+cross-references the changes touch, found by fixed rules in the browser. The Export panel holds the checks and four downloads: a PDF, a PDF of the changed
 pages only, a Word file with the static (Litera-style) redline, and a Word file
 with tracked changes. Each is offered only if every check on it passed.
 
