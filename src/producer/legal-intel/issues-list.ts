@@ -76,7 +76,7 @@ const TAG_ORDER: readonly IssuesListTag[] = [
 ];
 
 function stripPunctAndSpaces(text: string): string {
-  return text.replace(/[^\p{L}\p{N}\p{Sc}\p{Sm}%‰§°\-]+/gu, '').toLowerCase();
+  return text.replace(/[^\p{L}\p{N}\p{Sc}\p{Sm}%‰§°-]+/gu, '').toLowerCase();
 }
 
 function isMinorOnlyChange(originalText: string, modifiedText: string): boolean {

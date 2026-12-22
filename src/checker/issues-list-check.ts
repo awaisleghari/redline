@@ -91,7 +91,7 @@ function coloursFromLegendXml(pkg: DocxPackage): ChangeColours {
 function normalizeText(text: string): string {
   return text
     .normalize('NFKC')
-    .replace(/[\u00AD\u200B\u200C\u200D\uFEFF]/g, '')
+    .replace(/\u00AD|\u200B|\u200C|\u200D|\uFEFF/g, '')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u2010\u2011\u2013\u2014\u2212]/g, '-')
     .replace(/\u00a0/g, ' ')
