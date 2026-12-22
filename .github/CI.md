@@ -27,14 +27,18 @@ Playwright discovers tests under `tests/e2e`. By default a new case gets Docker.
 
 Two Vitest shards run separate converter containers. Each shard produces redlines serially and starts each conversion as soon as its input is ready. At most two requests are in flight. Results stay in input order and pending work drains on failure. Both suites check for leftover files, processes and logs.
 
+## Runner budget
+
+The full suite uses ten parallel jobs. At under two minutes end to end, those jobs total at most 20 minutes when rounded up individually. Keep the browser and PDF shards isolated. The Worker tests, schema validation and lint share a fresh install and run concurrently. Native Rust tests and Clippy run alongside WASM generation. Both jobs wait for every background process and fail if any group fails.
+
 ## Measuring changes
 
 Compare successful full runs with equivalent coverage. Record the tested commit, cache hits, workflow creation-to-completion time, and sum of job start-to-finish times. Report failures and cancelled runs separately. Include a cold measurement when changing provisioning. Concurrent jobs reduce elapsed time but each contributes to the runner total.
 
-Check each Rust job separately for a restored dependency cache. A converter cache hit alone does not make a run fully warm. A benchmark with cache reads and writes disabled measures rebuilding dependencies, but excludes uploading the resulting caches.
+Check the combined Rust dependency cache as well as the Node and converter caches. A converter cache hit alone does not make a run fully warm. A benchmark with cache reads and writes disabled measures rebuilding dependencies, but excludes uploading the resulting caches.
 
-The schema and lint job always installs from the lockfile. Other Node jobs restore dependencies only on an exact key for the OS, architecture, Node version and package inputs. Cache misses run npm ci. The converter cache is keyed by the full Docker context tree and UTC week. Changes to that context and the weekly rollover require a fresh build. Rust dependency caches are separate for native checks and WASM generation.
+The schema and lint job always installs from the lockfile. Other Node jobs restore dependencies only on an exact key for the OS, architecture, Node version and package inputs. Cache misses run npm ci. The converter cache is keyed by the full Docker context tree and UTC week. Changes to that context and the weekly rollover require a fresh build. The Rust job shares dependency storage between the native debug and WASM release profiles. An empty target directory triggers read-only restores of the previous native and WASM dependency caches. Missing caches fall back to compilation. CI still rebuilds workspace crates and regenerates all shipped outputs.
 
-Run `node scripts/ci-times.mjs RUN_ID [RUN_ID ...]` from the repository with GitHub CLI authenticated. It reports first attempts, including time before each job starts and the longest step per job. Rounded job minutes are an estimate, not a billing statement.
+Run `node scripts/ci-times.mjs RUN_ID [RUN_ID ...]` from the repository with GitHub CLI authenticated. It reports first attempts, including time before each job starts and the longest step per job. The last table counts distinct successful CI runs with all jobs passing against both strict targets (under 120 seconds and under 21 rounded minutes). Compare runs with equivalent coverage. The rounded total is an estimate of runner use.
 
 The schema job records possible Rust and WASM savings in its summary. It checks the actual PR merge against both expected parents. Only edits to existing regular app files or the two guidance files qualify for observation. No job depends on this result. Unit scheduling gives historically slow files a head start without filtering discovery.
