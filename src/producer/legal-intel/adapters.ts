@@ -349,7 +349,7 @@ export async function fromStaticRedlineDocx(
           continue;
         }
         const { spans, isHeading } = extractParagraphSpans(c);
-        if (spans.length > 0 && spans.some((s) => s.text.trim().length > 0)) {
+        if (spans.some((s) => s.text.trim().length > 0)) {
           blocks.push({
             index: blocks.length,
             kind: isFootnote ? 'footnote' : isHeading ? 'heading' : 'paragraph',
@@ -374,7 +374,7 @@ export async function fromStaticRedlineDocx(
             }
             cellIdx += 1;
           }
-          if (rowSpans.length > 0 && rowSpans.some((s) => s.text.trim().length > 0)) {
+          if (rowSpans.some((s) => s.text.trim().length > 0)) {
             blocks.push({
               index: blocks.length,
               kind: isFootnote ? 'footnote' : 'table_row',

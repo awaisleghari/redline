@@ -26,6 +26,17 @@ export {
   formatFullInsightsPlainText,
   formatFullInsightsMarkdown,
 } from './format-digest';
+export {
+  buildIssuesList,
+  type IssuesListFilter,
+  type IssuesListTag,
+  type IssuesListRow,
+  type IssuesListOptions,
+  type IssuesListSummary,
+} from './issues-list';
+export { buildIssuesListDocx } from './issues-list-docx';
+export { buildIssuesListCsv, buildIssuesListCsvBytes, ISSUES_LIST_CSV_HEADERS } from './issues-list-csv';
+export { appendInsightsAppendixToPdf } from './pdf-appendix';
 
 /**
  * Run all three deterministic Pillar 1 analyzers (Figures & Dates,

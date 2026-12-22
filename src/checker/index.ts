@@ -24,6 +24,8 @@ export type { CheckFailure, CheckId, CheckReport, CheckResult, OutputKind } from
 export type { StaticCounts } from './detail-checks';
 export type { AnnotatedPdfCheckInput, OcrAudit, OcrAuditEntry, PdfCompareCheckInput, Phase1InputKind, VisualPairAudit } from './pdf-compare-check';
 export { checkAnnotatedOriginalPdf, checkPdfCompare } from './pdf-compare-check';
+export type { IssuesListCheckInput } from './issues-list-check';
+export { checkIssuesList } from './issues-list-check';
 export { CHECK_TITLES, CHECKS_FOR, OUTPUT_NAME, PDF_COMPARE_CHECKS, PDF_COMPARE_TIER, reportAsText } from './report';
 
 export interface UploadCache {

@@ -19,7 +19,9 @@ export type CheckId =
   | 'pdf-cmp-mod-coverage'
   | 'pdf-cmp-ocr-coverage'
   | 'pdf-cmp-consistency'
-  | 'pdf-cmp-boxes';
+  | 'pdf-cmp-boxes'
+  | 'issues-list-structure'
+  | 'issues-list-fidelity';
 
 export type OutputKind =
   | 'tracked-changes'
@@ -27,7 +29,8 @@ export type OutputKind =
   | 'pdf'
   | 'changed-pages-pdf'
   | 'pdf-compare'
-  | 'annotated-original-pdf';
+  | 'annotated-original-pdf'
+  | 'issues-list';
 
 export const PDF_COMPARE_TIER = 'Verified Character Coverage (Layout Reconstructed)';
 
@@ -46,6 +49,7 @@ export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
   'changed-pages-pdf': ['changed-pages-kept', 'changed-pages-true'],
   'pdf-compare': [...PDF_COMPARE_CHECKS],
   'annotated-original-pdf': ['pdf-cmp-boxes'],
+  'issues-list': ['issues-list-structure', 'issues-list-fidelity'],
 };
 
 /**
@@ -61,6 +65,7 @@ export const OUTPUT_NAME: Record<OutputKind, string> = {
   'changed-pages-pdf': 'PDF of the changed pages only',
   'pdf-compare': 'PDF comparison redline and exports',
   'annotated-original-pdf': 'Annotated original PDF',
+  'issues-list': 'Issues List export',
 };
 
 export interface CheckFailure {
@@ -112,6 +117,8 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   'pdf-cmp-ocr-coverage': 'Every scanned or hidden-layer page was scanned by offline OCR',
   'pdf-cmp-consistency': 'Cover-page counts and exported files match the displayed redline',
   'pdf-cmp-boxes': 'Every page highlight box stays inside its page and matches its word',
+  'issues-list-structure': 'The Issues List file is structurally sound, has no tracked changes, and uses the required columns',
+  'issues-list-fidelity': 'Every quoted word and figure in the Issues List matches the verified redline',
 };
 
 /** Render a report as the short text file a user can keep with the redline. */

@@ -23,7 +23,7 @@ export interface BlockProjection {
 /** Normalize typography artifacts (NBSP, thin/narrow spaces, smart quotes, dashes). */
 export function normalizeLegalText(input: string): string {
   return input
-    .replace(/[\u00AD\u200B\u200C\u200D\uFEFF]/g, '')
+    .replace(/\u00AD|\u200B|\u200C|\u200D|\uFEFF/g, '')
     .replace(/[\u00A0\u2002\u2003\u2007\u2009\u202F]/g, ' ')
     .replace(/[\u2018\u2019\u201B\u2032]/g, "'")
     .replace(/[\u201C\u201D\u201F\u2033]/g, '"')
