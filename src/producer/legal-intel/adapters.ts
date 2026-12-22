@@ -134,10 +134,10 @@ function readHeadingStyleIds(stylesXml: string | undefined): Set<string> {
     const id = s.getAttributeNS(W, 'styleId') ?? s.getAttribute('w:styleId') ?? '';
     if (!id) continue;
     const nameVal = kid(s, 'name')?.getAttributeNS(W, 'val') ?? '';
-    const outlineLvl = kid(kid(s, 'pPr'), 'outlineLvl')?.getAttributeNS(W, 'val');
+    const outlineLvl = kid(kid(s, 'pPr'), 'outlineLvl')?.getAttributeNS(W, 'val') ?? '';
     if (/^heading\s*[1-9]$/i.test(nameVal.trim()) || /^heading\s*[1-9]$/i.test(id.trim())) {
       out.add(id);
-    } else if (outlineLvl !== undefined && /^[0-5]$/.test(outlineLvl)) {
+    } else if (/^[0-5]$/.test(outlineLvl)) {
       out.add(id);
     }
   }
@@ -262,15 +262,17 @@ export async function fromStaticRedlineDocx(
 
           let text = '';
           for (const rc of kids(c)) {
-            if (isWord(rc, 't')) text += shownText(rc);
-            else if (isWord(rc, 'tab') || isWord(rc, 'br') || isWord(rc, 'cr')) {
-              if (isWord(rc, 'br') && rc.getAttributeNS(W, 'type') === 'page') {
+            if (!isWord(rc)) continue;
+            const rcName = rc.localName;
+            if (rcName === 't') text += shownText(rc);
+            else if (rcName === 'tab' || rcName === 'br' || rcName === 'cr') {
+              if (rcName === 'br' && rc.getAttributeNS(W, 'type') === 'page') {
                 page += 1;
               }
               text += ' ';
-            } else if (isWord(rc, 'lastRenderedPageBreak')) {
+            } else if (rcName === 'lastRenderedPageBreak') {
               page += 1;
-            } else if (isWord(rc, 'noBreakHyphen')) {
+            } else if (rcName === 'noBreakHyphen') {
               text += '-';
             }
           }

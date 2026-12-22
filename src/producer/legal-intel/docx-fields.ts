@@ -96,7 +96,9 @@ function extractFieldsInPart(root: Element): RawField[] {
         if (isW(c, 'p')) continue; // nested paragraph handled by outer loop
         if (isW(c, 'r')) {
           for (const rc of kids(c)) {
-            if (isW(rc, 'fldChar')) {
+            if (!isW(rc)) continue;
+            const rcName = rc.localName;
+            if (rcName === 'fldChar') {
               const type = rc.getAttributeNS(W, 'fldCharType') ?? rc.getAttribute('w:fldCharType') ?? '';
               if (type === 'begin') {
                 stack.push({ phase: 'instr', instr: '', cached: '' });
@@ -112,10 +114,10 @@ function extractFieldsInPart(root: Element): RawField[] {
                   });
                 }
               }
-            } else if (isW(rc, 'instrText') && stack.length > 0) {
+            } else if (rcName === 'instrText' && stack.length > 0) {
               const top = stack[stack.length - 1]!;
               if (top.phase === 'instr') top.instr += rc.textContent ?? '';
-            } else if (isW(rc, 't') && stack.length > 0) {
+            } else if (rcName === 't' && stack.length > 0) {
               const top = stack[stack.length - 1]!;
               if (top.phase === 'result') top.cached += rc.textContent ?? '';
             }

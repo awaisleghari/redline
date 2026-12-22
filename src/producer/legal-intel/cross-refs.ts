@@ -456,7 +456,7 @@ export function auditCrossReferences(
       const ctxNeedle = squashWhitespace(field.contextText).toLowerCase().slice(0, 48);
       let matchedBlock = blocks[0];
       if (needle || ctxNeedle) {
-        const found = blocks.find((b, idx) => {
+        const found = blocks.find((_b, idx) => {
           const mt = projections[idx]!.modifiedText.toLowerCase();
           if (ctxNeedle && mt.includes(ctxNeedle)) return true;
           if (field.hasCachedError && needle && mt.includes(needle)) return true;
