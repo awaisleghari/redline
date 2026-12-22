@@ -106,7 +106,23 @@ function pageRoutes(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [localPdfRoute(), productionPolicy(), pageRoutes()],
+  plugins: [
+    localPdfRoute(), productionPolicy(), pageRoutes(),
+    {
+      name: 'ci-preview-static-transfer',
+      configurePreviewServer(server) {
+        if (process.env.REDLINE_CI_PREVIEW !== '1') return;
+        // Fresh browser contexts repeatedly request the same large bundles.
+        // Serve identical bytes over loopback without recompressing each copy.
+        server.middlewares.use((req, _res, next) => {
+          if (req.method === 'GET' && /\.(?:js|wasm|dat|dll)$/.test(req.url?.split('?')[0] ?? '')) {
+            req.headers['accept-encoding'] = 'identity';
+          }
+          next();
+        });
+      },
+    },
+  ],
   build: {
     rollupOptions: {
       input: {
