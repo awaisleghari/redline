@@ -49,7 +49,7 @@ jobs:
       - run: npm test -- --config vitest.ci.config.ts
 
   ooxml-schema:
-    name: Worker, Word OOXML Schema and lint
+    name: Native Rust, Worker, Word OOXML Schema and lint
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -90,9 +90,23 @@ jobs:
           const result = classify(process.env.BASE, process.env.HEAD_SHA);
           console.log('Rust and WASM impact observation — ' + result + '. All checks remain enabled.');
           NODE
-      - name: Run Worker tests, schema validation and lint
+      - name: Select pinned Rust compiler
+        shell: bash
+        run: bash .github/scripts/setup-rust.sh clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/redline-pdf-core
+          key: native-ci-v3
+          cache-on-failure: false
+      - name: Run native tests, Worker tests, schema validation and lint
         shell: bash
         run: |
+          manifest=crates/redline-pdf-core/Cargo.toml
+          (
+            cargo test --locked --manifest-path "$manifest"
+            cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings
+          ) &
+          native=$!
           npm run test:worker &
           worker=$!
           npm run test:schema &
@@ -111,77 +125,35 @@ jobs:
           ) &
           lint=$!
           status=0
+          wait "$native" || { echo "::error::Native Rust checks failed"; status=1; }
           wait "$worker" || { echo "::error::Worker tests failed"; status=1; }
           wait "$schema" || { echo "::error::Schema validation failed"; status=1; }
           wait "$lint" || { echo "::error::Lint failed"; status=1; }
           exit "$status"
 
   wasm:
-    name: Rust PDF Core and shipped WASM verification
+    name: Rust WASM release check and shipped engine verification
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Select pinned compiler and WASM target
+      - name: Select pinned Rust compiler and WASM target
         shell: bash
-        run: |
-          version=1.100.1
-          toolchain="$version"
-          if [[ "$(rustc +stable --version)" == "rustc $version "* ]]; then
-            toolchain=stable
-          else
-            rustup toolchain install "$version" --profile minimal --no-self-update
-          fi
-          rustup default "$toolchain"
-          rustup target add wasm32-unknown-unknown
-          rustup component add clippy
-          rustc --version
-          [[ "$(rustc --version)" == "rustc $version "* ]]
+        run: bash .github/scripts/setup-rust.sh wasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: native-and-wasm-v2
+          key: wasm-ci-v3
           cache-on-failure: false
-      # Seed the combined cache from main's old dependency caches only when
-      # there is no restored target tree. Neither legacy key is written.
-      - id: seed
-        run: |
-          if [[ ! -d crates/redline-pdf-core/target ]]; then echo "needed=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: steps.seed.outputs.needed == 'true'
-        with:
-          workspaces: crates/redline-pdf-core
-          shared-key: tests-clippy-wasm-check-rust-core
-          save-if: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: steps.seed.outputs.needed == 'true'
-        with:
-          workspaces: crates/redline-pdf-core
-          shared-key: wasm-release-wasm
-          save-if: false
-      - name: Test and lint native code alongside the locked WASM rebuild
+      - name: Rebuild the locked WASM and bindings
         shell: bash
         run: |
-          manifest=crates/redline-pdf-core/Cargo.toml
-          # Cargo locks debug and release profiles independently.
-          (
-            cargo test --locked --manifest-path "$manifest"
-            cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings
-          ) &
-          native=$!
-          (
-            curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
-            echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
-            tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
-            # Never compare a leftover checkout against itself if generation becomes a no-op.
-            rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
-            PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
-          ) &
-          rebuild=$!
-          status=0
-          wait "$native" || { echo "::error::Native Rust checks failed"; status=1; }
-          wait "$rebuild" || { echo "::error::WASM rebuild failed"; status=1; }
-          exit "$status"
+          curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+          # Never compare a leftover checkout against itself if generation becomes a no-op.
+          rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
+          PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
       - run: cargo check --locked --target wasm32-unknown-unknown --release --manifest-path crates/redline-pdf-core/Cargo.toml
       - name: Require byte-identical tracked outputs
         run: |
