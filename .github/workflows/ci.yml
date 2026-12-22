@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-native
+          key: redline-rust-overlap01-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -210,28 +210,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-timing-release
+          key: redline-rust-overlap01-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
         run: |
-          # Record compiler scheduling without exposing the runner environment.
-          cat > "$RUNNER_TEMP/trace-rustc" <<'SH'
-          #!/usr/bin/env bash
-          set -eu
-          if [[ ${2:-} == --crate-name ]]; then
-            case "$3" in
-              lopdf|pdf_inspector|redline_pdf_core|serde|regex|syn|ttf_parser)
-                printf 'compile %s\n' "$*"
-                "$@"
-                echo "finished $3"
-                exit 0 ;;
-            esac
-          fi
-          exec "$@"
-          SH
-          chmod +x "$RUNNER_TEMP/trace-rustc"
-          export RUSTC_WRAPPER="$RUNNER_TEMP/trace-rustc"
           # Never compare a leftover checkout against itself if generation becomes a no-op.
           rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
           PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
@@ -282,8 +265,30 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-${{ matrix.rust }}
+          key: redline-rust-overlap01-${{ matrix.rust }}
           cache-on-failure: false
+
+      - name: Start assigned Rust check before loading the converter
+        if: matrix.suite == 'PDF'
+        env:
+          SHARD: ${{ matrix.shard }}
+          RUST_CHECK: ${{ matrix.rust }}
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/check.passed"
+          exec 9>"$RUNNER_TEMP/check.lock"
+          flock 9
+          (
+            set -e
+            export CARGO_BUILD_JOBS=2
+            manifest=crates/redline-pdf-core/Cargo.toml
+            case "$SHARD/$RUST_CHECK" in
+              1/2/clippy) cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings ;;
+              2/2/wasm) cargo check --locked --target wasm32-unknown-unknown --release --manifest-path "$manifest" ;;
+              *) echo "::error::Missing Rust check for PDF shard"; exit 1 ;;
+            esac
+            touch "$RUNNER_TEMP/check.passed"
+          ) >"$RUNNER_TEMP/check.log" 2>&1 </dev/null &
 
       # Include file modes, deletions and the entire Docker build context.
       - id: image
@@ -352,23 +357,13 @@ jobs:
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
-          RUST_CHECK: ${{ matrix.rust }}
+        run: npm run test:pdf -- --shard="$SHARD"
+      - name: Require assigned Rust check
+        if: ${{ !cancelled() && matrix.suite == 'PDF' }}
         shell: bash
         run: |
-          (
-            export CARGO_BUILD_JOBS=2
-            manifest=crates/redline-pdf-core/Cargo.toml
-            case "$SHARD/$RUST_CHECK" in
-              1/2/clippy) cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings ;;
-              2/2/wasm) cargo check --locked --target wasm32-unknown-unknown --release --manifest-path "$manifest" ;;
-              *) echo "::error::Missing Rust check for PDF shard"; exit 1 ;;
-            esac
-          ) &
-          check_pid=$!
-          status=0
-          npm run test:pdf -- --shard="$SHARD" || status=1
-          wait "$check_pid" || { echo "::error::Rust check failed"; status=1; }
-          exit "$status"
+          flock "$RUNNER_TEMP/check.lock" cat "$RUNNER_TEMP/check.log"
+          test -f "$RUNNER_TEMP/check.passed"
 
       - name: Run all discovered Playwright tests across shards
         if: matrix.suite != 'PDF'
