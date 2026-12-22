@@ -6,7 +6,16 @@ The pull request workflow runs the full suite on every update to a PR targeting 
 
 CI builds with Rust 1.100.1, the wasm32-unknown-unknown target, the committed Cargo.lock and wasm-bindgen CLI 0.2.130. The CLI archive is verified against its pinned SHA-256 digest. Keep the crate, CLI, archive digest and generator in sync when upgrading.
 
-Run `npm run build:pdf-wasm` with those tools installed. Commit the generated JavaScript, declarations and binary under `src/producer/pdf-wasm/` in the same change as the source. Avoid manual edits to the generated files. The generator normalizes the web initialization path and redundant code from bindgen.
+On Linux, install the matching CLI and select the compiler for the generation command.
+
+```bash
+rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+cargo +1.100.1 install wasm-bindgen-cli --version 0.2.130 --locked
+RUSTUP_TOOLCHAIN=1.100.1 npm run build:pdf-wasm
+git diff --stat -- src/producer/pdf-wasm/
+```
+
+Review each generated file. Commit the generated JavaScript, declarations and binary under `src/producer/pdf-wasm/` in the same change as the source. Avoid manual edits to the generated files. The generator normalizes the web initialization path and redundant code from bindgen.
 
 The canonical build runs on Ubuntu 24.04 x86-64 with the checkout at `/home/runner/work/redline/redline` and Cargo home at `/home/runner/.cargo`. Rust embeds some source paths in release binaries. A build in another directory may produce different bytes. When a local build differs, inspect the failed comparison, confirm that generation itself completed successfully, and review the `rebuilt-pdf-wasm` artifact from that exact run. It expires in one day. Never substitute artifacts from a different revision.
 
@@ -21,5 +30,7 @@ Two Vitest shards run separate converter containers. Fixture generation remains 
 ## Measuring changes
 
 Compare successful full runs with equivalent coverage. Record the tested commit, cache hits, workflow creation-to-completion time, and sum of job start-to-finish times. Report failures and cancelled runs separately. Include a cold measurement when changing provisioning. Concurrent jobs reduce elapsed time but each contributes to the runner total.
+
+Check each Rust job separately for a restored dependency cache. A converter cache hit alone does not make a run fully warm. A benchmark with cache reads and writes disabled measures rebuilding dependencies, but excludes uploading the resulting caches.
 
 The schema and lint job always installs from the lockfile. Other Node jobs restore dependencies only on an exact key for the OS, architecture, Node version and package inputs. Cache misses run npm ci. The converter cache is keyed by the full Docker context tree and UTC week. Changes to that context and the weekly rollover require a fresh build. Rust dependency caches are separate for native checks and WASM generation.
