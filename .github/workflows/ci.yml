@@ -130,7 +130,9 @@ jobs:
         shard: [1/4, 2/4, 3/4, 4/4]
         include:
           - suite: PDF
-            shard: all
+            shard: 1/2
+          - suite: PDF
+            shard: 2/2
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -164,10 +166,10 @@ jobs:
           wait "$image_pid"
 
       - name: Export converter on cache miss
-        if: matrix.suite == 'PDF' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
         run: docker save -o /tmp/redline-pdf.tar redline-pdf
       - uses: actions/cache/save@v5
-        if: matrix.suite == 'PDF' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
         with:
           path: /tmp/redline-pdf.tar
           key: ${{ steps.image.outputs.key }}
@@ -176,7 +178,8 @@ jobs:
         if: matrix.suite == 'PDF'
         env:
           REDLINE_USE_PREBUILT_IMAGE: '1'
-        run: npm run test:pdf
+          SHARD: ${{ matrix.shard }}
+        run: npm run test:pdf -- --shard="$SHARD"
 
       - uses: actions/cache@v5
         if: matrix.suite == 'Chromium'
