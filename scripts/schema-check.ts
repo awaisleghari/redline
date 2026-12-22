@@ -26,8 +26,10 @@ import {
   fromPdfCompareOutput,
 } from '../src/producer/legal-intel';
 import { makeStaticRedline } from '../src/producer/make-static-redline';
+import { scrubDocx } from '../src/producer/scrub-docx';
 import type { PdfCompareOutput } from '../src/producer/pdf-protocol';
 import { REVISION_AUTHOR } from '../src/producer/protocol';
+import { buildDirtyDocx } from '../tests/fixtures/dirty-docx';
 import { buildLargeContract } from '../tests/fixtures/large';
 import { ALL_PAIR_SPECS, CHECK_ONLY_PAIRS, buildPair, pairById } from '../tests/fixtures/pairs';
 
@@ -186,6 +188,10 @@ try {
   const issuesListDocx = await buildIssuesListDocx(issuesSummary);
   writeFileSync(join(folder, 'pillar1-issues-list.output-issues-list.docx'), issuesListDocx);
 
+  const dirtyDocx = await buildDirtyDocx();
+  const scrubbedResult = await scrubDocx(dirtyDocx, { removeHiddenText: true });
+  writeFileSync(join(folder, 'pillar1-scrubbed.output-scrubbed.docx'), scrubbedResult.docx);
+
   // The validator must have teeth: one deliberately schema-invalid file (an
   // element Word does not define, inside a run) has to be reported as invalid.
   const sample = await unzip(await compareDocuments(pairs[0]!.original, pairs[0]!.modified, { authorName: REVISION_AUTHOR }));
@@ -205,9 +211,9 @@ try {
   const lines = run.stdout.split('\n');
   const verdicts = lines.filter((line) => /^(VALID  |INVALID) /.test(line));
   const control = verdicts.filter((line) => line.includes('zz-control.'));
-  if (verdicts.length !== pairs.length * 4 + 3 || control.length !== 1) {
+  if (verdicts.length !== pairs.length * 4 + 4 || control.length !== 1) {
     console.error(run.stdout, run.stderr);
-    console.error(`schema-check: expected ${pairs.length * 4 + 3} verdicts, got ${verdicts.length}`);
+    console.error(`schema-check: expected ${pairs.length * 4 + 4} verdicts, got ${verdicts.length}`);
     process.exit(2);
   }
   if (!control[0]!.startsWith('INVALID')) {
@@ -218,7 +224,7 @@ try {
   const invalidOutputs = verdicts.filter((line) => line.startsWith('INVALID') && line.includes('.output-'));
   const invalidUploads = verdicts.filter((line) => line.startsWith('INVALID') && line.includes('.upload-'));
   if (invalidOutputs.length > 0 || invalidUploads.length > 0) console.log(run.stdout);
-  console.log(`schema-check: ${verdicts.length} files validated with the Open XML SDK: ${pairs.length * 2 + 2} outputs (including Phase 1 local static redline and Pillar 1 Issues List), ${pairs.length * 2} uploads.`);
+  console.log(`schema-check: ${verdicts.length} files validated with the Open XML SDK: ${pairs.length * 2 + 3} outputs (including Phase 1 local static redline, Pillar 1 Issues List, and Pillar 1 scrubbed DOCX), ${pairs.length * 2} uploads.`);
   if (invalidUploads.length > 0) console.log(`schema-check: note: ${invalidUploads.length} generated upload(s) are themselves invalid (a test-fixture matter, not an output failure).`);
   if (invalidOutputs.length > 0) {
     console.error(`schema-check: FAILED: ${invalidOutputs.length} output(s) do not validate.`);
