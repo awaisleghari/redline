@@ -168,6 +168,16 @@ describe('a paragraph that is in both versions is the same clause, whatever its 
     expect(told(['1. Term', 'x', '2. General', 'See clause 3 on audit. The Supplier shall:', '1. host;', '2. support; and', '3. train.', '{3. Audit|}', '{The Customer may audit the books.|}'])).toEqual(['Clause 3 was deleted in this turn.']);
   });
 
+  it('reads a reference at the start of a paragraph, "14.2c", and "of the Agreement"', () => {
+    const moved = (line: string): string[] => told(['1. Term', 'x', '{2. Fees|}', '{3|2}. Pay', '{3|2}.1 The Customer pays:', '(a) in cash; or', '(b) by card.', '{3|2}.2 Interest is due.', line]);
+    const to = (was: string, now: string): string => `Old Clause ${was} was renumbered to Clause ${now} in this turn`;
+    expect(moved('Clauses 3.1 and 3.2 shall survive.')).toEqual([to('3.1', '2.1'), to('3.2', '2.2')]);
+    expect(moved('Clause 3.2 survives.')).toEqual([to('3.2', '2.2')]);
+    expect(moved('It is paid under clause 3.1b.')).toEqual([to('3.1(b)', '2.1(b)')]);
+    expect(moved('It is due under clause 3.2 of the Agreement.')).toEqual([to('3.2', '2.2')]);
+    expect(moved('It is due under clause 3.2 of the Lease, and clause 3.1 of the Agreement dated 1 May 2020.')).toEqual([]);
+  });
+
   it('counts a reference as new if only a part of its number was taken out', () => {
     expect(told(['1. Term', 'x', '2. Pay', 'See clause {1|}9 and clause 7{.1|}.', '3. End', 'x'])).toEqual(['No Clause 9 was found in the modified document.', 'No Clause 7 was found in the modified document.']);
   });

@@ -1719,3 +1719,43 @@ test('a withheld output shows the first paragraph where it went wrong', async ({
   await expect(failure).toContainText(/Expected: .*provide the Services with exceptional skill and care\./);
   await expect(failure).toContainText(/Found: .*provide the Services with exceptional and care\./);
 });
+
+test('the documents keep their own fonts, sizes, colours and spacing, in every view and whichever theme the site has', { tag: '@browser-only' }, async ({ page }) => {
+  // The owner's rule: the design of the site stops at the edge of the page.
+  const { AlignmentType, Document, Packer, Paragraph, TextRun } = await import('docx');
+  const made = (days: string): Promise<Uint8Array> => Packer.toBuffer(new Document({ sections: [{ children: [
+    new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 360 }, children: [new TextRun({ text: 'SUPPLY AGREEMENT', font: 'Georgia', size: 36, bold: true, color: '1F3864' })] }),
+    new Paragraph({ alignment: AlignmentType.JUSTIFIED, indent: { left: 720 }, children: [new TextRun({ text: `The Customer pays within ${days} days.`, font: 'Courier New', size: 23, italics: true })] }),
+  ] }] })).then((bytes) => new Uint8Array(bytes));
+  await page.goto('/app');
+  await chooseFiles(page, await made('30'), await made('45'));
+  await page.locator('#create').click();
+  await expect(page.locator('#status')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
+
+  const look = (view: string, words: string): Promise<string[]> => page.locator(view).evaluate((view, words) => {
+    const hosts = [view, ...view.querySelectorAll('*')].flatMap((element) => element.shadowRoot ?? []);
+    const part = hosts.flatMap((root) => Array.from(root.querySelectorAll<HTMLElement>('.page-box:not(.rl-cover) span'))).find((one) => one.textContent!.startsWith(words))!;
+    const text = getComputedStyle(part);
+    const block = getComputedStyle(part.closest('p')!);
+    return [text.fontFamily.split(',')[0]!.replace(/"/g, ''), `${Math.round(parseFloat(text.fontSize) * 0.75 * 2) / 2}pt`, text.fontWeight, text.fontStyle, text.color, block.textAlign, `${Math.round(parseFloat(block.marginLeft) * 0.75)}pt`, `${Math.round(parseFloat(block.marginBottom) * 0.75)}pt`];
+  }, words);
+  const title = ['Georgia', '18pt', '700', 'normal', 'rgb(31, 56, 100)', 'center', '0pt', '18pt'];
+  const clause = ['Courier New', '11.5pt', '400', 'italic', 'rgb(0, 0, 0)', 'justify', '36pt', '0pt'];
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+    await page.locator('#view-page').click();
+    expect(await look('#doc', 'SUPPLY')).toEqual(title);
+    expect(await look('#doc', 'The Customer')).toEqual(clause);
+    await page.locator('#view-side').click();
+    await expect.poll(() => look('#side-view', 'SUPPLY').catch(() => [])).toEqual(title);
+    expect(await look('#side-view', 'The Customer')).toEqual(clause);
+  }
+  // The Word file that is downloaded names the same fonts.
+  await openExport(page);
+  await page.locator('#download-menu [data-format="static"]').click();
+  const waiting = page.waitForEvent('download');
+  await page.locator('#download').click();
+  const xml = new TextDecoder().decode((await unzip(new Uint8Array(await readFile(await (await waiting).path())))).get('word/document.xml')!);
+  expect(xml).toMatch(/w:ascii="Georgia"[\s\S]*SUPPLY AGREEMENT/);
+  expect(xml).toMatch(/w:ascii="Courier New"[\s\S]*The Customer pays/);
+});

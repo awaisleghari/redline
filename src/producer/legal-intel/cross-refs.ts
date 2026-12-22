@@ -138,7 +138,7 @@ function extractTargetFromBlock(
   const kw = TARGET_KEYWORD_RE.exec(trimmed);
   if (kw) {
     const rest = (kw[4] ?? '').trim();
-    const hasPunct = /^\s*(?:Article|ARTICLE|Section|SECTION|Clause|CLAUSE|Schedule|SCHEDULE|Exhibit|EXHIBIT|Annex|ANNEX|Annexe|ANNEXE|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*)(?:\s*[(][a-zA-Z0-9]+[)])?\s*[:.\-\u2013\u2014]/.test(trimmed);
+    const hasPunct = /^\s*(?:Article|ARTICLE|Section|SECTION|Clause|CLAUSE|Schedule|SCHEDULE|Exhibit|EXHIBIT|Annex|ANNEX|Annexe|ANNEXE|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+(?:\d+(?:\.\d+)*|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*)(?:\s*[(][a-zA-Z0-9]+[)])?\s*[:.\-\u2013\u2014](?!\d)/.test(trimmed);
     const isShortTitle = rest === '' || /^[A-Z\u00C0-\u00DE]/.test(rest);
     if (isHeading || hasPunct || (isShortTitle && rest.length <= 120)) {
       const kind = normalizeKind(kw[1]!);
@@ -449,7 +449,7 @@ const REF_ITEM_RE = /(\d+(?:\.\d+)*[A-Za-z]?|[IVXLCDM]+|[A-Z](?:-\d+)?(?:\.\d+)*
 
 // Case-sensitive capitalized external name match so lowercase "of the above" / "of the agreement" aren't dropped.
 const EXTERNAL_QUALIFIER_CAP_RE =
-  /^\s*(?:of\s+the\s+(?!this\b)[A-Z][A-Za-z0-9.&'-]*|of\s+(?:the\s+)?(?:Internal\s+Revenue\s+Code|Code|Act|Statute|Regulation|Regulations|Directive|Treaty|Charter|Constitution|Credit\s+Agreement|Loan\s+Agreement|Indenture|Purchase\s+Agreement|Master\s+Agreement|Bylaws|By-Laws)|pursuant\s+to\s+the\s+[A-Z])/;
+  /^\s*(?:of\s+the\s+(?!this\b)(?!Agreement\b(?!\s+(?:dated|between|made|for|on)\b))[A-Z][A-Za-z0-9.&'-]*|of\s+(?:the\s+)?(?:Internal\s+Revenue\s+Code|Code|Act|Statute|Regulation|Regulations|Directive|Treaty|Charter|Constitution|Credit\s+Agreement|Loan\s+Agreement|Indenture|Purchase\s+Agreement|Master\s+Agreement|Bylaws|By-Laws)|pursuant\s+to\s+the\s+[A-Z])/;
 const EXTERNAL_QUALIFIER_LOWER_RE =
   /^\s*(?:of\s+the\s+(?:internal\s+revenue|securities|exchange|bankruptcy|tax|civil|criminal|federal|state|provincial|local|general\s+corporate|uniform\s+commercial)\b|du\s+(?:code|r[eè]glement|loi|statut|trait[eé]|contrat)|de\s+la\s+(?:loi|charte|constitution|directive))/i;
 
@@ -509,8 +509,9 @@ function scanReferences(text: string): ParsedRef[] {
     }
 
     // Avoid treating a bare clause header at the start of a paragraph ("Section 7.3 Remedies")
-    // as a self-reference.
-    if (/(?:^|\|)\s*\[?\s*$/.test(text.slice(0, m.index)) && !/^(?:See|Subject|Pursuant|Except|Under|Per|In)\b/i.test(text)) {
+    // as a self-reference. "Clauses 6 and 7 shall survive" and "Clause 6 applies" are sentences.
+    const isSentence = /s$/i.test(keywordRaw) || /^(?:\s?\([a-zA-Z0-9]{1,4}\))*\s+(?:shall|will|may|must|does|is|applies|survives|of|to|and|or)\b/.test(text.slice(matchEnd - (m[4] ?? '').length));
+    if (!isSentence && /(?:^|\|)\s*\[?\s*$/.test(text.slice(0, m.index)) && !/^(?:See|Subject|Pursuant|Except|Under|Per|In)\b/i.test(text)) {
       continue;
     }
 
@@ -595,7 +596,10 @@ export function auditCrossReferences(
   };
 
   /** What this revision did to the clause that a reference names, or nothing if it is there as before. */
-  const judge = (ref: ParsedRef, part: string | undefined, typed: boolean): Pick<CrossRefIssue, 'severity' | 'reasonKind' | 'reason' | 'unfoundBefore'> | undefined => {
+  const judge = (named: ParsedRef, part: string | undefined, typed: boolean): Pick<CrossRefIssue, 'severity' | 'reasonKind' | 'reason' | 'unfoundBefore'> | undefined => {
+    // "Clause 14.2c" is how some write 14.2(c).
+    const short = /^(\d+(?:\.\d+)+)([a-z])$/.exec(named.number);
+    const ref = short && !named.subclause && !targetOf(named, orig, part) && !targetOf(named, mod, part) ? { ...named, ...makeTargetKey(named.kind, short[1]!, short[2]), subclause: short[2] } : named;
     // The reference may say "clause" where the list says "Section".
     const word = (one: TargetRecord): string => (one.bare ? `${kindDisplay(ref.kind)} ${one.display.slice('Section '.length)}` : one.display);
     const sure = '; confirm this reference still points to the intended clause.';
