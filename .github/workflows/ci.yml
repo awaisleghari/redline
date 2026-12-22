@@ -18,7 +18,6 @@ concurrency:
 # browser tests go to the two native shards. Converter discovery is unchanged.
 env:
   BUILD_GROUP: 'addin\.spec\.ts'
-  LONG_GROUP: 'an upload that already contains tracked changes|every page on the wall opens|mixed digital \+ scanned page|the counter follows scrolling by hand|the page is the document.s own white|a font this computer lacks|each kind of tracked change has its own author'
   PAIR_GROUP: 'both Word files pass every check|(pages|export)\.spec\.ts'
 
 jobs:
@@ -40,13 +39,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: shardprobe2-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: shardprobe2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -60,7 +59,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe2-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Run unit tests and prepare Chromium
         shell: bash
         run: |
@@ -108,7 +107,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe2-redline-rust-library-native
+          key: redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -129,7 +128,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-          package-manager-cache: false
+          cache: npm
 
       - name: Start clean install while setting up .NET
         shell: bash
@@ -149,13 +148,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: shardprobe2-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: shardprobe2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -245,44 +244,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe2-redline-rust-library-release
+          key: redline-rust-library-release
           cache-on-failure: false
-      - name: Isolate browser inputs before regenerating the tracked WASM
-        run: git worktree add --detach "$RUNNER_TEMP/browser" HEAD
       - name: Rebuild the locked WASM and bindings
         shell: bash
         run: |
-          rm -f "$RUNNER_TEMP/rebuilt.passed"
-          exec 9>"$RUNNER_TEMP/rebuilt.lock"
-          flock 9
-          (
-            set -e
-            rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
-            PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
-            touch "$RUNNER_TEMP/rebuilt.passed"
-          ) >"$RUNNER_TEMP/rebuilt.log" 2>&1 </dev/null &
-      - *node
-      - *modules
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: shardprobe2-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: Run long browser cases against the committed build
-        env:
-          REDLINE_E2E_PARTITION: browser
-          MODULES: ${{ steps.modules.outputs.cache-hit }}
-        shell: bash
-        run: |
-          if [[ "$MODULES" == true ]]; then mv node_modules "$RUNNER_TEMP/browser/"; fi
-          cd "$RUNNER_TEMP/browser"
-          if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
-          bash .github/scripts/prepare-chromium.sh
-          npx playwright test --workers=2 --grep "$LONG_GROUP" --grep-invert "$BUILD_GROUP"
+          # Never compare a leftover checkout against itself if generation becomes a no-op.
+          rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
+          PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
       - name: Require byte-identical tracked outputs
-        if: ${{ !cancelled() }}
         run: |
-          flock "$RUNNER_TEMP/rebuilt.lock" cat "$RUNNER_TEMP/rebuilt.log"
-          test -f "$RUNNER_TEMP/rebuilt.passed"
           for file in pdf_compare_wasm.js pdf_compare_wasm.d.ts pdf_compare_wasm_bg.wasm; do
             git show "HEAD:src/producer/pdf-wasm/$file" | cmp - "src/producer/pdf-wasm/$file"
           done
@@ -293,14 +264,6 @@ jobs:
           name: rebuilt-pdf-wasm
           path: src/producer/pdf-wasm/
           retention-days: 1
-
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: failure()
-        with:
-          name: playwright-long
-          path: ${{ runner.temp }}/browser/test-results/
-          retention-days: 3
-          if-no-files-found: ignore
 
   integration:
     name: ${{ matrix.suite }} · ${{ matrix.shard }}${{ matrix.rust && format(' + {0}', matrix.rust) || '' }}
@@ -327,7 +290,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=shardprobe2-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -367,7 +330,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: shardprobe2-redline-rust-library-${{ matrix.rust }}
+          key: redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -396,12 +359,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: shardprobe2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: shardprobe2-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies and require converter readiness
         env:
           SUITE: ${{ matrix.suite }}
@@ -469,15 +432,26 @@ jobs:
         run: |
           if [[ "$REDLINE_E2E_PARTITION" == browser ]]; then
             case "$SHARD" in
-              1/3) args=(--grep "$PAIR_GROUP" --grep-invert "$BUILD_GROUP|$LONG_GROUP") ;;
-              2/3) args=(--grep-invert "$BUILD_GROUP|$LONG_GROUP|$PAIR_GROUP" --shard=1/2) ;;
-              3/3) args=(--grep-invert "$BUILD_GROUP|$LONG_GROUP|$PAIR_GROUP" --shard=2/2) ;;
+              1/3) args=(--grep "$PAIR_GROUP" --grep-invert "$BUILD_GROUP") ;;
+              2/3) args=(--grep-invert "$BUILD_GROUP|$PAIR_GROUP" --shard=1/2) ;;
+              3/3) args=(--grep-invert "$BUILD_GROUP|$PAIR_GROUP" --shard=2/2) ;;
               *) exit 1 ;;
             esac
           else
             args=(--shard="$SHARD")
           fi
-          npx playwright test --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
+          cat > cpu.cjs <<'NODE'
+          module.exports = class Reporter {
+            onStepEnd(test, result, step) {
+              if (step.duration > 175 && ['pw:api','expect'].includes(step.category))
+                console.log('PROFILE',test.location.line,step.title.slice(0,55),step.duration)
+            }
+          }
+          NODE
+          (while sleep 5; do head -1 /proc/stat; ps -e -o comm,pcpu,etime,time --sort=-pcpu | head -12; done) &
+          monitor=$!
+          trap 'kill "$monitor" || true' EXIT
+          npx playwright test --reporter=list,./cpu.cjs --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && matrix.suite != 'PDF'
         with:
