@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<OfficeApp
+  xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+  xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
+  xsi:type="TaskPaneApp">
+  <Id>8a4b7d92-3c1e-4f6a-9b25-7e10c4a82d11</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Redline</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Redline"/>
+  <Description DefaultValue="Compare Word and PDF drafts in your browser with an independent Checker, Legal Insights, Issues List, and Metadata Scrubber. No AI."/>
+  <IconUrl DefaultValue="https://useredline.dev/addin/icons/icon-32.png"/>
+  <HighResolutionIconUrl DefaultValue="https://useredline.dev/addin/icons/icon-64.png"/>
+  <SupportUrl DefaultValue="https://useredline.dev/docs"/>
+  <AppDomains>
+    <AppDomain>https://useredline.dev</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Document"/>
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://useredline.dev/addin/"/>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="Document">
+        <DesktopFormFactor>
+          <GetStarted>
+            <Title resid="Redline.GetStarted.Title"/>
+            <Description resid="Redline.GetStarted.Description"/>
+            <LearnMoreUrl resid="Redline.Docs.Url"/>
+          </GetStarted>
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="Redline.Group">
+                <Label resid="Redline.GroupLabel"/>
+                <Icon>
+                  <bt:Image size="16" resid="Redline.Icon16"/>
+                  <bt:Image size="32" resid="Redline.Icon32"/>
+                  <bt:Image size="80" resid="Redline.Icon80"/>
+                </Icon>
+                <Control xsi:type="Button" id="Redline.CompareButton">
+                  <Label resid="Redline.ButtonLabel"/>
+                  <Supertip>
+                    <Title resid="Redline.ButtonLabel"/>
+                    <Description resid="Redline.ButtonDesc"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Redline.Icon16"/>
+                    <bt:Image size="32" resid="Redline.Icon32"/>
+                    <bt:Image size="80" resid="Redline.Icon80"/>
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <TaskpaneId>Redline.Taskpane</TaskpaneId>
+                    <SourceLocation resid="Redline.Taskpane.Url"/>
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Images>
+        <bt:Image id="Redline.Icon16" DefaultValue="https://useredline.dev/addin/icons/icon-16.png"/>
+        <bt:Image id="Redline.Icon32" DefaultValue="https://useredline.dev/addin/icons/icon-32.png"/>
+        <bt:Image id="Redline.Icon80" DefaultValue="https://useredline.dev/addin/icons/icon-80.png"/>
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="Redline.Taskpane.Url" DefaultValue="https://useredline.dev/addin/"/>
+        <bt:Url id="Redline.Docs.Url" DefaultValue="https://useredline.dev/docs"/>
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="Redline.GetStarted.Title" DefaultValue="Redline is ready"/>
+        <bt:String id="Redline.GroupLabel" DefaultValue="Redline"/>
+        <bt:String id="Redline.ButtonLabel" DefaultValue="Redline"/>
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="Redline.GetStarted.Description" DefaultValue="Open Redline on the Home tab to compare drafts, inspect Legal Insights, export an Issues List, or scrub metadata locally."/>
+        <bt:String id="Redline.ButtonDesc" DefaultValue="Compare Word or PDF drafts locally with an independent Checker, Legal Insights, Issues List, and Metadata Scrubber. No AI."/>
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+</OfficeApp>
