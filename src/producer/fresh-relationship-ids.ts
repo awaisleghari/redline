@@ -29,7 +29,7 @@ const DECLARATION = /\sxmlns:([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const ID_IN_RELS = /(<Relationship\b[^>]*?\sId\s*=\s*)(?:"([^"]*)"|'([^']*)')/g;
 
 /** Comments, CDATA, processing instructions, declarations and closing tags are stepped over; an opening tag's attributes are captured. */
-const TAG = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<![^>]*>|<\/[^>]*>|<[^\s\/>]+((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+const TAG = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<![^>]*>|<\/[^>]*>|<[^\s/>]+((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
 
 const escapeForPattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -86,7 +86,7 @@ export function freshRelationshipIdsInFiles(files: Map<string, Uint8Array>): boo
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let changed = false;
-  for (const [name, bytes] of [...files]) {
+  for (const [name, bytes] of files) {
     const place = /^(.*\/)?_rels\/([^/]+)\.rels$/.exec(name);
     if (!place) continue;
     const partName = `${place[1] ?? ''}${place[2]}`;

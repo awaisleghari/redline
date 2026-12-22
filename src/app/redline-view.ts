@@ -561,7 +561,7 @@ export function showPages(host: HTMLElement, view: PagesView, which: 'all' | 'ch
 
 /** Compute the vertical Y position (or Infinity if no visible element exists) for every stop 1..total in one scan. */
 export function measureStopPositions(elements: Iterable<HTMLElement>, total: number, origin: number): number[] {
-  const firsts = new Array<HTMLElement | undefined>(total).fill(undefined);
+  const firsts = Array.from({ length: total }, (): HTMLElement | undefined => undefined);
   for (const el of elements) {
     const chg = Number(el.dataset.chg);
     if (chg >= 1 && chg <= total && !firsts[chg - 1] && !el.closest('[hidden]')) firsts[chg - 1] = el;

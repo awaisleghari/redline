@@ -269,7 +269,7 @@ describe('a change in a header or footer keeps the first page it appears on, not
     expect(made.kept).toEqual([1, 2, 5]);
     expect((await check(full, made.pdf)).passed).toBe(true);
     // A file without the page where the second change first appears is refused.
-    const without = await check(full, await extractOf(full, [1, 2], { text: lineFor('1, 2', 8), then: SHOWN_ONCE_LINE }));
+    const without = await check(full, await extractOf(full, [1, 2], { text: lineFor('1, 2', 8), secondLine: SHOWN_ONCE_LINE }));
     expect(failedIds(without)).toEqual(['changed-pages-kept']);
     expect(without.checks[0]!.failure?.message).toBe('Page 5 of the PDF holds a marked change and is not in the changed-pages PDF.');
   });
@@ -288,7 +288,7 @@ describe('a change in a header or footer keeps the first page it appears on, not
     const made = await makeChangedPagesPdf(full, staticRedline);
     expect(made.kept).toEqual([1, 2, 3, 4, 5]);
     expect((await check(full, made.pdf)).passed).toBe(true);
-    expect((await check(full, await extractOf(full, [1, 2], { text: lineFor('1, 2', 5), then: SHOWN_ONCE_LINE }))).checks[0]!.failure?.message).toMatch(/^Page 3 of the PDF holds a marked change/);
+    expect((await check(full, await extractOf(full, [1, 2], { text: lineFor('1, 2', 5), secondLine: SHOWN_ONCE_LINE }))).checks[0]!.failure?.message).toMatch(/^Page 3 of the PDF holds a marked change/);
   });
 
   it('where a section of the Word file states no margins, nothing is taken for a header or footer', async () => {
@@ -300,7 +300,7 @@ describe('a change in a header or footer keeps the first page it appears on, not
     const full = await buildRedlinePdf(plain(4).map((page) => ({ ...page, footer: draft() })));
     expect((await makeChangedPagesPdf(full, noMargins)).kept).toEqual([1, 2, 3, 4, 5]);
     // And the Checker, reading the same Word file, asks for every page.
-    const two = await extractOf(full, [1, 2], { text: lineFor('1, 2', 5), then: SHOWN_ONCE_LINE });
+    const two = await extractOf(full, [1, 2], { text: lineFor('1, 2', 5), secondLine: SHOWN_ONCE_LINE });
     expect(failedIds(await checkChangedPages({ staticRedline: noMargins, pdf: full, changedPages: two }))).toEqual(['changed-pages-kept']);
     expect((await check(full, two)).passed).toBe(true);
   });
@@ -308,7 +308,7 @@ describe('a change in a header or footer keeps the first page it appears on, not
   it('files made by hand: the first page of a header change may not be the one left out, and the cover must say that pages were', async () => {
     const pages: PageSpec[] = plain(6).map((page, i) => ({ ...page, header: draft(), marks: i === 4 ? ['inserted'] : undefined }));
     const full = await buildRedlinePdf(pages);
-    const once = (list: string) => ({ text: lineFor(list, 7), then: SHOWN_ONCE_LINE });
+    const once = (list: string) => ({ text: lineFor(list, 7), secondLine: SHOWN_ONCE_LINE });
     // True: the first page of the header change, and the page with a change in its text.
     expect((await check(full, await extractOf(full, [1, 2, 6], once('1, 2, 6')))).checks.filter((one) => !one.passed)).toEqual([]);
     // A later page of the header change in place of the first.

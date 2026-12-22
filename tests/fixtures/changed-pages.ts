@@ -178,7 +178,7 @@ export async function pageObjectsIn(pdf: Uint8Array): Promise<number> {
 export interface CoverLine {
   text: string;
   /** A second line, set under the first. */
-  then?: string;
+  secondLine?: string;
   x?: number;
   y?: number;
   size?: number;
@@ -196,7 +196,7 @@ export async function extractOf(full: Uint8Array, pages: number[], line?: CoverL
   for (const page of await out.copyPages(source, pages.map((n) => n - 1))) out.addPage(page);
   const font = await out.embedFont(StandardFonts.Helvetica);
   if (line) out.getPage(0).drawText(line.text, { x: line.x ?? 72, y: line.y ?? 520, size: line.size ?? 9, font, color: line.colour ?? rgb(0.25, 0.25, 0.25) });
-  if (line?.then) out.getPage(0).drawText(line.then, { x: line.x ?? 72, y: (line.y ?? 520) - 12, size: line.size ?? 9, font, color: line.colour ?? rgb(0.25, 0.25, 0.25) });
+  if (line?.secondLine) out.getPage(0).drawText(line.secondLine, { x: line.x ?? 72, y: (line.y ?? 520) - 12, size: line.size ?? 9, font, color: line.colour ?? rgb(0.25, 0.25, 0.25) });
   await after?.(out, font);
   return out.save();
 }

@@ -81,7 +81,7 @@ function attachConsoleWatchers(page: Page): string[] {
   return errors;
 }
 
-test.describe('Phase 1 lazy browser OCR worker (PR B)', () => {
+test.describe('Phase 1 lazy browser OCR worker (PR B)', { tag: '@browser-only' }, () => {
   test.describe.configure({ mode: 'serial' });
 
   let tempRoot = '';

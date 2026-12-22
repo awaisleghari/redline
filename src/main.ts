@@ -1168,6 +1168,9 @@ function onScroll(): void {
     if (steering || !model?.stops || (released && released.pairKind !== 'docx-docx' && viewMode === 'original')) return;
     const total = model.stops;
     const whole = pageScrolls();
+    // A late scroll event at the arrow destination is not a manual move.
+    // Several changes can share a line, so remeasuring would select the first.
+    if (ringed && Math.abs((whole ? window.scrollY : viewer.scrollTop) - steeringTo) < 1) return;
     const origin = whole ? -window.scrollY : viewer.getBoundingClientRect().top - viewer.scrollTop;
     positions ??= measureStopPositions(contentOf(doc).querySelectorAll<HTMLElement>('[data-chg]'), total, origin);
     const line = whole ? window.scrollY + window.innerHeight / 3 : viewer.scrollTop + viewer.clientHeight / 3;

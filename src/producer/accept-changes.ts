@@ -46,7 +46,7 @@ export function partHasTrackedChanges(xml: string): boolean {
   const prefixes = new Set<string>();
   for (const declaration of text.matchAll(WORD_NAMESPACE)) prefixes.add(declaration[1] ?? '');
   if (prefixes.size === 0) return false;
-  const named = [...prefixes].filter((prefix) => prefix !== '').map((prefix) => prefix.replace(/[.\-]/g, '\\$&'));
+  const named = [...prefixes].filter((prefix) => prefix !== '').map((prefix) => prefix.replace(/[.-]/g, '\\$&'));
   const alternatives = [...(named.length > 0 ? [`(?:${named.join('|')}):`] : []), ...(prefixes.has('') ? [''] : [])];
   return new RegExp(`<(?:${alternatives.join('|')})${TRACKED_NAMES}[\\s/>]`).test(text);
 }

@@ -26,7 +26,7 @@ const inkOf = (page: Page, id: string): Promise<{ lit: number; sum: number }> =>
     return { lit, sum };
   });
 
-test.describe('the landing page', () => {
+test.describe('the landing page', { tag: '@browser-only' }, () => {
   test('shows the headline over two animated grids, with the two buttons leading to the workspace and the docs', async ({ page, baseURL }) => {
     const errors = watchForErrors(page);
     const outside: string[] = [];
@@ -168,7 +168,7 @@ const HIDDEN = [
   ['privacy', 'Privacy'],
 ] as const;
 
-test('a shared link shows a title, a description and the picture, without running any script', async ({ request }) => {
+test('a shared link shows a title, a description and the picture, without running any script', { tag: '@browser-only' }, async ({ request }) => {
   // Link previews (WhatsApp, LinkedIn, X, iMessage…) read the page as sent, so the tags must be in the HTML itself.
   const tag = (html: string, key: string): string | undefined => new RegExp(`<meta (?:property|name)="${key}" content="([^"]*)"`).exec(html)?.[1];
   for (const [path, title] of [['/', 'redline — for the paragraphs someone tweaked at 11:58 PM'], ['/docs', 'redline — docs'], ['/docs/quick-start', 'redline — docs'], ['/app', 'redline — workspace']] as const) {
@@ -191,7 +191,7 @@ test('a shared link shows a title, a description and the picture, without runnin
   expect([bytes.readUInt16BE(at + 7), bytes.readUInt16BE(at + 5)]).toEqual([1200, 630]);
 });
 
-test.describe('the docs', () => {
+test.describe('the docs', { tag: '@browser-only' }, () => {
   test('every article has its own address, its section colour in the menu, and previous/next in menu order', async ({ page }) => {
     const errors = watchForErrors(page);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -358,7 +358,7 @@ test.describe('the docs', () => {
   });
 });
 
-test('the fonts and their licences are served from this site', async ({ page }) => {
+test('the fonts and their licences are served from this site', { tag: '@browser-only' }, async ({ page }) => {
   for (const file of ['Geist-Regular.woff2', 'Geist-Medium.woff2', 'GeistMono-Regular.woff2', 'GeistMono-Medium.woff2', 'Newsreader-Regular.woff2', 'Newsreader-Medium.woff2', 'Geist-OFL.txt', 'Newsreader-OFL.txt']) {
     expect((await page.request.get(`/fonts/${file}`)).status(), file).toBe(200);
   }

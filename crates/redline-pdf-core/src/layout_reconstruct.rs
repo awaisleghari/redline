@@ -416,7 +416,7 @@ pub fn dehyphenate_or_space_join(prev: &str, next: &str) -> String {
     if let Some(stem) = pt.strip_suffix('\u{00AD}') {
         return format!("{stem}{nt}");
     }
-    if pt.ends_with('-') {
+    if let Some(stem) = pt.strip_suffix('-') {
         let last_word = pt.split_whitespace().last().unwrap_or("");
         let first_next = nt.split_whitespace().next().unwrap_or("");
         if last_word.len() > 2
@@ -429,7 +429,7 @@ pub fn dehyphenate_or_space_join(prev: &str, next: &str) -> String {
                 .map(|c| c.is_ascii_lowercase())
                 .unwrap_or(false)
         {
-            return format!("{}{}", &pt[..pt.len() - 1], nt);
+            return format!("{stem}{nt}");
         }
     }
     if pt.is_empty() {
@@ -447,7 +447,7 @@ fn dehyphenate_pair_strings(prev: &str, next: &str) -> Option<(String, String)> 
     let mut join_stem: Option<String> = None;
     if let Some(stem) = pt.strip_suffix('\u{00AD}') {
         join_stem = Some(stem.to_string());
-    } else if pt.ends_with('-') {
+    } else if let Some(stem) = pt.strip_suffix('-') {
         let last_word = pt.split_whitespace().last().unwrap_or("");
         let first_next = nt.split_whitespace().next().unwrap_or("");
         if last_word.len() > 2
@@ -460,7 +460,7 @@ fn dehyphenate_pair_strings(prev: &str, next: &str) -> Option<(String, String)> 
                 .map(|c| c.is_ascii_lowercase())
                 .unwrap_or(false)
         {
-            join_stem = Some(pt[..pt.len() - 1].to_string());
+            join_stem = Some(stem.to_string());
         }
     }
     let stem = join_stem?;
@@ -548,8 +548,8 @@ pub fn starts_with_footnote_digit_marker(text: &str) -> bool {
     }
     let after_digits = &t[digit_end..];
     // Reject decimal section numbers like "1.2 ..."
-    if after_digits.starts_with('.') {
-        let rest_after_dot = after_digits[1..].trim_start();
+    if let Some(rest) = after_digits.strip_prefix('.') {
+        let rest_after_dot = rest.trim_start();
         if rest_after_dot
             .chars()
             .next()
@@ -889,7 +889,7 @@ pub fn extract_borderless_two_col_definition_rows(
         }
     }
     clusters.retain(|(_, cnt)| *cnt >= 2);
-    clusters.sort_by(|a, b| b.1.cmp(&a.1));
+    clusters.sort_by_key(|cluster| std::cmp::Reverse(cluster.1));
 
     let mut claimed: HashSet<usize> = HashSet::new();
     let mut out_tables: Vec<BorderlessDefTable> = Vec::new();
@@ -1006,10 +1006,9 @@ pub fn extract_borderless_two_col_definition_rows(
             let mut cur_row: Option<PartialRow> = None;
             let mut pending_left: Option<(f32, f32, f32, f32, LineSpan, Vec<usize>)> = None;
 
-            for k in seg_start..seg_end {
-                let b_idx = classified[k].0;
-                let band = &bands[b_idx];
-                match &classified[k].1 {
+            for (b_idx, kind) in &classified[seg_start..seg_end] {
+                let band = &bands[*b_idx];
+                match kind {
                     BandKind::Both { left, right } => {
                         let Some(l_span) = items_to_line_span(page_items, left, page_h) else {
                             continue;

@@ -55,7 +55,7 @@ describe('refineChanges handling of page breaks, note markers, and separators (B
     const refined = refineChanges(body(`<w:p>${run('Before')}</w:p>${oldPara}${newPara}<w:p>${run('After')}</w:p>`));
     expect(refined).toBeDefined();
     expect((refined!.match(/<w:delText[^>]*>[^<]*/g) ?? []).map(plainText)).toEqual(['monthly']);
-    expect(plainText((refined!.match(/<w:ins\b[^>\/]*>.*?<\/w:ins>/gs) ?? []).join(''))).toBe('quarterly');
+    expect(plainText((refined!.match(/<w:ins\b[^>/]*>.*?<\/w:ins>/gs) ?? []).join(''))).toBe('quarterly');
 
     // Full Checker verification against an actual document pair carrying lastRenderedPageBreak.
     const pair = await buildPair(pairById('one-word-change'));
@@ -98,13 +98,13 @@ describe('refineChanges handling of page breaks, note markers, and separators (B
     expect(refinedFn).toContain('<w:continuationSeparator/>');
     expect(refinedFn).toContain('<w:footnoteRef/>');
     expect((refinedFn!.match(/<w:delText[^>]*>[^<]*/g) ?? []).map(plainText)).toEqual(['old', 'alpha', 'ten']);
-    expect((refinedFn!.match(/<w:ins\b[^>\/]*>.*?<\/w:ins>/gs) ?? []).map(plainText)).toEqual(['new', 'beta', 'eleven']);
+    expect((refinedFn!.match(/<w:ins\b[^>/]*>.*?<\/w:ins>/gs) ?? []).map(plainText)).toEqual(['new', 'beta', 'eleven']);
 
     const refinedEn = refineChanges(enXml);
     expect(refinedEn).toBeDefined();
     expect(refinedEn).toContain('<w:endnoteRef/>');
     expect((refinedEn!.match(/<w:delText[^>]*>[^<]*/g) ?? []).map(plainText)).toEqual(['English']);
-    expect((refinedEn!.match(/<w:ins\b[^>\/]*>.*?<\/w:ins>/gs) ?? []).map(plainText)).toEqual(['Scots']);
+    expect((refinedEn!.match(/<w:ins\b[^>/]*>.*?<\/w:ins>/gs) ?? []).map(plainText)).toEqual(['Scots']);
   });
 
   it('keeps the rPr element when rebuilding tokens via cached rPrKey', () => {
@@ -114,7 +114,7 @@ describe('refineChanges handling of page breaks, note markers, and separators (B
     expect(refined).toBeDefined();
     expect(refined).toContain('<w:b/>');
     expect((refined!.match(/<w:delText[^>]*>[^<]*/g) ?? []).map(plainText)).toEqual(['pay']);
-    expect(plainText((refined!.match(/<w:ins\b[^>\/]*>.*?<\/w:ins>/gs) ?? []).join(''))).toBe('invoice');
+    expect(plainText((refined!.match(/<w:ins\b[^>/]*>.*?<\/w:ins>/gs) ?? []).join(''))).toBe('invoice');
   });
 });
 

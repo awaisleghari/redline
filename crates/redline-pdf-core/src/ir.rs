@@ -404,11 +404,10 @@ pub fn split_legal_tokens_normalized(cleaned: &str) -> Vec<(usize, usize, String
             let mut j = i + 1;
             while j < chars.len() {
                 let c = chars[j].1;
-                if c.is_ascii_digit() {
-                    j += 1;
-                } else if (c == ',' || c == '.')
-                    && j + 1 < chars.len()
-                    && chars[j + 1].1.is_ascii_digit()
+                if c.is_ascii_digit()
+                    || ((c == ',' || c == '.')
+                        && j + 1 < chars.len()
+                        && chars[j + 1].1.is_ascii_digit())
                 {
                     j += 1;
                 } else {
@@ -432,11 +431,10 @@ pub fn split_legal_tokens_normalized(cleaned: &str) -> Vec<(usize, usize, String
             let mut j = i + 1;
             while j < chars.len() {
                 let c = chars[j].1;
-                if is_word_char(c) {
-                    j += 1;
-                } else if (c == '\'' || c == '-' || c == '\u{2019}')
-                    && j + 1 < chars.len()
-                    && is_word_char(chars[j + 1].1)
+                if is_word_char(c)
+                    || ((c == '\'' || c == '-' || c == '\u{2019}')
+                        && j + 1 < chars.len()
+                        && is_word_char(chars[j + 1].1))
                 {
                     j += 1;
                 } else {
@@ -608,6 +606,7 @@ pub fn normalize_pdf_font_family(raw_font: &str) -> String {
     "Times New Roman".to_string()
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing public constructor compatible with callers supplying individual style fields")]
 pub fn make_tokens_for_text(
     text: &str,
     page: u32,

@@ -17,7 +17,7 @@ function authorFor(element: string): string | undefined {
   if (element === 'ins' || element === 'cellIns') return AUTHOR.inserted;
   if (element === 'del' || element === 'cellDel') return AUTHOR.deleted;
   if (/^move(From|To)(RangeStart)?$/.test(element)) return AUTHOR.moved;
-  if (/Change$/.test(element) || element === 'cellMerge') return AUTHOR.formatting;
+  if (element.endsWith('Change') || element === 'cellMerge') return AUTHOR.formatting;
   return undefined;
 }
 

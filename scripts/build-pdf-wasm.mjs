@@ -22,7 +22,7 @@ const wasmPublicDir = join(root, 'public', 'pdf-wasm');
 
 execFileSync(
   'cargo',
-  ['build', '--target', 'wasm32-unknown-unknown', '--release', '--manifest-path', crateManifest],
+  ['build', '--locked', '--target', 'wasm32-unknown-unknown', '--release', '--manifest-path', crateManifest],
   { cwd: root, stdio: 'inherit' },
 );
 
@@ -69,6 +69,15 @@ try {
   if (/new\s+URL\s*\([^)]*import\.meta\.url/.test(jsSource) || jsSource.includes('import.meta.url')) {
     throw new Error('pdf_compare_wasm.js still contains import.meta.url');
   }
+
+  // Normalize redundant zero offsets and unused state in the pinned web glue.
+  jsSource = jsSource
+    .replaceAll(' + 4 * 0, true)', ', true)')
+    .replaceAll(' + 4 * 0, ptr1, true)', ', ptr1, true)')
+    .replace('let wasmModule, wasmInstance, wasm;', 'let wasm;')
+    .replace('function __wbg_finalize_init(instance, module)', 'function __wbg_finalize_init(instance, _module)')
+    .replace('    wasmInstance = instance;\n', '')
+    .replace('    wasmModule = module;\n', '');
 
   mkdirSync(jsOutDir, { recursive: true });
   mkdirSync(wasmPublicDir, { recursive: true });

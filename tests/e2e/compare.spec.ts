@@ -87,7 +87,7 @@ function watchForErrors(page: Page): string[] {
   return errors;
 }
 
-test('the workspace opens empty, with create disabled until both files are added, and works from the keyboard', async ({ page }) => {
+test('the workspace opens empty, with create disabled until both files are added, and works from the keyboard', { tag: '@browser-only' }, async ({ page }) => {
   const errors = watchForErrors(page);
   await page.goto('/app');
   await expect(page.getByRole('heading', { name: 'create a redline' })).toBeVisible();
@@ -130,7 +130,7 @@ test('the workspace opens empty, with create disabled until both files are added
   expect(errors).toEqual([]);
 });
 
-test('while the redline is created the button and the creating screen count the seconds down', async ({ page }) => {
+test('while the redline is created the button and the creating screen count the seconds down', { tag: '@browser-only' }, async ({ page }) => {
   const pair = await buildPair(PAIR_SPECS[0]!);
   await page.goto('/app');
   await chooseFiles(page, pair.original, pair.modified);
@@ -149,7 +149,7 @@ test('while the redline is created the button and the creating screen count the 
   await expect(page.locator('#create-label')).toHaveText('create redline');
 });
 
-test('the creating screen is shown while the redline is made', async ({ page }) => {
+test('the creating screen is shown while the redline is made', { tag: '@browser-only' }, async ({ page }) => {
   const pair = await buildPair(PAIR_SPECS[0]!);
   await page.goto('/app');
   await chooseFiles(page, pair.original, pair.modified);
@@ -163,7 +163,7 @@ test('the creating screen is shown while the redline is made', async ({ page }) 
 });
 
 for (const spec of ALL_PAIR_SPECS) {
-  test(`${spec.id}: both Word files pass every check, show in the viewer and download`, async ({ page }) => {
+  test(`${spec.id}: both Word files pass every check, show in the viewer and download`, { tag: '@browser-only' }, async ({ page }) => {
     const errors = watchForErrors(page);
     const pair = await buildPair(spec);
     await compare(page, pair.original, pair.modified);
@@ -208,7 +208,7 @@ for (const spec of ALL_PAIR_SPECS) {
   });
 }
 
-test('each kind of tracked change has its own author, so Word colours them differently', async ({ page }) => {
+test('each kind of tracked change has its own author, so Word colours them differently', { tag: '@browser-only' }, async ({ page }) => {
   const pair = await buildPair(pairById('moved-paragraph'));
   await compare(page, pair.original, pair.modified);
   const tracked = await download(page, 'tracked');
@@ -222,7 +222,7 @@ test('each kind of tracked change has its own author, so Word colours them diffe
   expect(xml2).toMatch(/<w:del [^>]*w:author="Redline \(deleted\)"/);
 });
 
-test('a link inside a document cannot be followed from the viewer, and the page requests nothing from outside', async ({ page, baseURL }) => {
+test('a link inside a document cannot be followed from the viewer, and the page requests nothing from outside', { tag: '@browser-only' }, async ({ page, baseURL }) => {
   const outside: string[] = [];
   const site = new URL(baseURL!).origin + '/';
   page.on('request', (request) => {
@@ -240,7 +240,7 @@ test('a link inside a document cannot be followed from the viewer, and the page 
   expect(outside).toEqual([]);
 });
 
-test('the viewer keeps the words, structure and look of what the engine hands it, and nothing that runs, fetches, leads away or reaches the site', async ({ page, baseURL }) => {
+test('the viewer keeps the words, structure and look of what the engine hands it, and nothing that runs, fetches, leads away or reaches the site', { tag: '@browser-only' }, async ({ page, baseURL }) => {
   const errors = watchForErrors(page);
   const outside: string[] = [];
   const site = new URL(baseURL!).origin + '/';
@@ -309,7 +309,7 @@ test('the viewer keeps the words, structure and look of what the engine hands it
   expect(errors.filter((error) => !/Content Security Policy/.test(error))).toEqual([]);
 });
 
-test('a page from the engine that is not laid out for pages is not shown at all, and the files can still be downloaded', async ({ page, baseURL }) => {
+test('a page from the engine that is not laid out for pages is not shown at all, and the files can still be downloaded', { tag: '@browser-only' }, async ({ page, baseURL }) => {
   const outside: string[] = [];
   const site = new URL(baseURL!).origin + '/';
   page.on('request', (request) => {
@@ -331,7 +331,7 @@ test('a page from the engine that is not laid out for pages is not shown at all,
   expect(outside).toEqual([]);
 });
 
-test('showing the redline in the page never changes its words', async ({ page }) => {
+test('showing the redline in the page never changes its words', { tag: '@browser-only' }, async ({ page }) => {
   // Words that look like link attributes must survive untouched in the viewer.
   const sentence = 'The corrective action = termination; set href="none" and ping=5 within thirty days.';
   const block = (text: string) => ({ blocks: [{ kind: 'p' as const, text: 'Schedule of remedies.' }, { kind: 'p' as const, text }] });
@@ -441,7 +441,7 @@ test('the checks read in plain English, open and close, and can be downloaded as
   await expect(page.locator('#rl-checklist')).toBeHidden();
 });
 
-test.describe('reading the redline', () => {
+test.describe('reading the redline', { tag: '@browser-only' }, () => {
   test('the arrows step through the changes, wrap around, ring the current one and bring it into view', async ({ page }) => {
     const pair = await buildPair(pairById('several-changes'));
     await compare(page, pair.original, pair.modified);
@@ -466,6 +466,26 @@ test.describe('reading the redline', () => {
     expect(await page.locator('#doc [data-legend][data-chg]').count()).toBe(0);
   });
 
+  test('a delayed scroll event cannot undo Next for changes on the same line', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const pair = await buildPair(pairById('one-word-change'));
+    await compare(page, pair.original, pair.modified);
+    const counter = page.locator('#change-counter');
+    await expect(counter).toHaveText('1 / 2');
+    await page.getByRole('button', { name: 'Next change' }).click();
+    const second = page.locator('#doc [data-chg="2"]').first();
+    await expect(second).toBeInViewport();
+    await page.locator('#viewer').evaluate(async (viewer) => {
+      const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await frame();
+      viewer.dispatchEvent(new Event('scrollend'));
+      viewer.dispatchEvent(new Event('scroll'));
+      await frame();
+    });
+    await expect(counter).toHaveText('2 / 2');
+    await expect(second).toHaveClass(/rl-cur/);
+  });
+
   test('a move is one change, and both of its ends are ringed', async ({ page }) => {
     const pair = await buildPair(pairById('moved-paragraph'));
     await compare(page, pair.original, pair.modified);
@@ -488,7 +508,13 @@ test.describe('reading the redline', () => {
     await expect(page.locator('#viewer')).toHaveAttribute('aria-label', 'Redline of modified');
     await page.locator('#viewer').focus();
     await expect(page.locator('#viewer')).toBeFocused();
+    // PageDown scrolls asynchronously. Wait for the actual end of the gesture
+    // before issuing a second scroll, even on a busy browser runner.
+    await page.locator('#viewer').evaluate((viewer) => {
+      viewer.addEventListener('scrollend', () => viewer.setAttribute('data-key-scroll-ended', 'yes'), { once: true });
+    });
     await page.keyboard.press('PageDown');
+    await expect(page.locator('#viewer')).toHaveAttribute('data-key-scroll-ended', 'yes');
     await expect.poll(() => page.locator('#viewer').evaluate((viewer) => viewer.scrollTop)).toBeGreaterThan(100);
     // Scroll a long way down by hand.
     await page.locator('#viewer').evaluate((viewer) => viewer.scrollTo(0, viewer.scrollHeight / 2));
@@ -626,7 +652,7 @@ async function inFont(docx: Uint8Array, font: string, points: number): Promise<U
   return zip(files);
 }
 
-test.describe('the pages', () => {
+test.describe('the pages', { tag: '@browser-only' }, () => {
   // A contract of some twelve pages with three changes: near the start, in the middle and at the very end.
   const clause = (n: number, days = 'thirty'): string => `Clause ${n}. The Supplier shall deliver the services described in schedule ${n} within ${days} Business Days of the request, and the Customer shall pay for them within ${days} days of the invoice for schedule ${n}.`;
   const contract = (changed: number[]) => ({ blocks: Array.from({ length: 300 }, (_, i) => ({ kind: 'p' as const, text: clause(i + 1, changed.includes(i + 1) ? 'sixty' : 'thirty') })) });
@@ -1151,7 +1177,7 @@ test('the Producer and the Checker each run in their own Web Worker, not on the 
   expect(await page.evaluate(loadedEngine)).toBe(false);
 });
 
-test.describe('refusals, in plain English, under the slot the file was added to', () => {
+test.describe('refusals, in plain English, under the slot the file was added to', { tag: '@browser-only' }, () => {
   const refuse = async (page: Page, original: { name: string; buffer: Buffer }, expected: RegExp): Promise<void> => {
     const pair = await buildPair(PAIR_SPECS[0]!);
     await page.goto('/app');
@@ -1209,7 +1235,7 @@ test.describe('refusals, in plain English, under the slot the file was added to'
   });
 });
 
-test.describe('an upload that already contains tracked changes is compared as if they had been accepted', () => {
+test.describe('an upload that already contains tracked changes is compared as if they had been accepted', { tag: '@browser-only' }, () => {
   const NOTICE = {
     original: 'The original already contained tracked changes. It was compared as if they had all been accepted.',
     modified: 'The modified document already contained tracked changes. It was compared as if they had all been accepted.',

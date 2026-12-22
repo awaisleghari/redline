@@ -225,7 +225,7 @@ export async function readPdf(bytes: Uint8Array): Promise<PdfReading> {
   const shapes: PdfShape[] = [];
   const sizes: [number, number][] = [];
   const origins: [number, number][] = [];
-  const invisibleCharCounts = new Array<number>(document.numPages).fill(0);
+  const invisibleCharCounts = Array.from({ length: document.numPages }, () => 0);
   let cells = 0;
   try {
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {

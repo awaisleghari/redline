@@ -199,7 +199,7 @@ async function buildMixedDigitalAndScannedPdf(
   return doc.save();
 }
 
-test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', () => {
+test.describe('Phase 1 PDF comparison workspace workflows (PR D Task 12)', { tag: '@browser-only' }, () => {
   test('Scenario 1: born-digital PDF-to-PDF opens Flowing Redline, hides Original Pages & visual UI, and downloads 3 local exports + report', async ({
     page,
     baseURL,
