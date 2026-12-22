@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-native
+          key: redline-rust-v2-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -180,20 +180,23 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Select pinned Rust compiler and WASM target
+      - name: Prepare pinned Rust and wasm-bindgen in parallel
         shell: bash
-        run: bash .github/scripts/setup-rust.sh wasm
+        run: |
+          bash .github/scripts/setup-rust.sh wasm &
+          rust_pid=$!
+          curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
+          wait "$rust_pid"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-release
+          key: redline-rust-v2-release
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
         run: |
-          curl -fsSL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/bindgen.tar.gz"
-          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/bindgen.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/bindgen.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen
           # Never compare a leftover checkout against itself if generation becomes a no-op.
           rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
           PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
@@ -244,7 +247,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-${{ matrix.rust }}
+          key: redline-rust-v2-${{ matrix.rust }}
           cache-on-failure: false
 
       # Include file modes, deletions and the entire Docker build context.
