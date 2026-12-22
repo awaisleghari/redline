@@ -156,7 +156,9 @@ print("done")`;
 
   it('a conversion that runs out of time is stopped completely: no process, no file, no log', async () => {
     const name = 'redline-pdf-timeout-test';
-    startExtraContainer(name, 8792, { CONVERT_TIMEOUT_SECONDS: '0.3' });
+    // A warm x2t can finish this document within 300 ms. Give the real
+    // process just 10 ms after Popen returns, well below its startup time.
+    startExtraContainer(name, 8792, { CONVERT_TIMEOUT_SECONDS: '0.01' });
     try {
       const url = 'http://127.0.0.1:8792';
       for (let attempt = 0; attempt < 60; attempt++) {
@@ -168,12 +170,21 @@ print("done")`;
       }
       const pair = await buildPair(pairById('several-changes'));
       const redline = await staticRedline(pair.original, pair.modified);
+      // A malformed input would also return 422. Prove the exact bytes
+      // convert successfully at the normal deadline before testing cleanup.
+      const request = () => ({ method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([redline.slice().buffer]) });
+      const control = await fetch(CONVERT_URL, request());
+      expect(control.status).toBe(200);
+      expect(new TextDecoder().decode((await control.arrayBuffer()).slice(0, 5))).toBe('%PDF-');
       for (let i = 0; i < 3; i++) {
-        const response = await fetch(`${url}/convert`, { method: 'POST', headers: { 'Content-Type': DOCX_TYPE }, body: new Blob([redline.slice().buffer]) });
+        const response = await fetch(`${url}/convert`, request());
         expect(response.status).toBe(422);
         expect(await response.text()).toBe('The document could not be converted to PDF.');
       }
       await new Promise((resolve) => setTimeout(resolve, 1500));
+      const state = await fetch(`${url}/state`);
+      expect(state.status).toBe(200);
+      expect((await state.text()).trim()).toBe('conversions=3 files=0 office_processes=0');
       expect(containerOfficeProcesses(name)).toEqual([]);
       expect(containerScratchFiles(name)).toEqual([]);
       expect(containerLog(name)).toBe('');

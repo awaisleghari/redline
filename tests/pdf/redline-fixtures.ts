@@ -8,22 +8,35 @@ export async function staticRedline(original: Uint8Array, modified: Uint8Array):
   return (await makeStaticRedline(await produceTrackedChanges(original, modified), original, COVER)).docx;
 }
 
-// Produce redlines serially (one shared Docxodus runtime). Keep at most
-// two conversions in flight, matching the converter's two slots. Drain
-// both before leaving a batch, even when a conversion fails.
+// Keep the shared Docxodus runtime serial. Start each conversion as soon as
+// its redline is ready, with at most two outstanding (the converter's slots).
+// Consume in input order and drain on a failed producer, consumer or request.
 export async function* convertedPairs<T extends { original: Uint8Array; modified: Uint8Array }>(documents: T[]) {
-  for (let i = 0; i < documents.length; i += 2) {
-    const batch = [];
-    for (const pair of documents.slice(i, i + 2)) {
-      const redline = await staticRedline(pair.original, pair.modified);
-      batch.push({ pair, redline });
+  const convert = async (pair: T, redline: Uint8Array) => {
+    try {
+      return { ok: true as const, value: { pair, redline, pdf: await convertToPdf(redline) } };
+    } catch (error) {
+      // Attach the handler immediately, even if an earlier request is still running.
+      return { ok: false as const, error };
     }
-    const results = await Promise.allSettled(batch.map(async ({ pair, redline }) => ({
-      pair, redline, pdf: await convertToPdf(redline),
-    })));
-    for (const result of results) {
-      if (result.status === 'rejected') throw result.reason;
+  };
+  const pending: ReturnType<typeof convert>[] = [];
+  try {
+    for (const pair of documents) {
+      const redline = await staticRedline(pair.original, pair.modified);
+      pending.push(convert(pair, redline));
+      if (pending.length === 2) {
+        const result = await pending.shift()!;
+        if (!result.ok) throw result.error;
+        yield result.value;
+      }
+    }
+    for (const request of pending) {
+      const result = await request;
+      if (!result.ok) throw result.error;
       yield result.value;
     }
+  } finally {
+    await Promise.all(pending);
   }
 }
