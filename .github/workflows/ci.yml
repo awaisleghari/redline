@@ -54,6 +54,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -71,6 +73,17 @@ jobs:
           key: nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - run: npm ci --prefer-offline
+      - name: Check impact rules and record PR candidates without skipping tests
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test scripts/ci-impact.test.mjs
+          node --input-type=module <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          import { classify } from './scripts/ci-impact.mjs';
+          const result = classify(process.env.BASE, process.env.HEAD_SHA);
+          console.log('Rust and WASM impact observation — ' + result + '. All checks remain enabled.');
+          NODE
       - run: npm run test:schema
       - name: Lint workflow definitions and shell commands
         run: |
@@ -184,7 +197,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [browser]
-        shard: [1/2, 2/2]
+        shard: [1/3, 2/3, 3/3]
         include:
           - suite: converter
             shard: 1/2
@@ -245,7 +258,7 @@ jobs:
           fi
           wait "$image_pid"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'browser' && matrix.shard == '2/2' && steps.modules.outputs.cache-hit != 'true'
+        if: matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
         with:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
