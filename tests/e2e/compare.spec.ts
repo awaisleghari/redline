@@ -488,7 +488,13 @@ test.describe('reading the redline', () => {
     await expect(page.locator('#viewer')).toHaveAttribute('aria-label', 'Redline of modified');
     await page.locator('#viewer').focus();
     await expect(page.locator('#viewer')).toBeFocused();
+    // PageDown scrolls asynchronously. Wait for the actual end of the gesture
+    // before issuing a second scroll, even on a busy browser runner.
+    await page.locator('#viewer').evaluate((viewer) => {
+      viewer.addEventListener('scrollend', () => viewer.setAttribute('data-key-scroll-ended', 'yes'), { once: true });
+    });
     await page.keyboard.press('PageDown');
+    await expect(page.locator('#viewer')).toHaveAttribute('data-key-scroll-ended', 'yes');
     await expect.poll(() => page.locator('#viewer').evaluate((viewer) => viewer.scrollTop)).toBeGreaterThan(100);
     // Scroll a long way down by hand.
     await page.locator('#viewer').evaluate((viewer) => viewer.scrollTo(0, viewer.scrollHeight / 2));
