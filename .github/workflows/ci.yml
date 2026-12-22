@@ -78,7 +78,6 @@ jobs:
           path: .cache/ocr-models
           key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
-      - run: npm ci --prefer-offline
       - name: Check impact rules and record PR candidates without skipping tests
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -96,7 +95,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: native-ci-v3
+          key: native-ci-v4
           cache-on-failure: false
       - name: Run native tests, Worker tests, schema validation and lint
         shell: bash
@@ -107,6 +106,12 @@ jobs:
             cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D clippy::correctness -D warnings
           ) &
           native=$!
+          # Overlap a clean Node install with compilation. No Node suite may
+          # start if the install fails, and native checks must still finish.
+          if ! npm ci --prefer-offline; then
+            wait "$native" || echo "::error::Native Rust checks failed"
+            exit 1
+          fi
           npm run test:worker &
           worker=$!
           npm run test:schema &
@@ -143,7 +148,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: wasm-ci-v3
+          key: wasm-ci-v4
           cache-on-failure: false
       - name: Rebuild the locked WASM and bindings
         shell: bash
