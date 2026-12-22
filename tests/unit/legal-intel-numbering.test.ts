@@ -70,6 +70,37 @@ describe('what an ordinary contract holds that is easily misread', () => {
     expect(labels(['1. Services', 'Words.', '2. General', 'The parties agree:', '1. to act fairly;', '2. to keep records;', '3. The third thing.', '4. The fourth thing.', fee(9)])).toEqual(['Section 2 — General']);
   });
 
+  it('goes on with the next clause after a list inside a clause, whatever the list looks like', () => {
+    const para = (n: number): Row => ({ was: `${n}. The Buyer shall pay the sum of $${n}00 to the Seller on the day named.`, now: `${n}. The Buyer shall pay the sum of $${n}50 to the Seller on the day named.` });
+    expect(labels([para(1), '2. The Buyer shall:', '1. pay the invoice;', '2. keep records; and', '3. report.', para(3), para(4)])).toEqual(['Section 1', 'Section 3', 'Section 4']);
+    const list = ['Hosting', 'Support', 'Training', 'Repair', 'Removal'].flatMap((name, i) => [`${i + 1}. ${name}`, 'It is supplied on demand.']);
+    expect(labels(['1. Definitions', 'Words.', '2. Services', 'Words.', ...list, '3. Fees', fee(3), '4. Term', fee(4)])).toEqual(['Section 3 — Fees', 'Section 4 — Term']);
+    expect(labels(['1. Definitions', 'Words.', '2. Services', 'Words.', '1. Hosting', '2. Support', '3. Fees', fee(3), '4. Term', fee(4)])).toEqual(['Section 3 — Fees', 'Section 4 — Term']);
+  });
+
+  it('is not misled by the contents, by parties numbered like clauses, or by an address', () => {
+    expect(labels(['1. Definitions', '2. Payment', 'Schedule 1 – Services', '1. Definitions', fee(1), '2. Payment', fee(2)])).toEqual(['Section 1 — Definitions', 'Section 2 — Payment']);
+    expect(labels(['CONTENTS', '1. Definitions', '2. Payment', '2.1 Interest', '3. Term', 'AGREEMENT', fee(9), '1. Definitions', fee(1), '2. Payment', fee(2)])).toEqual(['Preamble', 'Section 1 — Definitions', 'Section 2 — Payment']);
+    expect(labels(['1. ACME LIMITED, a company registered in England; and', '2. BETA LIMITED, a company registered in Wales.', '1. Definitions', fee(1), '2. Payment', fee(2), '3. Term', fee(3)])).toEqual(['Section 1 — Definitions', 'Section 2 — Payment', 'Section 3 — Term']);
+    expect(labels(['12 High Street, London', 'Dear Sir', fee(1)])).toEqual(['Preamble']);
+    expect(labels(['1 Definitions', fee(1), '2 Payment', fee(2)])).toEqual(['Section 1 — Definitions', 'Section 2 — Payment']);
+  });
+
+  it('names a paragraph of a schedule as that, not as a clause of the contract', () => {
+    expect(labels(['1. Definitions', fee(1), '2. Payment', fee(2), 'Schedule 1 – Services', '1. Hosting', fee(3), '2. Support', '2.1 Hours', fee(4), 'SCHEDULE 2', fee(5)])).toEqual([
+      'Section 1 — Definitions', 'Section 2 — Payment', 'Schedule 1, paragraph 1 — Hosting', 'Schedule 1, paragraph 2.1', 'SCHEDULE 2',
+    ]);
+  });
+
+  it('still reports a broken reference beside a law, an order form or the word "may"', () => {
+    const start = ['1. Data', 'Words.', '2. Term', 'Words.', '3. Law', 'Words.'];
+    for (const [text, missing] of [
+      ['clauses 3 and 9 may be varied', 'Clause 9'], ['clause 12 and Companies Act 2006', 'Clause 12'], ['clause 12 and Order Form 1', 'Clause 12'], ['Schedule 4 and Regulations made under it', 'Schedule 4'],
+      ['clause 9 and Code of Conduct', 'Clause 9'], ['clause 12 (Data Protection) and Data Protection Regulations', 'Clause 12'], ['clause 12, GDPR and other laws', 'Clause 12'], ['clause 12 (Data Protection), GDPR and law', 'Clause 12'],
+      ['Section 9 of this Agreement and the Data Protection Act', 'Section 9'],
+    ]) expect(found([...start, `This is subject to ${text}.`]), text).toEqual([`No ${missing} was found in the modified document.`]);
+  });
+
   it('labels what went with the clause it went from', () => {
     const report = analyzeLegalInsights({ blocks: blocks(['1. Payment', 'Words.', { was: '2. Deposit', now: '' }, { was: 'The deposit is $500.', now: '' }, { was: '3. Term', now: '2. Term' }, fee(3)]) });
     expect(report.figures.map((one) => one.clauseLabel)).toEqual(['Section 2 — Deposit', 'Section 2 — Term']);

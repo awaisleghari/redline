@@ -306,79 +306,140 @@ function extractClauseStarterLabel(text: string, isHeading: boolean): string | u
   return undefined;
 }
 
-/** A paragraph that may open a top-level clause: its number, and how much it looks like the start of one. */
+/** A numbered paragraph: the clause it may open, and how sure that is. */
 interface Opening {
   at: number;
   top: number;
-  weight: number;
+  /** 3: a styled heading or a "4.2". 2: a short title with words below it. 1: any other numbered paragraph. */
+  sure: 1 | 2 | 3;
+  title: string;
+  /** "6 Term": no dot after the number. An address ("12 High Street") looks the same. */
+  dotless: boolean;
+  /** The numbered paragraph before it is an item of a list, and this has the next number. */
+  afterItem: boolean;
 }
 
 /**
- * Which paragraphs open a clause, in a contract whose clauses are numbered but not styled as headings.
- *
- * Seen alone, "2. Support" may be clause 2 or the second item of a list, and nothing in it tells which. So the whole
- * document is read at once: of all rising runs of numbers, the one that looks most like clauses is taken. A styled
- * heading or a "4.2" counts for most, then a short title with words below it, then any other numbered paragraph.
+ * Which numbered paragraphs open a clause, when the clauses are not styled as headings. Seen alone, "2. Support" may be
+ * clause 2 or the second item of a list. What tells them apart is the order of the numbers: a list begins again at 1
+ * inside a clause, and after it the clauses go on where they were.
  */
-function clauseOpenings(texts: readonly string[], blocks: readonly IntelBlock[]): Set<number> {
-  const chosen = new Set<number>();
-  const simple = (text: string | undefined): number => Number(/^\s*(\d{1,3})(?:[.)]\s|\s+[A-Z\u00C0-\u00DE])/.exec(text ?? '')?.[1] ?? NaN);
-  const part = (openings: Opening[]): void => {
-    // The best run that ends with each number so far.
-    const best = new Map<number, { score: number; run: Opening; before?: { run: Opening; before?: unknown } }>();
-    for (const one of openings) {
-      let last: { score: number; run: Opening; before?: unknown } | undefined;
-      let score = 0;
-      for (const [top, run] of best) {
-        if (top > one.top || (top === one.top && one.weight < 4)) continue;
-        const missing = Math.min(3, Math.max(0, one.top - top - 1));
-        if (run.score - missing * 0.5 > score) {
-          score = run.score - missing * 0.5;
-          last = run;
-        }
-      }
-      const total = score + one.weight;
-      if (total > (best.get(one.top)?.score ?? 0)) best.set(one.top, { score: total, run: one, before: last as never });
-    }
-    let end = [...best.values()].sort((a, b) => b.score - a.score)[0] as { run: Opening; before?: unknown } | undefined;
-    const run = new Set<Opening>();
-    while (end) {
-      run.add(end.run);
-      end = end.before as { run: Opening; before?: unknown } | undefined;
-    }
-    // The items that follow on a list are of that list, though the last clause has a lower number than they do.
-    let previous: Opening | undefined;
-    for (const one of openings) {
-      if (run.has(one) && one.weight < 4 && previous && previous.top === one.top - 1 && !run.has(previous) && previous.weight < 4) run.delete(one);
-      previous = one;
-    }
-    for (const one of run) chosen.add(one.at);
+function openClauses(openings: readonly Opening[], chosen: Set<number>, contents: Set<number>): void {
+  let taken: Opening[] = [];
+  let last = 0;
+  const take = (one: Opening): void => {
+    chosen.add(one.at);
+    taken.push(one);
+    last = one.top;
   };
-
-  let openings: Opening[] = [];
-  texts.forEach((raw, at) => {
-    const block = blocks[at]!;
-    if (block.kind === 'footnote' || block.kind === 'running' || block.kind === 'table_row') return;
-    const text = squashWhitespace(raw);
-    if (!text || isTocLeaderLine(text)) return;
-    // Each schedule numbers its paragraphs from 1 again.
-    if (/^(?:Schedule|SCHEDULE|Exhibit|EXHIBIT|Annexe?|ANNEXE?|Appendix|APPENDIX|Attachment|ATTACHMENT)\s+[\dA-Z]+(?:\s*[-:.(\u2013\u2014]|$)/.test(text)) {
-      part(openings);
-      openings = [];
-      return;
+  for (let i = 0; i < openings.length; i++) {
+    const one = openings[i]!;
+    // The same first title twice: what came before were the contents, and this is the real clause 1.
+    if (one.top === 1 && one.title && taken.some((earlier) => earlier.top === 1 && earlier.title === one.title)) {
+      for (const earlier of openings.slice(0, i)) contents.add(earlier.at);
+      taken = [];
+      take(one);
+      continue;
     }
-    const number = leadingNumberOf(text);
-    // "(1) ACME LIMITED" names a party or an item. Clauses are not numbered so.
-    if (!number || /^\(\d+[A-Z]*\)/.test(text)) return;
-    const top = parseInt(number, 10);
-    if (/[.A-Z]/.test(number)) return void openings.push({ at, top, weight: 4 });
-    if (block.kind === 'heading') return void openings.push({ at, top, weight: 5 });
-    const below = texts.slice(at + 1, at + 8).find((next, n) => next.trim() && blocks[at + 1 + n]!.kind !== 'running');
-    const title = isNumberedTitle(text) && below !== undefined && simple(below) !== top + 1;
-    openings.push({ at, top, weight: title ? 3 : 1 });
+    if (one.sure === 3) {
+      take(one);
+      continue;
+    }
+    if (one.top === 1 && last >= 1) {
+      // The numbers begin again. The run from here: 1, 2, 3 ...
+      const run = [one];
+      for (let k = i + 1; k < openings.length && openings[k]!.sure < 3 && openings[k]!.top === run[run.length - 1]!.top + 1; k++) run.push(openings[k]!);
+      const goesOn = openings[i + run.length]?.top === last + 1;
+      // What came before may have been the parties: then this is the real clause 1.
+      const parties = !goesOn && taken.every((earlier) => earlier.sure < one.sure || (earlier.sure < 3 && run.length >= 2 * last + 3));
+      if (parties) {
+        for (const earlier of taken) chosen.delete(earlier.at);
+        taken = [];
+        take(one);
+        continue;
+      }
+      // It is a list. Where its items look otherwise from some number on, and that is the next clause, the list ended there.
+      const after = run.slice(last);
+      const ended = !goesOn && after.length >= 2 && after[0]!.sure > run[last - 1]!.sure && after[1]!.sure > run[last - 1]!.sure;
+      i += (ended ? last : run.length) - 1;
+      continue;
+    }
+    // It goes on with the list, unless it is also the next clause.
+    if (one.afterItem && one.top !== last + 1) continue;
+    if (one.dotless ? one.sure === 2 && one.top === last + 1 : one.top > last && (one.sure === 2 || one.top - last <= 3)) take(one);
+  }
+}
+
+const PART_RE = /^((?:Schedule|Exhibit|Annexe?|Appendix|Attachment)\s+(?:\d+[A-Z]?|[IVXLCDM]+|[A-Z](?:-\d+)?))(?=\s*[-:.(\u2013\u2014]|\s+["\u201C]?[A-Z]|$)/i;
+
+/** For each paragraph of one version, the clause that it opens, if it opens one. */
+function clauseStarters(texts: readonly string[], blocks: readonly IntelBlock[]): (string | undefined)[] {
+  const flat = texts.map(squashWhitespace);
+  const inText = blocks.map((block, i) => !!flat[i] && block.kind !== 'footnote' && block.kind !== 'running' && block.kind !== 'table_row' && !isTocLeaderLine(flat[i]!));
+  // A schedule named twice in this way is named in the contents first: the last time is the schedule itself.
+  const parts = new Map<string, number>();
+  flat.forEach((text, i) => {
+    const part = inText[i] && text.length <= 120 && PART_RE.exec(text);
+    if (part) parts.set(part[1]!.toUpperCase(), i);
   });
-  part(openings);
-  return chosen;
+  const opensPart = new Set(parts.values());
+
+  const chosen = new Set<number>();
+  const contents = new Set<number>();
+  let openings: Opening[] = [];
+  const partOf: (string | undefined)[] = [];
+  let within: string | undefined;
+  let firstTitle: string | undefined;
+  let inList = false;
+  let itemBefore = NaN;
+  flat.forEach((text, at) => {
+    if (inText[at] && opensPart.has(at)) {
+      // Each schedule numbers its paragraphs from 1 again.
+      openClauses(openings, chosen, contents);
+      openings = [];
+      inList = false;
+      itemBefore = NaN;
+      within = PART_RE.exec(text)![1]!.replace(/^\S+/, (word) => word[0]!.toUpperCase() + word.slice(1).toLowerCase());
+    }
+    const number = inText[at] && !opensPart.has(at) ? leadingNumberOf(text) : undefined;
+    // "(1) ACME LIMITED" names a party or an item. Clauses are not numbered so.
+    if (number && !/^\(\d+[A-Z]*\)/.test(text)) {
+      const title = text.replace(/^\S+\s*/, '').replace(/\s*\d+$/, '').toLowerCase();
+      const top = parseInt(number, 10);
+      const certain = blocks[at]!.kind === 'heading' || /[.A-Z]/.test(number);
+      // "1. pay the invoice;" and "2. Hosting; and" are items, and so is what comes after such an ending.
+      const item = !certain && (inList || /^\S+\s+[a-z]/.test(text) || /[;,]$|[;,]\s*(?:and|or|and\/or)$/.test(text));
+      inList = item && /[;,]$|[;,]\s*(?:and|or|and\/or)$/.test(text);
+      const afterItem = !certain && itemBefore === top - 1;
+      itemBefore = item || afterItem ? top : NaN;
+      if (!item) {
+        if (top === 1 && title) {
+          // The contents ended with the schedules, and here the contract itself begins.
+          if (within && title === firstTitle) within = undefined;
+          firstTitle ??= title;
+        }
+        const next = texts.slice(at + 1, at + 8).findIndex((words, n) => words.trim() && blocks[at + 1 + n]!.kind !== 'running');
+        const below = next < 0 ? undefined : flat[at + 1 + next]!;
+        const titled = isNumberedTitle(text) || (/^\d+\s+[A-Z]/.test(text) && isNumberedTitle(text.replace(/^\d+/, '$&.')));
+        const sure = certain ? 3 : titled && below !== undefined && parseInt(leadingNumberOf(below) ?? '', 10) !== top + 1 ? 2 : 1;
+        openings.push({ at, top, sure, title, dotless: /^\d+\s/.test(text), afterItem });
+      }
+    }
+    partOf[at] = within;
+  });
+  openClauses(openings, chosen, contents);
+
+  return flat.map((text, i) => {
+    if (!text || contents.has(i)) return undefined;
+    if (opensPart.has(i)) return extractClauseStarterLabel(text, true) ?? partOf[i];
+    const number = leadingNumberOf(text);
+    const dotless = number !== undefined && text.startsWith(`${number} `) && !number.includes('.');
+    const label =
+      extractClauseStarterLabel(dotless && chosen.has(i) ? text.replace(number, '$&.') : text, blocks[i]!.kind === 'heading' || (chosen.has(i) && (dotless || isNumberedTitle(text)))) ??
+      (number && (chosen.has(i) || number.includes('.')) ? `Section ${number}` : undefined);
+    // "Section 1" would send the reader to clause 1 of the contract.
+    return label && partOf[i] ? `${partOf[i]}, ${label.replace(/^Section /, 'paragraph ')}` : label;
+  });
 }
 
 /**
@@ -386,20 +447,8 @@ function clauseOpenings(texts: readonly string[], blocks: readonly IntelBlock[])
  */
 export function annotateClauseLabels(blocks: IntelBlock[]): IntelBlock[] {
   const projections = blocks.map(projectBlockText);
-  const startersOf = (side: 'orig' | 'mod'): (string | undefined)[] => {
-    const texts = versionTexts(projections, side);
-    const opens = clauseOpenings(texts, blocks);
-    return texts.map((text, i) => {
-      const isHeading = blocks[i]!.kind === 'heading';
-      if (!text.trim()) return undefined;
-      const label = extractClauseStarterLabel(text, isHeading || (opens.has(i) && isNumberedTitle(text)));
-      if (label) return label;
-      const number = leadingNumberOf(squashWhitespace(text));
-      return number && (opens.has(i) || number.includes('.')) ? `Section ${number}` : undefined;
-    });
-  };
-  const original = startersOf('orig');
-  const modified = startersOf('mod');
+  const original = clauseStarters(versionTexts(projections, 'orig'), blocks);
+  const modified = clauseStarters(versionTexts(projections, 'mod'), blocks);
   let active = 'Preamble';
   // The clause that went, for the paragraphs that went with it.
   let gone: string | undefined;

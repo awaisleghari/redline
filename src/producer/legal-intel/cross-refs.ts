@@ -296,11 +296,15 @@ const EXTERNAL_QUALIFIER_CAP_RE =
 const EXTERNAL_QUALIFIER_LOWER_RE =
   /^\s*(?:of\s+the\s+(?:internal\s+revenue|securities|exchange|bankruptcy|tax|civil|criminal|federal|state|provincial|local|general\s+corporate|uniform\s+commercial)\b|du\s+(?:code|r[eè]glement|loi|statut|trait[eé]|contrat)|de\s+la\s+(?:loi|charte|constitution|directive))/i;
 
-const FIGURE_AHEAD_RE = /^\s*(?:\([\w\s]+\)\s*)?(?:%|per\s?cent|(?:(?:calendar|clear|full|consecutive|business|working|banking)\s+)*(?:day|week|month|quarter|year|hour|minute)s?\b|(?:January|February|March|April|May|June|July|August|September|October|November|December)\b)/i;
+const FIGURE_AHEAD_RE = /^\s*(?:\([\w\s]+\)\s*)?(?:%|per\s?cent|(?:(?:calendar|clear|full|consecutive|business|working|banking)\s+)*(?:day|week|month|quarter|year|hour|minute)s?\b)/i;
+/** With a capital only: "clauses 3 and 9 may be varied" speaks of no month. */
+const MONTH_AHEAD_RE = /^\s*(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/;
 
-/** A law or rule named straight after the number, with or without "of the": "section 172 Companies Act 2006", "Article 28 GDPR". */
-const NAMED_LAW_RE =
-  /^,?\s*(?:of\s+)?(?:the\s+)?(?:(?:[A-Z][\w&'\u2019.-]*|\([^)]{1,30}\)|and|of|for|on|in|to),?\s+){0,10}(?:Act|Acts|Code|Regulations?|Directive|Rules|Order|Ordinance|Statute|Treaty|Convention|Constitution|GDPR|TFEU|TEU|TUPE|CCPA|HIPAA|ERISA|MAR)\b/;
+const LAW_WORD = '(?:Acts?|Code(?!\\s+of\\s+Conduct)|Regulations?|Directive|Rules|Order(?!\\s+Form)|Ordinance|Statute|Treaty|Convention|Constitution|GDPR|TFEU|TEU|TUPE|CCPA|HIPAA|ERISA|MAR)\\b';
+/** A law named after the number: "section 1 of the Contracts (Rights of Third Parties) Act 1999". */
+const LAW_OF_RE = new RegExp(`^\\s*of\\s+(?:the\\s+)?(?:(?:[A-Z][\\w&'\\u2019.-]*|\\([^)]{1,40}\\)|and|of|for|on|in|to),?\\s+){0,10}${LAW_WORD}`);
+/** Or straight after it: "Article 28 GDPR", "section 172 Companies Act 2006". Clauses are not cited so, nor is "clause 12 and ...". */
+const LAW_NEXT_RE = new RegExp(`^\\s*(?:[A-Z][\\w&'\\u2019.-]*\\s+){0,6}${LAW_WORD}`);
 
 const INTERNAL_QUALIFIER_RE = /^\s*(?:of\s+this\s+(?:Agreement|Contract|Deed|Lease|Plan|Schedule|Exhibit|Annex|Amendment)|hereof|hereto|herein|above|below|du\s+pr[eé]sent\s+(?:Contrat|Accord))/i;
 
@@ -335,7 +339,7 @@ function scanReferences(text: string): ParsedRef[] {
     const after = text.slice(matchEnd, matchEnd + 140).replace(/^(?:\s?\([a-zA-Z0-9]{1,4}\))+/, '');
 
     // Exclude external statute/agreement references, unless explicitly "of this Agreement" / "hereof".
-    const isExternal = NAMED_LAW_RE.test(after) || EXTERNAL_QUALIFIER_CAP_RE.test(after) || EXTERNAL_QUALIFIER_LOWER_RE.test(after);
+    const isExternal = LAW_OF_RE.test(after) || (kind !== 'clause' && LAW_NEXT_RE.test(after)) || EXTERNAL_QUALIFIER_CAP_RE.test(after) || EXTERNAL_QUALIFIER_LOWER_RE.test(after);
     if (!INTERNAL_QUALIFIER_RE.test(after) && isExternal) {
       continue;
     }
@@ -377,7 +381,8 @@ function scanReferences(text: string): ParsedRef[] {
           if (!isValidRefNumber(kind, itemNum)) continue;
           const itemEnd = item.index + item[0].length;
           // "clause 1 and 30 days after", "clause 2, 10 Business Days", "clause 3 and 5%": a figure, not a clause.
-          if (FIGURE_AHEAD_RE.test(text.slice(tailStart + itemEnd)) || /^(?:19|20)\d\d$/.test(itemNum)) break;
+          const ahead = text.slice(tailStart + itemEnd);
+          if (FIGURE_AHEAD_RE.test(ahead) || MONTH_AHEAD_RE.test(ahead) || /^(?:19|20)\d\d$/.test(itemNum)) break;
           if (itemEnd < tail.length && /[A-Za-z0-9]/.test(tail[itemEnd]!)) continue;
           const ids = makeTargetKey(kind, itemNum, itemSub);
           refs.push({
