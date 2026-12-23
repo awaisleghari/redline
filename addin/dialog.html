@@ -6,12 +6,12 @@
     <!-- Isolated Office Add-In CSP: allows only Microsoft's hosted office.js in addition to self. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://appsforoffice.microsoft.com; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' https://appsforoffice.microsoft.com ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://officeapis.public.onecdn.static.microsoft; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' https://officeapis.public.onecdn.static.microsoft ws://localhost:* ws://127.0.0.1:*; frame-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'"
     />
     <title>redline — Viewer Dialog</title>
     <link rel="icon" href="/src/app/brand/redline-favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/src/addin/styles.css" />
-    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <script src="https://officeapis.public.onecdn.static.microsoft/1/office.js"></script>
   </head>
   <body class="rl-addin-body">
     <div class="rl-dialog-shell">

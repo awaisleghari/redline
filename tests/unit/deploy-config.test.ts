@@ -106,23 +106,27 @@ describe('deployment settings', () => {
     expect(rootHeaders).toContain('Permissions-Policy: camera=(), microphone=(), geolocation=()');
 
     const expectedAncestors =
-      'Content-Security-Policy: frame-ancestors https://*.office.com https://*.office365.com https://*.sharepoint.com https://*.live.com https://outlook.office.com https://outlook.office365.com https://outlook.live.com https://*.teams.microsoft.com';
+      "Content-Security-Policy: frame-ancestors 'self' https://*.cloud.microsoft https://*.office.com https://*.office365.com https://*.microsoft365.com https://*.sharepoint.com https://*.live.com https://*.outlook.com https://*.office.net https://outlook.office.com https://outlook.office365.com https://outlook.live.com https://teams.microsoft.com https://*.teams.microsoft.com";
     for (const route of ['/addin', '/addin/*']) {
       const rules = sections.get(route) ?? [];
       expect(rules, route).toContain('! X-Frame-Options');
       expect(rules, route).toContain(expectedAncestors);
       const csp = rules.find((r) => r.startsWith('Content-Security-Policy:')) ?? '';
+      expect(csp, route).toContain('https://*.cloud.microsoft');
       expect(csp, route).not.toMatch(/\bframe-ancestors\s+\*(\s|$)/);
       expect(csp, route).not.toContain('http://');
     }
 
     for (const mainHtml of ['index.html', 'app.html', 'docs.html']) {
-      expect(read(mainHtml), mainHtml).not.toContain('appsforoffice.microsoft.com');
+      const content = read(mainHtml);
+      expect(content, mainHtml).not.toContain('appsforoffice.microsoft.com');
+      expect(content, mainHtml).not.toContain('officeapis.public.onecdn.static.microsoft');
     }
 
     for (const addinHtml of ['addin/index.html', 'addin/dialog.html']) {
       const content = read(addinHtml);
-      expect(content, addinHtml).toContain('https://appsforoffice.microsoft.com');
+      expect(content, addinHtml).toContain('https://officeapis.public.onecdn.static.microsoft/1/office.js');
+      expect(content, addinHtml).not.toContain('appsforoffice.microsoft.com');
       expect(content, addinHtml).toContain(' ws://localhost:* ws://127.0.0.1:*');
     }
   });
