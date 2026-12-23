@@ -44,8 +44,6 @@
  * cannot be taken for the panel of attachments above them. */
 .rl-addin-slots { display: flex; flex-direction: column; gap: 8px; }
 .rl-addin-slotwrap { display: flex; flex-direction: column; gap: 6px; }
-.rl-addin-slotfile { align-self: flex-start; min-height: 36px; padding: 0 10px; margin: -2px 0 0 -10px; font-size: var(--rl-t-small); color: var(--rl-soft); text-decoration: none; }
-@media (hover: hover) and (pointer: fine) { .rl-addin-slotfile:hover { color: var(--rl-ink); opacity: 1; } }
 .rl-addin-slot { width: 100%; min-height: 76px; box-sizing: border-box; display: flex; align-items: center; padding: 12px 16px; border: 0; border-radius: var(--rl-r-sheet); background: var(--rl-sheet); color: var(--rl-type); text-align: left; }
 .rl-addin-slotwrap.over .rl-addin-slot { outline: 2px solid var(--rl-ink); outline-offset: 3px; }
 @media (hover: hover) and (pointer: fine) { .rl-addin-slot:hover:not([disabled], :active) { transform: translateY(-2px); } }
@@ -59,13 +57,17 @@
 [data-role='original'] .loaded .rl-addin-slottext::before { content: 'Original'; }
 [data-role='modified'] .loaded .rl-addin-slottext::before { content: 'Modified'; }
 .rl-addin-slot.loaded .rl-addin-slottitle { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: var(--rl-t-small); font-weight: 400; line-height: 1.35; }
-.rl-addin-swaprow { display: flex; justify-content: center; margin: -6px 0; }
+.rl-addin-swaprow { display: flex; justify-content: center; }
 .rl-addin-swapbtn { padding: 0 14px; font-size: var(--rl-t-small); color: var(--rl-soft); }
 
 /* one main action, quieter ones beside it */
 .rl-addin-primary { width: 100%; min-height: 48px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 10px; padding: 0 20px; border: 0; border-radius: var(--rl-r-pill); background: var(--rl-ink); color: var(--rl-room); font-size: var(--rl-t-ui); font-weight: 500; }
 .rl-addin-outline { width: 100%; min-height: 44px; box-sizing: border-box; padding: 6px 18px; border: 0; border-radius: var(--rl-r-pill); background: var(--rl-lift); color: var(--rl-ink); font-size: var(--rl-t-ui); font-weight: 500; line-height: 1.25; text-align: center; }
 @media (hover: hover) and (pointer: fine) { .rl-addin-outline:hover:not([disabled]) { opacity: .84; } }
+/* A file from the computer: the same pill as "Use as Original" on an attachment, close under the sheet it fills.
+ * The keyboard stands on the hidden file field before it, so the pill shows that. */
+.rl-addin-slotfile { display: flex; align-items: center; justify-content: center; font-size: 13.5px; }
+input:focus-visible ~ .rl-addin-slotfile { outline: 2px solid var(--rl-ink); outline-offset: 3px; }
 #addin-compare { margin-top: 6px; }
 
 .rl-addin-progress { display: flex; flex-direction: column; gap: 10px; }

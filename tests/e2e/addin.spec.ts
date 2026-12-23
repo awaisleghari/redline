@@ -414,6 +414,18 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
       expect(slot.words).toBeGreaterThan(7);
       expect(slot.fits).toBe(true);
     }
+
+    // A file from the computer: a pill like "Use as Original", big enough to press, that shows where the keyboard is.
+    const pill = page.locator('#browse-original');
+    const use = page.getByRole('button', { name: 'Use as Original' }).first();
+    const fill = (node: Element): string => getComputedStyle(node).backgroundColor;
+    expect(await pill.evaluate(fill)).toBe(await use.evaluate(fill));
+    expect((await pill.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(pill).toHaveCSS('outline-style', 'none');
+    await page.locator('#pick-original').focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#addin-original')).toBeFocused();
+    await expect(pill).toHaveCSS('outline-style', 'solid');
   });
 
   test('mock Outlook Read host auto-loads single attachment into Modified slot', async ({ page }) => {

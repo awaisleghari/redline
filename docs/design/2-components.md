@@ -127,7 +127,7 @@ Where the two drafts are dropped. They are sheets of paper, because that is what
 
 The same elements (`#pair`) move into the list as two plain rows once a comparison starts, so nothing is typed or chosen twice.
 
-In the Office add-in the two drafts are the same sheets, filled or empty. There they never become plain rows, because they stand right under the panel of email attachments. The word Original or Modified stays on top at 17px, weight 600, with the file’s name under it on two lines at most.
+In the Office add-in the two drafts are the same sheets, filled or empty. There they never become plain rows, because they stand right under the panel of email attachments. The word Original or Modified stays on top at 17px, weight 600, with the file’s name under it on two lines at most. Under each sheet stands a second action, “Choose Original from computer”, which becomes “Replace Original from computer” once the sheet is filled.
 
 Where: `workspace.css` · `#pair-idle .rl-slot`, `.rl-file`; in the add-in `src/addin/styles.css` · `.rl-addin-slot`
 
