@@ -17,9 +17,9 @@ concurrency:
 # First matching browser group wins in the order below. Native shards split
 # the remainder. Converter discovery is unchanged.
 env:
-  OFFICE_GROUP: '(addin|export)\.spec\.ts'
+  OFFICE_GROUP: 'addin\.spec\.ts'
   LONG_GROUP: 'every page on the wall opens|the counter follows scrolling by hand|the page is the document.s own white|as the original, as the modified document and as both|pages\.spec\.ts'
-  PAIR_GROUP: 'both Word files pass every check|pdf-ocr-lazy\.spec\.ts'
+  PAIR_GROUP: 'both Word files pass every check|each kind of tracked change has its own author|pdf-ocr-lazy\.spec\.ts'
 
 jobs:
   checks-and-unit:
@@ -40,26 +40,32 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: balance2-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: balance3-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance3-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
-      - run: npx --no-install tsc --noEmit -p worker
-      - name: Validate Office manifests
-        run: npm run test:manifests
-      - run: npm run build
+      - name: Build, validate Office manifests and check Worker types
+        shell: bash
+        run: |
+          ./node_modules/.bin/tsc --noEmit -p worker &
+          worker=$!
+          npm run test:manifests &
+          manifests=$!
+          status=0
+          npm run build || status=1
+          wait "$worker" || { echo "::error::Worker typecheck failed"; status=1; }
+          wait "$manifests" || { echo "::error::Office validation failed"; status=1; }
+          exit "$status"
       - name: Require both Word add-in entry points
         run: test -s dist/addin/index.html && test -s dist/addin/dialog.html
       - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
       - run: npm test -- --config vitest.ci.config.ts --maxWorkers=4
-        env:
-          NODE_OPTIONS: --max-semi-space-size=64
 
   ooxml-schema:
     name: Native Rust, Worker, Word OOXML Schema and lint
@@ -86,7 +92,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: balance2-redline-rust-library-native
+          key: balance3-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -127,13 +133,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: balance2-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: balance3-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance3-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -223,7 +229,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: balance2-redline-rust-library-release
+          key: balance3-redline-rust-library-release
           cache-on-failure: false
       - name: Isolate browser inputs before regenerating the tracked WASM
         run: git worktree add --detach "$RUNNER_TEMP/browser" HEAD
@@ -244,11 +250,11 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: balance2-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: balance3-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance3-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - name: Run page and long browser cases against committed inputs
         env:
           REDLINE_E2E_PARTITION: browser
@@ -268,7 +274,7 @@ jobs:
           npm run build || status=1
           wait "$setup" || status=1
           if [[ "$status" != 0 ]]; then exit "$status"; fi
-          REDLINE_CI_BUILT=1 npx playwright test --workers=3 --grep "$LONG_GROUP" --grep-invert "$OFFICE_GROUP"
+          REDLINE_CI_BUILT=1 ./node_modules/.bin/playwright test --workers=3 --grep "$LONG_GROUP" --grep-invert "$OFFICE_GROUP"
       - name: Require byte-identical tracked outputs
         if: ${{ !cancelled() }}
         run: |
@@ -318,7 +324,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=balance2-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=balance3-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -358,7 +364,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: balance2-redline-rust-library-${{ matrix.rust }}
+          key: balance3-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -387,12 +393,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance3-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: balance2-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: balance3-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies while Docker builds
         env:
           SUITE: ${{ matrix.suite }}
@@ -423,7 +429,6 @@ jobs:
         if: matrix.suite == 'PDF'
         shell: bash
         env:
-          NODE_OPTIONS: --max-semi-space-size=64
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
         run: |
@@ -458,14 +463,14 @@ jobs:
 
       # Docker must finish before Chromium starts. The first invocation has no
       # converter global setup. Preserve its failure even if the second succeeds.
-      - name: Run browser-only Office and export tests after Docker is ready
+      - name: Run browser-only Office tests after Docker is ready
         id: office
         if: matrix.suite == 'converter'
         env:
           REDLINE_CI_BUILT: '1'
           REDLINE_E2E_PARTITION: browser
           SHARD: ${{ matrix.shard }}
-        run: npx playwright test --workers=2 --grep "$OFFICE_GROUP" --shard="$SHARD" --output=test-results-office
+        run: ./node_modules/.bin/playwright test --workers=2 --grep "$OFFICE_GROUP" --shard="$SHARD" --output=test-results-office
 
       - name: Run remaining browser shards and full converter suite
         if: ${{ !cancelled() && matrix.suite != 'PDF' && (success() || steps.office.outcome == 'failure') }}
@@ -485,7 +490,7 @@ jobs:
           else
             args=(--shard="$SHARD")
           fi
-          npx playwright test --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
+          ./node_modules/.bin/playwright test --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && matrix.suite != 'PDF'
         with:
