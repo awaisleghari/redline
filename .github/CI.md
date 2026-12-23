@@ -33,13 +33,12 @@ The browser-only partition uses the first matching group in this order.
 
 1. BUILD_GROUP runs add-in cases on the unit runner.
 2. LONG_GROUP runs page tests and selected longer interactions on the WASM runner.
-3. EARLY_GROUP splits browser-only export and lazy OCR tests over the two converter runners while the image is prepared. Each runner then waits for the image and starts a separate Playwright process for its converter shard. The two processes have separate output directories. A failure in either fails the job.
-4. PAIR_GROUP runs generated Word comparisons on browser 1.
-5. Browser 2 and 3 split the remainder with native Playwright sharding.
+3. PAIR_GROUP runs generated Word comparisons and exports on browser 1.
+4. Browser 2 and 3 split the remainder with native Playwright sharding.
 
 The patterns affect placement only. A title change that stops matching a pattern falls through to the next group or the remainder. After changing the groups, compare sorted Playwright case names including duplicates with the full inventory. Each runner builds before setting REDLINE_CI_BUILT for preview. Local Playwright still builds by default.
 
-Two Vitest shards run separate converter containers. Each shard produces redlines serially and starts each conversion as soon as its input is ready. At most two requests are in flight. Results stay in input order and pending work drains on failure. Both suites check for leftover files, processes and logs.
+Two Vitest shards run separate converter containers. On a cold image build, PDF shard 2 uploads the converter image while its tests run. The cache contains the image only. Every consumer still runs its checks. Each PDF job waits for its test process and requires an explicit success marker, independently of cache and Rust results. Each shard produces redlines serially and starts each conversion as soon as its input is ready. At most two requests are in flight. Results stay in input order and pending work drains on failure. Both suites check for leftover files, processes and logs.
 
 ## Runner budget
 
