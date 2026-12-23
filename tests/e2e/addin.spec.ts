@@ -415,6 +415,14 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
       expect(slot.fits).toBe(true);
     }
 
+    // Room to breathe: a sheet's own button stands clear of it, and everything else stands further off.
+    const box = async (id: string): Promise<{ top: number; bottom: number }> => { const b = (await page.locator(id).boundingBox())!; return { top: b.y, bottom: b.y + b.height }; };
+    for (const [role, next] of [['original', '#addin-swap'], ['modified', '#addin-compare']] as const) {
+      const [sheet, button, after] = [await box(`#pick-${role}`), await box(`#browse-${role}`), await box(next)];
+      expect(button.top - sheet.bottom, role).toBeGreaterThanOrEqual(12);
+      expect(after.top - button.bottom, role).toBeGreaterThan(button.top - sheet.bottom);
+    }
+
     // A file from the computer: a pill like "Use as Original", big enough to press, that shows where the keyboard is.
     const pill = page.locator('#browse-original');
     const use = page.getByRole('button', { name: 'Use as Original' }).first();

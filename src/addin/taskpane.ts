@@ -156,8 +156,8 @@ function renderSlot(role: Role): void {
     title.textContent = role === 'original' ? 'Original' : 'Modified';
     hint.textContent =
       role === 'original'
-        ? 'Choose or drop earlier .docx or .pdf from your computer'
-        : 'Choose or drop later .docx or .pdf from your computer';
+        ? 'Drop the earlier .docx or .pdf here'
+        : 'Drop the later .docx or .pdf here';
     browse.textContent = role === 'original' ? 'Choose Original from computer' : 'Choose Modified from computer';
   }
   el<HTMLButtonElement>('addin-swap').disabled = running || (!slots.original && !slots.modified);
@@ -1124,8 +1124,14 @@ async function refreshOutlookAttachments(): Promise<void> {
     meta.className = 'rl-addin-att-meta';
     const name = document.createElement('span');
     name.className = 'rl-addin-att-name';
-    name.textContent = att.size > 0 ? `${att.name} (${formatBytes(att.size)})` : att.name;
+    name.textContent = att.name;
     meta.append(name);
+    if (att.size > 0) {
+      const size = document.createElement('span');
+      size.className = 'rl-addin-att-size';
+      size.textContent = formatBytes(att.size);
+      meta.append(size);
+    }
 
     if (att.reason) {
       const warn = document.createElement('span');
