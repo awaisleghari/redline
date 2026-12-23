@@ -1,0 +1,504 @@
+use crate::package::{is_word_xml_part, DocxPackage};
+use crate::xml_tree::{is_word_ns, NsScope, XmlDoc, XmlElement, XmlNode, W_NS, W_STRICT_NS};
+
+fn is_kept_wrapper(name: &str) -> bool {
+    matches!(name, "ins" | "moveTo")
+}
+
+fn is_removed_wrapper(name: &str) -> bool {
+    matches!(name, "del" | "moveFrom")
+}
+
+fn is_change_record(name: &str) -> bool {
+    matches!(
+        name,
+        "rPrChange"
+            | "pPrChange"
+            | "sectPrChange"
+            | "tblPrChange"
+            | "tblPrExChange"
+            | "tcPrChange"
+            | "trPrChange"
+            | "tblGridChange"
+            | "numberingChange"
+    )
+}
+
+fn is_range_marker(name: &str) -> bool {
+    matches!(
+        name,
+        "moveFromRangeStart"
+            | "moveFromRangeEnd"
+            | "moveToRangeStart"
+            | "moveToRangeEnd"
+            | "customXmlInsRangeStart"
+            | "customXmlInsRangeEnd"
+            | "customXmlDelRangeStart"
+            | "customXmlDelRangeEnd"
+            | "customXmlMoveFromRangeStart"
+            | "customXmlMoveFromRangeEnd"
+            | "customXmlMoveToRangeStart"
+            | "customXmlMoveToRangeEnd"
+    )
+}
+
+fn is_flag_parent(name: &str) -> bool {
+    matches!(name, "rPr" | "trPr" | "tcPr" | "numPr" | "tblPrEx")
+}
+
+fn is_between_paragraphs(name: &str) -> bool {
+    matches!(
+        name,
+        "bookmarkStart" | "bookmarkEnd" | "proofErr" | "permStart" | "permEnd" | "commentRangeStart" | "commentRangeEnd"
+    ) || is_range_marker(name)
+}
+
+fn is_tracked_element_name(name: &str) -> bool {
+    is_kept_wrapper(name)
+        || is_removed_wrapper(name)
+        || matches!(name, "delText" | "delInstrText" | "cellIns" | "cellDel" | "cellMerge")
+        || is_change_record(name)
+        || is_range_marker(name)
+}
+
+/// Returns true if the XML part contains any WordprocessingML tracked-change markup
+/// (Transitional or Strict namespace, ignoring comments/CDATA and DrawingML `<a:moveTo>`).
+pub fn part_has_tracked_changes(xml: &str) -> bool {
+    if !xml.contains(W_NS) && !xml.contains(W_STRICT_NS) {
+        return false;
+    }
+    let Ok(doc) = XmlDoc::parse(xml) else {
+        return false;
+    };
+    doc_has_tracked_changes(&doc)
+}
+
+pub fn doc_has_tracked_changes(doc: &XmlDoc) -> bool {
+    let scope = NsScope::new();
+    element_has_tracked_changes(&doc.root, &scope)
+}
+
+fn element_has_tracked_changes(el: &XmlElement, parent_scope: &NsScope) -> bool {
+    let scope = parent_scope.push_element(el);
+    let (ns, local) = scope.resolve_tag(&el.tag);
+    if is_word_ns(ns) && is_tracked_element_name(local) {
+        return true;
+    }
+    for child in el.child_elements() {
+        if element_has_tracked_changes(child, &scope) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn has_tracked_changes_bytes(bytes: &[u8]) -> Result<bool, String> {
+    let pkg = DocxPackage::from_bytes(bytes)?;
+    for name in pkg.part_names() {
+        if !is_word_xml_part(&name) {
+            continue;
+        }
+        if let Some(raw) = pkg.get(&name) {
+            if let Ok(s) = std::str::from_utf8(raw) {
+                if part_has_tracked_changes(s) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub fn accept_tracked_changes_bytes(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut pkg = DocxPackage::from_bytes(bytes)?;
+    if accept_tracked_changes_in_package(&mut pkg)? {
+        pkg.to_bytes()
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
+pub fn accept_tracked_changes_in_package(pkg: &mut DocxPackage) -> Result<bool, String> {
+    let mut changed = false;
+    for name in pkg.part_names() {
+        if !is_word_xml_part(&name) {
+            continue;
+        }
+        let Some(raw) = pkg.get(&name) else {
+            continue;
+        };
+        let Ok(s) = std::str::from_utf8(raw) else {
+            continue;
+        };
+        if !s.contains(W_NS) && !s.contains(W_STRICT_NS) {
+            continue;
+        }
+        let mut doc = XmlDoc::parse(s).map_err(|e| format!("{name}: {e}"))?;
+        if doc_has_tracked_changes(&doc) {
+            accept_in_doc(&mut doc);
+            pkg.write_xml(&name, &doc);
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+pub fn accept_in_doc(doc: &mut XmlDoc) {
+    let scope = NsScope::new();
+    let root_scope = scope.push_element(&doc.root);
+    accept_in_container(&mut doc.root, &root_scope);
+    // Clean any remaining tracked elements inside the root itself if root had children unwrapped.
+    unwrap_and_strip_content(&mut doc.root, &root_scope);
+}
+
+fn flag_in_props(el: &XmlElement, scope: &NsScope, prop_name: &str, flags: &[&str]) -> bool {
+    el.child_elements().any(|c| {
+        let (ns, l) = scope.resolve_tag(&c.tag);
+        if !is_word_ns(ns) || l != prop_name {
+            return false;
+        }
+        let cscope = scope.push_element(c);
+        c.child_elements().any(|f| {
+            let (fns, fl) = cscope.resolve_tag(&f.tag);
+            is_word_ns(fns) && flags.contains(&fl)
+        })
+    })
+}
+
+fn para_mark_has_flag(p: &XmlElement, scope: &NsScope, flags: &[&str]) -> bool {
+    for c in p.child_elements() {
+        let (ns, l) = scope.resolve_tag(&c.tag);
+        if is_word_ns(ns) && l == "pPr" {
+            let ppr_scope = scope.push_element(c);
+            return flag_in_props(c, &ppr_scope, "rPr", flags);
+        }
+    }
+    false
+}
+
+fn is_content_node(node: &XmlNode, scope: &NsScope) -> bool {
+    let XmlNode::Element(el) = node else {
+        return false;
+    };
+    let (ns, l) = scope.resolve_tag(&el.tag);
+    !(is_word_ns(ns) && is_between_paragraphs(l))
+}
+
+fn is_p_node(node: &XmlNode, scope: &NsScope) -> bool {
+    let XmlNode::Element(el) = node else {
+        return false;
+    };
+    let (ns, l) = scope.resolve_tag(&el.tag);
+    is_word_ns(ns) && l == "p"
+}
+
+fn is_tbl_node(node: &XmlNode, scope: &NsScope) -> bool {
+    let XmlNode::Element(el) = node else {
+        return false;
+    };
+    let (ns, l) = scope.resolve_tag(&el.tag);
+    is_word_ns(ns) && l == "tbl"
+}
+
+fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
+    // Recurse bottom-up first so inner tables/cells/text boxes are accepted first.
+    for child in container.child_elements_mut() {
+        let cscope = scope.push_element(child);
+        accept_in_container(child, &cscope);
+    }
+
+    // 1. Delete rows with w:trPr/w:del and cells with w:tcPr/w:cellDel; drop emptied tables.
+    container.children.retain(|node| {
+        let XmlNode::Element(el) = node else {
+            return true;
+        };
+        let (ns, l) = scope.resolve_tag(&el.tag);
+        if !is_word_ns(ns) {
+            return true;
+        }
+        let es = scope.push_element(el);
+        if l == "tr" && flag_in_props(el, &es, "trPr", &["del"]) {
+            return false;
+        }
+        if l == "tc" && flag_in_props(el, &es, "tcPr", &["cellDel"]) {
+            return false;
+        }
+        if l == "tbl" {
+            let has_row = el.child_elements().any(|c| {
+                let (cns, cl) = es.resolve_tag(&c.tag);
+                if is_word_ns(cns) && cl == "tr" {
+                    return true;
+                }
+                // Also handle row wrapped in w:sdt/w:sdtContent.
+                if is_word_ns(cns) && cl == "sdt" {
+                    return c.first_w_child("sdtContent").is_some_and(|sc| {
+                        sc.child_elements().any(|r| r.local() == "tr")
+                    });
+                }
+                false
+            });
+            if !has_row {
+                return false;
+            }
+        }
+        true
+    });
+
+    // 2. Paragraph marks: join paragraphs whose mark is deleted/movedFrom into the next paragraph (right to left).
+    let mut i = container.children.len();
+    while i > 0 {
+        i -= 1;
+        let should_merge = match &container.children[i] {
+            XmlNode::Element(el) => {
+                let (ns, l) = scope.resolve_tag(&el.tag);
+                is_word_ns(ns) && l == "p" && para_mark_has_flag(el, &scope.push_element(el), &["del", "moveFrom"])
+            }
+            _ => false,
+        };
+        if !should_merge {
+            continue;
+        }
+
+        // Find next content sibling stepping over between-paragraph markers.
+        let next_idx = container
+            .children
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .find(|(_, node)| is_content_node(node, scope))
+            .map(|(j, _)| j);
+
+        // If next sibling is a paragraph, merge children (except pPr) before its non-pPr children.
+        if let Some(ni) = next_idx {
+            if is_p_node(&container.children[ni], scope) {
+                let removed = container.children.remove(i);
+                if let XmlNode::Element(src_p) = removed {
+                    let src_children: Vec<XmlNode> = src_p
+                        .children
+                        .into_iter()
+                        .filter(|n| match n {
+                            XmlNode::Element(c) => {
+                                let (cns, cl) = scope.resolve_tag(&c.tag);
+                                !(is_word_ns(cns) && cl == "pPr")
+                            }
+                            _ => true,
+                        })
+                        .collect();
+                    // Index shifted by -1 because we removed i < ni.
+                    if let XmlNode::Element(dst_p) = &mut container.children[ni - 1] {
+                        let dst_scope = scope.push_element(dst_p);
+                        let insert_pos = dst_p
+                            .children
+                            .iter()
+                            .position(|n| match n {
+                                XmlNode::Element(c) => {
+                                    let (cns, cl) = dst_scope.resolve_tag(&c.tag);
+                                    !(is_word_ns(cns) && cl == "pPr")
+                                }
+                                _ => true,
+                            })
+                            .unwrap_or(dst_p.children.len());
+                        dst_p.children.splice(insert_pos..insert_pos, src_children);
+                    }
+                }
+                continue;
+            }
+            // If next is w:sdt or w:customXml whose first content child is w:p, merge into it.
+            let merged_into_wrapper = if let XmlNode::Element(blk) = &mut container.children[ni] {
+                let (bns, bl) = scope.resolve_tag(&blk.tag);
+                if is_word_ns(bns) && matches!(bl, "sdt" | "customXml") {
+                    let bscope = scope.push_element(blk);
+                    if let Some(first_p) = find_first_p_in_wrapper_mut(blk, &bscope) {
+                        let _ = first_p;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if merged_into_wrapper {
+                let removed = container.children.remove(i);
+                if let XmlNode::Element(src_p) = removed {
+                    let src_children: Vec<XmlNode> = src_p
+                        .children
+                        .into_iter()
+                        .filter(|n| match n {
+                            XmlNode::Element(c) => {
+                                let (cns, cl) = scope.resolve_tag(&c.tag);
+                                !(is_word_ns(cns) && cl == "pPr")
+                            }
+                            _ => true,
+                        })
+                        .collect();
+                    if let XmlNode::Element(blk) = &mut container.children[ni - 1] {
+                        let bscope = scope.push_element(blk);
+                        if let Some(dst_p) = find_first_p_in_wrapper_mut(blk, &bscope) {
+                            let insert_pos = dst_p
+                                .children
+                                .iter()
+                                .position(|n| match n {
+                                    XmlNode::Element(c) => c.local() != "pPr",
+                                    _ => true,
+                                })
+                                .unwrap_or(dst_p.children.len());
+                            dst_p.children.splice(insert_pos..insert_pos, src_children);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+
+        // Cannot merge forward: drop paragraph if nothing remains and container still ends properly.
+        let kept = match &container.children[i] {
+            XmlNode::Element(p) => {
+                let ps = scope.push_element(p);
+                p.child_elements().any(|c| {
+                    let (cns, cl) = ps.resolve_tag(&c.tag);
+                    !(is_word_ns(cns)
+                        && (cl == "pPr" || is_removed_wrapper(cl) || is_between_paragraphs(cl)))
+                })
+            }
+            _ => true,
+        };
+        if !kept {
+            let next_is_tbl = next_idx.is_some_and(|ni| is_tbl_node(&container.children[ni], scope));
+            let prev_is_p = (0..i)
+                .rev()
+                .find(|&j| is_content_node(&container.children[j], scope))
+                .is_some_and(|pi| is_p_node(&container.children[pi], scope));
+            if next_is_tbl || prev_is_p {
+                container.children.remove(i);
+            }
+        }
+    }
+}
+
+fn find_first_p_in_wrapper_mut<'a>(blk: &'a mut XmlElement, scope: &NsScope) -> Option<&'a mut XmlElement> {
+    let (_, bl) = scope.resolve_tag(&blk.tag);
+    if bl == "sdt" {
+        let inner = blk.child_elements_mut().find(|c| c.local() == "sdtContent")?;
+        for node in &mut inner.children {
+            if let XmlNode::Element(el) = node {
+                if el.local() == "p" {
+                    return Some(el);
+                }
+                if el.local() == "sdt" || el.local() == "customXml" {
+                    let iscope = scope.push_element(el);
+                    return find_first_p_in_wrapper_mut(el, &iscope);
+                }
+            }
+        }
+        None
+    } else {
+        for node in &mut blk.children {
+            if let XmlNode::Element(el) = node {
+                if el.local() == "p" {
+                    return Some(el);
+                }
+                if el.local() == "sdt" || el.local() == "customXml" {
+                    let iscope = scope.push_element(el);
+                    return find_first_p_in_wrapper_mut(el, &iscope);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn unwrap_and_strip_content(parent: &mut XmlElement, parent_scope: &NsScope) {
+    let (_, parent_local) = parent_scope.resolve_tag(&parent.tag);
+    let parent_is_flag = {
+        let (pns, _) = parent_scope.resolve_tag(&parent.tag);
+        is_word_ns(pns) && is_flag_parent(parent_local)
+    };
+
+    let old_children = std::mem::take(&mut parent.children);
+    for node in old_children {
+        match node {
+            XmlNode::Element(mut el) => {
+                let (ns, local) = parent_scope.resolve_tag(&el.tag);
+                if is_word_ns(ns) {
+                    if is_removed_wrapper(local)
+                        || local == "cellIns"
+                        || local == "cellMerge"
+                        || is_change_record(local)
+                        || is_range_marker(local)
+                    {
+                        continue;
+                    }
+                    if is_kept_wrapper(local) {
+                        if parent_is_flag {
+                            continue;
+                        }
+                        let inner_scope = parent_scope.push_element(&el);
+                        unwrap_and_strip_content(&mut el, &inner_scope);
+                        parent.children.extend(el.children);
+                        continue;
+                    }
+                }
+                let el_scope = parent_scope.push_element(&el);
+                unwrap_and_strip_content(&mut el, &el_scope);
+                parent.children.push(XmlNode::Element(el));
+            }
+            other => parent.children.push(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_drawingml_move_to_and_comments() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body><w:p><!-- <w:ins/> --><w:r><w:drawing><a:path><a:moveTo/></a:path></w:drawing><w:t>ok</w:t></w:r></w:p></w:body></w:document>"#;
+        assert!(!part_has_tracked_changes(xml));
+    }
+
+    #[test]
+    fn detects_strict_ooxml_tracked_changes() {
+        let xml = format!(
+            r#"<w:document xmlns:w="{W_STRICT_NS}"><w:body><w:p><w:ins w:id="1"><w:r><w:t>new</w:t></w:r></w:ins></w:p></w:body></w:document>"#
+        );
+        assert!(part_has_tracked_changes(&xml));
+        let mut doc = XmlDoc::parse(&xml).unwrap();
+        accept_in_doc(&mut doc);
+        assert!(!doc_has_tracked_changes(&doc));
+        assert_eq!(doc.root.word_text(), "new");
+    }
+
+    #[test]
+    fn joins_paragraphs_on_deleted_mark_and_drops_deleted_rows_and_tables() {
+        let xml = format!(
+            r#"<w:document xmlns:w="{W_NS}"><w:body>
+            <w:p><w:pPr><w:rPr><w:del w:id="1"/></w:rPr></w:pPr><w:r><w:t>Hello </w:t></w:r><w:del><w:r><w:delText>OLD</w:delText></w:r></w:del></w:p>
+            <w:p><w:r><w:t>world</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:trPr><w:del w:id="2"/></w:trPr><w:tc><w:p><w:r><w:t>gone</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            </w:body></w:document>"#
+        );
+        let mut doc = XmlDoc::parse(&xml).unwrap();
+        accept_in_doc(&mut doc);
+        let body = doc.root.first_child("body").unwrap();
+        let paras: Vec<_> = body.child_elements().filter(|c| c.local() == "p").collect();
+        assert_eq!(paras.len(), 1);
+        assert_eq!(paras[0].word_text(), "Hello world");
+        assert!(body.first_child("tbl").is_none());
+        assert!(!doc_has_tracked_changes(&doc));
+    }
+
+    #[test]
+    fn unwraps_ins_and_move_to_and_removes_change_records_and_markers() {
+        let xml = format!(
+            r#"<w:document xmlns:w="{W_NS}"><w:body><w:p><w:pPr><w:pPrChange w:id="1"><w:pPr/></w:pPrChange></w:pPr><w:moveFromRangeStart w:id="2" w:name="m1"/><w:moveFrom w:id="3"><w:r><w:t>Away</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="2"/><w:ins w:id="4"><w:r><w:rPr><w:b/><w:rPrChange w:id="5"><w:rPr/></w:rPrChange></w:rPr><w:t>Kept</w:t></w:r></w:ins></w:p></w:body></w:document>"#
+        );
+        let mut doc = XmlDoc::parse(&xml).unwrap();
+        accept_in_doc(&mut doc);
+        assert!(!doc_has_tracked_changes(&doc));
+        assert_eq!(doc.root.word_text(), "Kept");
+    }
+}

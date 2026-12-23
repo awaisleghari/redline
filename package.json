@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "copy-wasm": "node scripts/copy-wasm.mjs",
     "build:pdf-wasm": "node scripts/build-pdf-wasm.mjs",
+    "build:docx-wasm": "node scripts/build-docx-wasm.mjs",
     "fetch-ocr-models": "node scripts/fetch-ocr-models.mjs",
     "check-asset-sizes": "node scripts/check-asset-sizes.mjs",
     "predev": "npm run copy-wasm && node scripts/fetch-ocr-models.mjs --allow-missing",
