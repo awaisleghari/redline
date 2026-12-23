@@ -43,6 +43,8 @@
 /* the two drafts: sheets of paper until they hold a document */
 .rl-addin-slots { display: flex; flex-direction: column; gap: 8px; }
 .rl-addin-slotwrap { display: flex; flex-direction: column; gap: 6px; }
+.rl-addin-slotfile { align-self: flex-start; min-height: 36px; padding: 0 10px; margin: -2px 0 0 -10px; font-size: var(--rl-t-small); color: var(--rl-soft); text-decoration: none; }
+@media (hover: hover) and (pointer: fine) { .rl-addin-slotfile:hover { color: var(--rl-ink); opacity: 1; } }
 .rl-addin-slot { width: 100%; min-height: 76px; box-sizing: border-box; display: flex; align-items: center; padding: 12px 16px; border: 0; border-radius: var(--rl-r-sheet); background: var(--rl-sheet); color: var(--rl-type); text-align: left; }
 .rl-addin-slot.loaded { min-height: 60px; border-radius: var(--rl-r-row); background: var(--rl-panel); color: var(--rl-ink); }
 .rl-addin-slotwrap.over .rl-addin-slot { outline: 2px solid var(--rl-ink); outline-offset: 3px; }
