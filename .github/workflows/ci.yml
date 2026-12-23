@@ -14,6 +14,13 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# First matching browser group wins in the order below. Native shards split
+# the remainder. Converter discovery is unchanged.
+env:
+  OFFICE_GROUP: 'addin\.spec\.ts'
+  LONG_GROUP: 'every page on the wall opens|the counter follows scrolling by hand|the page is the document.s own white|as the original, as the modified document and as both|pages\.spec\.ts'
+  PAIR_GROUP: 'both Word files pass every check|each kind of tracked change has its own author|pdf-ocr-lazy\.spec\.ts'
+
 jobs:
   checks-and-unit:
     name: Typecheck, Build & Unit Tests
@@ -43,10 +50,22 @@ jobs:
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
-      - run: npx --no-install tsc --noEmit -p worker
-      - run: npm run build
+      - name: Build, validate Office manifests and check Worker types
+        shell: bash
+        run: |
+          ./node_modules/.bin/tsc --noEmit -p worker &
+          worker=$!
+          npm run test:manifests &
+          manifests=$!
+          status=0
+          npm run build || status=1
+          wait "$worker" || { echo "::error::Worker typecheck failed"; status=1; }
+          wait "$manifests" || { echo "::error::Office validation failed"; status=1; }
+          exit "$status"
+      - name: Require both Word add-in entry points
+        run: test -s dist/addin/index.html && test -s dist/addin/dialog.html
       - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
-      - run: npm test -- --config vitest.ci.config.ts
+      - run: npm test -- --config vitest.ci.config.ts --maxWorkers=4
 
   ooxml-schema:
     name: Native Rust, Worker, Word OOXML Schema and lint
@@ -212,14 +231,55 @@ jobs:
           workspaces: crates/redline-pdf-core
           key: redline-rust-library-release
           cache-on-failure: false
-      - name: Rebuild the locked WASM and bindings
+      - name: Isolate browser inputs before regenerating the tracked WASM
+        run: git worktree add --detach "$RUNNER_TEMP/browser" HEAD
+      - name: Start the locked WASM rebuild in the canonical checkout
         shell: bash
         run: |
-          # Never compare a leftover checkout against itself if generation becomes a no-op.
-          rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
-          PATH="$RUNNER_TEMP:$PATH" node scripts/build-pdf-wasm.mjs
-      - name: Require byte-identical tracked outputs
+          rm -f "$RUNNER_TEMP/rebuilt.passed"
+          exec 9>"$RUNNER_TEMP/rebuilt.lock"
+          flock 9
+          (
+            set -e
+            rm -f src/producer/pdf-wasm/pdf_compare_wasm{.js,.d.ts,_bg.wasm}
+            PATH="$RUNNER_TEMP:$PATH" nice -n 5 node scripts/build-pdf-wasm.mjs
+            touch "$RUNNER_TEMP/rebuilt.passed"
+          ) >"$RUNNER_TEMP/rebuilt.log" 2>&1 </dev/null &
+      - *node
+      - *modules
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/ocr-models
+          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+      - name: Run page and long browser cases against committed inputs
+        env:
+          REDLINE_E2E_PARTITION: browser
+          MODULES: ${{ steps.modules.outputs.cache-hit }}
+        shell: bash
         run: |
+          if [[ "$MODULES" == true ]]; then mv node_modules "$RUNNER_TEMP/browser/"; fi
+          if [[ -d .cache/ocr-models ]]; then
+            mkdir -p "$RUNNER_TEMP/browser/.cache"
+            mv .cache/ocr-models "$RUNNER_TEMP/browser/.cache/"
+          fi
+          cd "$RUNNER_TEMP/browser"
+          if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
+          bash .github/scripts/prepare-chromium.sh &
+          setup=$!
+          status=0
+          npm run build || status=1
+          wait "$setup" || status=1
+          if [[ "$status" != 0 ]]; then exit "$status"; fi
+          REDLINE_CI_BUILT=1 ./node_modules/.bin/playwright test --workers=3 --grep "$LONG_GROUP" --grep-invert "$OFFICE_GROUP"
+      - name: Require byte-identical tracked outputs
+        if: ${{ !cancelled() }}
+        run: |
+          flock "$RUNNER_TEMP/rebuilt.lock" cat "$RUNNER_TEMP/rebuilt.log"
+          test -f "$RUNNER_TEMP/rebuilt.passed"
           for file in pdf_compare_wasm.js pdf_compare_wasm.d.ts pdf_compare_wasm_bg.wasm; do
             git show "HEAD:src/producer/pdf-wasm/$file" | cmp - "src/producer/pdf-wasm/$file"
           done
@@ -230,6 +290,14 @@ jobs:
           name: rebuilt-pdf-wasm
           path: src/producer/pdf-wasm/
           retention-days: 1
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: playwright-long
+          path: ${{ runner.temp }}/browser/test-results/
+          retention-days: 3
+          if-no-files-found: ignore
 
   integration:
     name: ${{ matrix.suite }} · ${{ matrix.shard }}${{ matrix.rust && format(' + {0}', matrix.rust) || '' }}
@@ -331,45 +399,61 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - name: Prepare test dependencies and require converter readiness
+      - name: Prepare test dependencies while Docker builds
         env:
           SUITE: ${{ matrix.suite }}
           MODULES: ${{ steps.modules.outputs.cache-hit }}
         run: |
           if [[ "$MODULES" != true ]]; then npm ci --prefer-offline; fi
           if [[ "$SUITE" != PDF ]]; then
-            npx playwright install --only-shell chromium
-            smoke() { node --input-type=module -e 'import {chromium} from "playwright"; const b = await chromium.launch(); await b.close()'; }
-            if ! smoke; then
-              npx playwright install-deps chromium
-              smoke
-            fi
-          fi
-          if [[ "$SUITE" != browser ]]; then
-            flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
-            test -f "$RUNNER_TEMP/converter.passed"
+            bash .github/scripts/prepare-chromium.sh &
+            setup=$!
+            status=0
+            npm run build || status=1
+            wait "$setup" || status=1
+            if [[ "$status" != 0 ]]; then exit "$status"; fi
           fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'browser' && matrix.shard == '3/3' && steps.modules.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.modules.outputs.cache-hit != 'true'
         with:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
 
-      - name: Export converter on cache miss
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+      - name: Require converter readiness
+        if: matrix.suite != 'browser'
+        run: |
+          flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
+          test -f "$RUNNER_TEMP/converter.passed"
+
+      - name: Start converter integration tests
+        if: matrix.suite == 'PDF'
+        shell: bash
+        env:
+          REDLINE_USE_PREBUILT_IMAGE: '1'
+          SHARD: ${{ matrix.shard }}
+        run: |
+          rm -f "$RUNNER_TEMP/pdf.passed"
+          exec 9>"$RUNNER_TEMP/pdf.lock"
+          flock 9
+          (
+            npm run test:pdf -- --shard="$SHARD" && touch "$RUNNER_TEMP/pdf.passed"
+          ) >"$RUNNER_TEMP/pdf.log" 2>&1 </dev/null &
+      # Cache only the immutable Docker image. Each consumer runs its own tests.
+      - name: Export converter while tests run
+        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
         run: docker save -o /tmp/redline-pdf.tar redline-pdf
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: matrix.suite == 'PDF' && matrix.shard == '1/2' && steps.converter.outputs.cache-hit != 'true'
+        if: matrix.suite == 'PDF' && matrix.shard == '2/2' && steps.converter.outputs.cache-hit != 'true'
         with:
           path: /tmp/redline-pdf.tar
           key: ${{ steps.image.outputs.key }}
 
-      - name: Run converter integration tests
-        if: matrix.suite == 'PDF'
-        env:
-          REDLINE_USE_PREBUILT_IMAGE: '1'
-          SHARD: ${{ matrix.shard }}
-        run: npm run test:pdf -- --shard="$SHARD"
+      - name: Require converter integration tests
+        if: ${{ !cancelled() && matrix.suite == 'PDF' }}
+        shell: bash
+        run: |
+          flock "$RUNNER_TEMP/pdf.lock" cat "$RUNNER_TEMP/pdf.log"
+          test -f "$RUNNER_TEMP/pdf.passed"
       - name: Require assigned Rust check
         if: ${{ !cancelled() && matrix.suite == 'PDF' }}
         shell: bash
@@ -377,17 +461,42 @@ jobs:
           flock "$RUNNER_TEMP/check.lock" cat "$RUNNER_TEMP/check.log"
           test -f "$RUNNER_TEMP/check.passed"
 
-      - name: Run all discovered Playwright tests across shards
-        if: matrix.suite != 'PDF'
+      # Docker must finish before Chromium starts. The first invocation has no
+      # converter global setup. Preserve its failure even if the second succeeds.
+      - name: Run browser-only Office tests after Docker is ready
+        id: office
+        if: matrix.suite == 'converter'
         env:
+          REDLINE_CI_BUILT: '1'
+          REDLINE_E2E_PARTITION: browser
+          SHARD: ${{ matrix.shard }}
+        run: ./node_modules/.bin/playwright test --workers=2 --grep "$OFFICE_GROUP" --shard="$SHARD" --output=test-results-office
+
+      - name: Run remaining browser shards and full converter suite
+        if: ${{ !cancelled() && matrix.suite != 'PDF' && (success() || steps.office.outcome == 'failure') }}
+        env:
+          REDLINE_CI_BUILT: '1'
           REDLINE_E2E_PARTITION: ${{ matrix.suite }}
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
-        run: npx playwright test --workers=2 --shard="$SHARD"
+        run: |
+          if [[ "$REDLINE_E2E_PARTITION" == browser ]]; then
+            case "$SHARD" in
+              1/3) args=(--grep "$PAIR_GROUP" --grep-invert "$OFFICE_GROUP|$LONG_GROUP") ;;
+              2/3) args=(--grep-invert "$OFFICE_GROUP|$LONG_GROUP|$PAIR_GROUP" --shard=1/2) ;;
+              3/3) args=(--grep-invert "$OFFICE_GROUP|$LONG_GROUP|$PAIR_GROUP" --shard=2/2) ;;
+              *) exit 1 ;;
+            esac
+          else
+            args=(--shard="$SHARD")
+          fi
+          ./node_modules/.bin/playwright test --workers="${{ matrix.suite == 'browser' && '3' || '2' }}" "${args[@]}"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure() && matrix.suite != 'PDF'
         with:
           name: playwright-${{ strategy.job-index }}
-          path: test-results/
+          path: |
+            test-results/
+            test-results-office/
           retention-days: 3
           if-no-files-found: ignore

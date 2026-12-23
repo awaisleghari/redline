@@ -43,7 +43,7 @@ export default defineConfig({
   webServer: target
     ? undefined
     : {
-        command: 'npm run build && npm run preview',
+        command: process.env.REDLINE_CI_BUILT === '1' ? 'npm run preview' : 'npm run build && npm run preview',
         url: 'http://localhost:4173',
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,
