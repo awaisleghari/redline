@@ -49,15 +49,17 @@
 
       <!-- Document slots -->
       <section class="rl-addin-slots" aria-label="Documents to compare">
+        <h2 class="rl-addin-subhead">Documents to compare</h2>
         <div class="rl-addin-slotwrap" data-role="original">
           <input class="sr-only" id="addin-original" type="file" accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" aria-label="Original document" />
           <button class="rl-btn rl-addin-slot" id="pick-original" type="button">
             <span class="rl-addin-dot rl-addin-dot-red" aria-hidden="true"></span>
             <span class="rl-addin-slottext">
               <span class="rl-addin-slottitle" id="title-original">Original</span>
-              <span class="rl-addin-slothint" id="hint-original">Pick or drop earlier .docx or .pdf</span>
+              <span class="rl-addin-slothint" id="hint-original">Choose or drop earlier .docx or .pdf from your computer</span>
             </span>
           </button>
+          <label class="rl-btn rl-ghost rl-addin-slotfile" for="addin-original" id="browse-original">Choose Original from computer</label>
           <p class="rl-addin-error" id="error-original" role="alert" hidden></p>
         </div>
 
@@ -73,9 +75,10 @@
             <span class="rl-addin-dot rl-addin-dot-blue" aria-hidden="true"></span>
             <span class="rl-addin-slottext">
               <span class="rl-addin-slottitle" id="title-modified">Modified</span>
-              <span class="rl-addin-slothint" id="hint-modified">Pick or drop later .docx or .pdf</span>
+              <span class="rl-addin-slothint" id="hint-modified">Choose or drop later .docx or .pdf from your computer</span>
             </span>
           </button>
+          <label class="rl-btn rl-ghost rl-addin-slotfile" for="addin-modified" id="browse-modified">Choose Modified from computer</label>
           <p class="rl-addin-error" id="error-modified" role="alert" hidden></p>
         </div>
 

@@ -65,7 +65,12 @@ export async function produceTrackedChanges(original: Uint8Array, modified: Uint
   const trackedMainKey = keyOf(parts, 'word/document.xml');
   const trackedMain = trackedMainKey ? parts.get(trackedMainKey) : undefined;
   if (modifiedMain && trackedMain && trackedMainKey) {
-    const repaired = repairParagraphProperties(trackedMain, decoder.decode(modifiedMain));
+    const trackedNumberingXml = getPart(parts, 'word/numbering.xml');
+    const modifiedNumbering = getPart(modifiedFiles, 'word/numbering.xml');
+    const repaired = repairParagraphProperties(trackedMain, decoder.decode(modifiedMain), {
+      trackedNumberingXml,
+      modifiedNumberingXml: modifiedNumbering ? decoder.decode(modifiedNumbering) : undefined,
+    });
     if (repaired) parts.set(trackedMainKey, repaired);
   }
   // A change of wording in a footnote or endnote separator, which the engine does not compare, is shown (repair-separators.ts).

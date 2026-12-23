@@ -440,12 +440,64 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
 
     await expect(page.locator('#outlook-bar')).toBeVisible();
     await expect(page.locator('#title-modified')).toHaveText('Counterparty_Rev.docx');
+    await expect(page.locator('#browse-original')).toHaveText('Choose Original from computer');
+    await expect(page.locator('#browse-modified')).toHaveText('Replace Modified from computer');
 
     await page.locator('#addin-original').setInputFiles({
       name: 'PriorDraft.docx',
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       buffer: Buffer.from(pair.original),
     });
+    await expect(page.locator('#browse-original')).toHaveText('Replace Original from computer');
+    await page.locator('#addin-compare').click();
+    await expect(page.locator('#results-section')).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('#summary-verdict')).toHaveAttribute('data-passed', 'true');
+    expect(errors).toEqual([]);
+  });
+
+  test('mock Outlook Read host with 3 attachments supports mixing an email attachment with a local computer file', async ({ page }) => {
+    const errors = watchErrors(page);
+    await stubOfficeCdn(page);
+    const pair = await buildPair(pairById('several-changes'));
+    const modB64 = Buffer.from(pair.modified).toString('base64');
+
+    await page.addInitScript((mod) => {
+      (window as any).__REDLINE_MOCK_OFFICE__ = {
+        host: 'outlook',
+        outlookMode: 'read',
+        mailboxItem: {
+          attachments: [
+            { id: 'a1', name: 'Form17.docx', size: mod.length, attachmentType: 'file' },
+            { id: 'a2', name: 'Resolutions.docx', size: mod.length, attachmentType: 'file' },
+            { id: 'a3', name: 'Counterparty_Modified.docx', size: mod.length, attachmentType: 'file' },
+          ],
+          getAttachmentContentAsync(_id: string, cb: (r: any) => void) {
+            cb({ status: 'succeeded', value: { content: mod, format: 'base64' } });
+          },
+        },
+      };
+    }, modB64);
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.goto('/addin');
+
+    await expect(page.locator('#outlook-status')).toContainText('choose a file from your computer below');
+    await expect(page.locator('#browse-original')).toHaveText('Choose Original from computer');
+    await expect(page.locator('#browse-modified')).toHaveText('Choose Modified from computer');
+
+    // Pick 3rd email attachment as Modified, and load Original from local computer.
+    await page.locator('.rl-addin-att-item').nth(2).getByRole('button', { name: 'Use as Modified' }).click();
+    await expect(page.locator('#title-modified')).toHaveText('Counterparty_Modified.docx');
+    await expect(page.locator('#browse-modified')).toHaveText('Replace Modified from computer');
+
+    await page.locator('#addin-original').setInputFiles({
+      name: 'Local_Original.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.original),
+    });
+    await expect(page.locator('#title-original')).toHaveText('Local_Original.docx');
+    await expect(page.locator('#browse-original')).toHaveText('Replace Original from computer');
+
     await page.locator('#addin-compare').click();
     await expect(page.locator('#results-section')).toBeVisible({ timeout: 60_000 });
     await expect(page.locator('#summary-verdict')).toHaveAttribute('data-passed', 'true');

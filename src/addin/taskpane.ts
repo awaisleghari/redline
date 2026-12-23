@@ -144,15 +144,21 @@ function renderSlot(role: Role): void {
   const btn = el<HTMLButtonElement>(`pick-${role}`);
   const title = el(`title-${role}`);
   const hint = el(`hint-${role}`);
+  const browse = el(`browse-${role}`);
   btn.classList.toggle('loaded', !!doc);
   title.title = doc?.name ?? ''; // a long name is cut on the sheet
   if (doc) {
     title.textContent = doc.name;
     const tag = doc.fromWord ? 'Word active doc' : doc.kind.toUpperCase();
     hint.textContent = `${tag} · ${formatBytes(doc.bytes.byteLength)}`;
+    browse.textContent = role === 'original' ? 'Replace Original from computer' : 'Replace Modified from computer';
   } else {
     title.textContent = role === 'original' ? 'Original' : 'Modified';
-    hint.textContent = role === 'original' ? 'Pick or drop earlier .docx or .pdf' : 'Pick or drop later .docx or .pdf';
+    hint.textContent =
+      role === 'original'
+        ? 'Choose or drop earlier .docx or .pdf from your computer'
+        : 'Choose or drop later .docx or .pdf from your computer';
+    browse.textContent = role === 'original' ? 'Choose Original from computer' : 'Choose Modified from computer';
   }
   el<HTMLButtonElement>('addin-swap').disabled = running || (!slots.original && !slots.modified);
   el<HTMLButtonElement>('addin-compare').disabled = running || !slots.original || !slots.modified;
@@ -1146,7 +1152,7 @@ async function refreshOutlookAttachments(): Promise<void> {
   }
 
   if (supported.length === 0) {
-    statusEl.textContent = 'No .docx or .pdf attachments found on this email. Drop or pick files below to compare.';
+    statusEl.textContent = 'No .docx or .pdf attachments found on this email. Choose or drop files from your computer below.';
     return;
   }
 
@@ -1155,14 +1161,14 @@ async function refreshOutlookAttachments(): Promise<void> {
     const ok = await loadOutlookAttachmentIntoSlot(single.id, 'modified');
     if (myRefreshSeq !== outlookRefreshSeq) return;
     if (ok) {
-      statusEl.textContent = `Loaded "${single.name}" into Modified. Drop or pick your Original draft below.`;
+      statusEl.textContent = `Loaded "${single.name}" into Modified. Choose or drop your Original draft from your computer below.`;
     }
     return;
   }
 
   if (supported.length === 2) {
     const [first, second] = supported as [typeof supported[number], typeof supported[number]];
-    statusEl.textContent = `Found 2 supported attachments: "${first.name}" and "${second.name}".`;
+    statusEl.textContent = `Found 2 supported attachments: "${first.name}" and "${second.name}". Compare them, or choose another draft from your computer below.`;
     compareTwoBtn.hidden = false;
     compareTwoBtn.onclick = async () => {
       if (running || myRefreshSeq !== outlookRefreshSeq) return;
@@ -1180,7 +1186,7 @@ async function refreshOutlookAttachments(): Promise<void> {
     return;
   }
 
-  statusEl.textContent = `Found ${supported.length} supported attachments. Assign one as Original and one as Modified.`;
+  statusEl.textContent = `Found ${supported.length} supported attachments. Pick one from this email, or choose a file from your computer below.`;
 }
 
 function wireEvents(): void {
