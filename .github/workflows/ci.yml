@@ -19,7 +19,8 @@ concurrency:
 env:
   BUILD_GROUP: 'addin\.spec\.ts'
   LONG_GROUP: 'every page on the wall opens|the counter follows scrolling by hand|the page is the document.s own white|as the original, as the modified document and as both|pages\.spec\.ts'
-  PAIR_GROUP: 'both Word files pass every check|export\.spec\.ts'
+  EARLY_GROUP: '(export|pdf-ocr-lazy)\.spec\.ts'
+  PAIR_GROUP: 'both Word files pass every check'
 
 jobs:
   checks-and-unit:
@@ -40,13 +41,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: overlap-a-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: overlap-a-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -60,7 +61,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: overlap-a-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Run unit tests and prepare Chromium
         shell: bash
         run: |
@@ -108,7 +109,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-library-native
+          key: overlap-a-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -129,7 +130,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
 
       - name: Start clean install while setting up .NET
         shell: bash
@@ -149,13 +150,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: overlap-a-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: overlap-a-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -245,7 +246,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-library-release
+          key: overlap-a-redline-rust-library-release
           cache-on-failure: false
       - name: Isolate browser inputs before regenerating the tracked WASM
         run: git worktree add --detach "$RUNNER_TEMP/browser" HEAD
@@ -266,11 +267,11 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: overlap-a-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: overlap-a-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - name: Run page and long browser cases against committed inputs
         env:
           REDLINE_E2E_PARTITION: browser
@@ -340,7 +341,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=overlap-a-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -380,7 +381,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: redline-rust-library-${{ matrix.rust }}
+          key: overlap-a-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -409,12 +410,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: overlap-a-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: overlap-a-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies while Docker builds
         env:
           SUITE: ${{ matrix.suite }}
@@ -435,8 +436,22 @@ jobs:
           path: node_modules
           key: ${{ steps.modules.outputs.cache-primary-key }}
 
+      # Only tagged browser tests may run before the image is ready. A fresh
+      # Playwright process below runs the full converter partition even if these fail.
+      - name: Run browser-only export and OCR loading cases during Docker setup
+        id: early
+        if: matrix.suite == 'converter'
+        env:
+          REDLINE_CI_BUILT: '1'
+          REDLINE_E2E_PARTITION: browser
+          SHARD: ${{ matrix.shard }}
+        run: |
+          npx playwright test --workers=2 --shard="$SHARD" --output=test-results-early \
+            --grep "$EARLY_GROUP" --grep-invert "$BUILD_GROUP|$LONG_GROUP"
+
       - name: Require converter readiness
-        if: matrix.suite != 'browser'
+        id: ready
+        if: ${{ !cancelled() && matrix.suite != 'browser' && (success() || steps.early.outcome == 'failure') }}
         run: |
           flock "$RUNNER_TEMP/converter.lock" cat "$RUNNER_TEMP/converter.log"
           test -f "$RUNNER_TEMP/converter.passed"
@@ -478,7 +493,7 @@ jobs:
           test -f "$RUNNER_TEMP/check.passed"
 
       - name: Run all discovered Playwright tests across shards
-        if: matrix.suite != 'PDF'
+        if: ${{ !cancelled() && ((matrix.suite == 'browser' && success()) || (matrix.suite == 'converter' && steps.ready.outcome == 'success')) }}
         env:
           REDLINE_CI_BUILT: '1'
           REDLINE_E2E_PARTITION: ${{ matrix.suite }}
@@ -487,9 +502,9 @@ jobs:
         run: |
           if [[ "$REDLINE_E2E_PARTITION" == browser ]]; then
             case "$SHARD" in
-              1/3) args=(--grep "$PAIR_GROUP" --grep-invert "$BUILD_GROUP|$LONG_GROUP") ;;
-              2/3) args=(--grep-invert "$BUILD_GROUP|$LONG_GROUP|$PAIR_GROUP" --shard=1/2) ;;
-              3/3) args=(--grep-invert "$BUILD_GROUP|$LONG_GROUP|$PAIR_GROUP" --shard=2/2) ;;
+              1/3) args=(--grep "$PAIR_GROUP" --grep-invert "$BUILD_GROUP|$LONG_GROUP|$EARLY_GROUP") ;;
+              2/3) args=(--grep-invert "$BUILD_GROUP|$LONG_GROUP|$EARLY_GROUP|$PAIR_GROUP" --shard=1/2) ;;
+              3/3) args=(--grep-invert "$BUILD_GROUP|$LONG_GROUP|$EARLY_GROUP|$PAIR_GROUP" --shard=2/2) ;;
               *) exit 1 ;;
             esac
           else
@@ -500,6 +515,8 @@ jobs:
         if: failure() && matrix.suite != 'PDF'
         with:
           name: playwright-${{ strategy.job-index }}
-          path: test-results/
+          path: |
+            test-results/
+            test-results-early/
           retention-days: 3
           if-no-files-found: ignore
