@@ -19,7 +19,7 @@ function watchErrors(page: Page): string[] {
 }
 
 async function stubOfficeCdn(page: Page): Promise<void> {
-  await page.route('https://appsforoffice.microsoft.com/**', (route) =>
+  await page.route('https://officeapis.public.onecdn.static.microsoft/**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* stubbed office.js for offline E2E */' }),
   );
 }
