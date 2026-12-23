@@ -145,6 +145,7 @@ function renderSlot(role: Role): void {
   const title = el(`title-${role}`);
   const hint = el(`hint-${role}`);
   btn.classList.toggle('loaded', !!doc);
+  title.title = doc?.name ?? ''; // a long name is cut on the sheet
   if (doc) {
     title.textContent = doc.name;
     const tag = doc.fromWord ? 'Word active doc' : doc.kind.toUpperCase();
