@@ -198,7 +198,7 @@ export function createWordHostAdapter(
       return new Promise<DialogHandle>((resolve, reject) => {
         uiApi.displayDialogAsync(
           absoluteUrl,
-          { width: options?.width ?? 85, height: options?.height ?? 85 },
+          { width: options?.width ?? 85, height: options?.height ?? 85, displayInIframe: true },
           (result) => {
             if (result.status !== 'succeeded' || !result.value) {
               reject(new Error(result.error?.message || 'Could not open the Redline viewer dialog.'));

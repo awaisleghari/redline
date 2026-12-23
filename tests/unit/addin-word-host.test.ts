@@ -219,6 +219,7 @@ describe('createWordHostAdapter openDialog', () => {
     const prevWindow = (globalThis as { window?: unknown }).window;
     (globalThis as { window?: unknown }).window = { location: { href: 'https://useredline.dev/addin/' } };
 
+    let capturedOpts: unknown;
     try {
       const adapter = createWordHostAdapter(
         {
@@ -230,7 +231,8 @@ describe('createWordHostAdapter openDialog', () => {
           },
           context: {
             ui: {
-              displayDialogAsync(_url, _opts, cb) {
+              displayDialogAsync(_url, opts, cb) {
+                capturedOpts = opts;
                 cb({
                   status: 'succeeded',
                   value: {
@@ -252,6 +254,7 @@ describe('createWordHostAdapter openDialog', () => {
       );
 
       const handle = await adapter.openDialog('/addin/dialog#session=test-1');
+      expect(capturedOpts).toEqual({ width: 85, height: 85, displayInIframe: true });
       const onClosed = vi.fn();
       handle.onClosed(onClosed);
 
