@@ -29,11 +29,13 @@ Playwright discovers tests under `tests/e2e`. By default a new case gets Docker.
 
 The build job validates the Office manifests and checks that both Word entry points exist in dist. The unit config inherits all tests/unit/**/*.test.ts cases from Vite. Add-in paths retain full impact classification.
 
+The unit runner runs the build, Worker typecheck and Office manifest validation concurrently and requires all three to succeed before starting Vitest. Browser execution is separate from the unit runner.
+
 The browser-only partition uses the first matching group in this order.
 
-1. BUILD_GROUP runs add-in cases on the unit runner.
+1. OFFICE_GROUP splits browser-only add-in cases between the two converter runners. Both wait for Docker readiness before launching Chromium. The Office invocation has no converter global setup and writes to test-results-office. Even if that invocation fails, the job still runs its regular converter shard in a fresh Playwright process. Either failure fails the job.
 2. LONG_GROUP runs page tests and selected longer interactions on the WASM runner.
-3. PAIR_GROUP runs generated Word comparisons and exports on browser 1.
+3. PAIR_GROUP runs generated Word comparisons, the tracked author case and lazy OCR cases on browser 1.
 4. Browser 2 and 3 split the remainder with native Playwright sharding.
 
 The patterns affect placement only. A title change that stops matching a pattern falls through to the next group or the remainder. After changing the groups, compare sorted Playwright case names including duplicates with the full inventory. Each runner builds before setting REDLINE_CI_BUILT for preview. Local Playwright still builds by default.
