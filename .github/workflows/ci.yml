@@ -40,13 +40,13 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: node_modules
-          key: balance1-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
+          key: balance2-modules-v1-ubuntu24-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: balance1-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
@@ -58,6 +58,8 @@ jobs:
         run: test -s dist/addin/index.html && test -s dist/addin/dialog.html
       - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
       - run: npm test -- --config vitest.ci.config.ts --maxWorkers=4
+        env:
+          NODE_OPTIONS: --max-semi-space-size=64
 
   ooxml-schema:
     name: Native Rust, Worker, Word OOXML Schema and lint
@@ -84,7 +86,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: balance1-redline-rust-library-native
+          key: balance2-redline-rust-library-native
           cache-on-failure: false
       - name: Start native tests before Node and .NET setup
         shell: bash
@@ -125,13 +127,13 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.nuget/packages
-          key: balance1-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
+          key: balance2-nuget-${{ runner.os }}-${{ hashFiles('scripts/validate-docx/validate-docx.csproj') }}
 
       - name: Cache OCR models
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: balance1-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
 
       - name: Require clean install
         shell: bash
@@ -221,7 +223,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: balance1-redline-rust-library-release
+          key: balance2-redline-rust-library-release
           cache-on-failure: false
       - name: Isolate browser inputs before regenerating the tracked WASM
         run: git worktree add --detach "$RUNNER_TEMP/browser" HEAD
@@ -242,11 +244,11 @@ jobs:
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ms-playwright
-          key: balance1-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: balance2-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .cache/ocr-models
-          key: balance1-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - name: Run page and long browser cases against committed inputs
         env:
           REDLINE_E2E_PARTITION: browser
@@ -316,7 +318,7 @@ jobs:
       # Include file modes, deletions and the entire Docker build context.
       - id: image
         if: matrix.suite != 'browser'
-        run: echo "key=balance1-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        run: echo "key=balance2-converter-v1-$(git rev-parse HEAD:pdf-container)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: converter
         if: matrix.suite != 'browser'
@@ -356,7 +358,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/redline-pdf-core
-          key: balance1-redline-rust-library-${{ matrix.rust }}
+          key: balance2-redline-rust-library-${{ matrix.rust }}
           cache-on-failure: false
 
       - name: Start assigned Rust check while the converter loads
@@ -385,12 +387,12 @@ jobs:
         if: matrix.suite != 'PDF'
         with:
           path: .cache/ocr-models
-          key: balance1-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
+          key: balance2-ocr-models-${{ hashFiles('scripts/fetch-ocr-models.mjs') }}
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: matrix.suite != 'PDF'
         with:
           path: ~/.cache/ms-playwright
-          key: balance1-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: balance2-playwright-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Prepare test dependencies while Docker builds
         env:
           SUITE: ${{ matrix.suite }}
@@ -421,6 +423,7 @@ jobs:
         if: matrix.suite == 'PDF'
         shell: bash
         env:
+          NODE_OPTIONS: --max-semi-space-size=64
           REDLINE_USE_PREBUILT_IMAGE: '1'
           SHARD: ${{ matrix.shard }}
         run: |
