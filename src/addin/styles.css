@@ -30,42 +30,47 @@
 .rl-addin-outlookbar .rl-addin-linkbtn { margin-right: -12px; }
 .rl-addin-outlookbar .rl-addin-primary { margin-top: 14px; padding: 0 12px; }
 .rl-addin-att-list { list-style: none; margin: 0; padding: 0; }
-.rl-addin-att-item { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.rl-addin-att-item { display: flex; flex-direction: column; gap: 12px; margin-top: 24px; }
 .rl-addin-att-list:empty { display: none; }
 .rl-addin-att-meta { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .rl-addin-att-name { font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
 /* Why this one cannot be used from here: said in words, beside the bar that means "worth knowing". */
 .rl-addin-att-warn { padding-left: 13px; position: relative; font-size: 13.5px; line-height: 1.4; color: var(--rl-fmt); }
 .rl-addin-att-warn::before { content: ''; position: absolute; left: 0; top: 3px; bottom: 3px; width: 4px; border-radius: 2px; background: currentColor; }
-.rl-addin-att-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.rl-addin-att-size { font-size: 13.5px; line-height: 1.35; color: var(--rl-soft); }
+.rl-addin-att-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .rl-addin-att-actions .rl-addin-outline { padding: 6px 8px; font-size: 13.5px; }
 
-/* the two drafts: sheets of paper until they hold a document */
-.rl-addin-slots { display: flex; flex-direction: column; gap: 8px; }
-.rl-addin-slotwrap { display: flex; flex-direction: column; gap: 6px; }
-.rl-addin-slotfile { align-self: flex-start; min-height: 36px; padding: 0 10px; margin: -2px 0 0 -10px; font-size: var(--rl-t-small); color: var(--rl-soft); text-decoration: none; }
-@media (hover: hover) and (pointer: fine) { .rl-addin-slotfile:hover { color: var(--rl-ink); opacity: 1; } }
-.rl-addin-slot { width: 100%; min-height: 76px; box-sizing: border-box; display: flex; align-items: center; padding: 12px 16px; border: 0; border-radius: var(--rl-r-sheet); background: var(--rl-sheet); color: var(--rl-type); text-align: left; }
-.rl-addin-slot.loaded { min-height: 60px; border-radius: var(--rl-r-row); background: var(--rl-panel); color: var(--rl-ink); }
+/* The two drafts: sheets of paper, empty or filled, as on the site. Nothing else in the pane is paper, so they
+ * cannot be taken for the panel of attachments above them. */
+/* What belongs together stands closer than what does not: 14px from a sheet to its own button, more to anything else. */
+.rl-addin-slots { display: flex; flex-direction: column; gap: 18px; margin: 8px 0 10px; }
+.rl-addin-slotwrap { display: flex; flex-direction: column; gap: 14px; }
+.rl-addin-slot { width: 100%; min-height: 84px; box-sizing: border-box; display: flex; align-items: center; padding: 16px; border: 0; border-radius: var(--rl-r-sheet); background: var(--rl-sheet); color: var(--rl-type); text-align: left; }
 .rl-addin-slotwrap.over .rl-addin-slot { outline: 2px solid var(--rl-ink); outline-offset: 3px; }
-@media (hover: hover) and (pointer: fine) { .rl-addin-slot.loaded:hover:not([disabled]) { background: var(--rl-lift); } }
+@media (hover: hover) and (pointer: fine) { .rl-addin-slot:hover:not([disabled], :active) { transform: translateY(-2px); } }
 /* Which draft is which is said in words. The colours of a redline are kept for what changed. */
 .rl-addin-dot { display: none; }
-.rl-addin-slottext { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.rl-addin-slottitle { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rl-addin-slothint { font-size: 13.5px; line-height: 1.35; opacity: .74; }
-.rl-addin-slot.loaded .rl-addin-slothint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--rl-soft); opacity: 1; }
-.rl-addin-slot.loaded .rl-addin-slothint::before { color: var(--rl-soft); }
-[data-role='original'] .loaded .rl-addin-slothint::before { content: 'Original \00b7\00a0'; }
-[data-role='modified'] .loaded .rl-addin-slothint::before { content: 'Modified \00b7\00a0'; }
-.rl-addin-swaprow { display: flex; justify-content: center; margin: -6px 0; }
+.rl-addin-slottext { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.rl-addin-slottitle { font-size: var(--rl-t-body); font-weight: 500; line-height: 1.3; }
+.rl-addin-slothint { font-size: 13.5px; line-height: 1.35; opacity: .8; }
+/* Filled: the word Original or Modified stays where it was, and the file's name comes under it, on two lines at most. */
+.rl-addin-slot.loaded .rl-addin-slottext::before { font-size: var(--rl-t-body); font-weight: 600; line-height: 1.3; }
+[data-role='original'] .loaded .rl-addin-slottext::before { content: 'Original'; }
+[data-role='modified'] .loaded .rl-addin-slottext::before { content: 'Modified'; }
+.rl-addin-slot.loaded .rl-addin-slottitle { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: var(--rl-t-small); font-weight: 400; line-height: 1.35; }
+.rl-addin-swaprow { display: flex; justify-content: center; }
 .rl-addin-swapbtn { padding: 0 14px; font-size: var(--rl-t-small); color: var(--rl-soft); }
 
 /* one main action, quieter ones beside it */
 .rl-addin-primary { width: 100%; min-height: 48px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 10px; padding: 0 20px; border: 0; border-radius: var(--rl-r-pill); background: var(--rl-ink); color: var(--rl-room); font-size: var(--rl-t-ui); font-weight: 500; }
 .rl-addin-outline { width: 100%; min-height: 44px; box-sizing: border-box; padding: 6px 18px; border: 0; border-radius: var(--rl-r-pill); background: var(--rl-lift); color: var(--rl-ink); font-size: var(--rl-t-ui); font-weight: 500; line-height: 1.25; text-align: center; }
 @media (hover: hover) and (pointer: fine) { .rl-addin-outline:hover:not([disabled]) { opacity: .84; } }
-#addin-compare { margin-top: 6px; }
+/* A file from the computer: the same pill as "Use as Original" on an attachment, close under the sheet it fills.
+ * The keyboard stands on the hidden file field before it, so the pill shows that. */
+.rl-addin-slotfile { display: flex; align-items: center; justify-content: center; font-size: 13.5px; }
+input:focus-visible ~ .rl-addin-slotfile { outline: 2px solid var(--rl-ink); outline-offset: 3px; }
+#addin-compare { margin-top: 12px; }
 
 .rl-addin-progress { display: flex; flex-direction: column; gap: 10px; }
 .rl-addin-progress-text { margin: 4px 0 0; color: var(--rl-soft); }

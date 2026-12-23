@@ -374,6 +374,68 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
     expect(errors).toEqual([]);
   });
 
+  test('mock Outlook Read host: loaded drafts are named sheets of paper, not more of the attachments panel', async ({ page }) => {
+    await stubOfficeCdn(page);
+    const pair = await buildPair(pairById('several-changes'));
+    await page.addInitScript((content) => {
+      const names = ['Example Co - Order Form.docx', 'Example Co - Services Agreement - First Draft.docx', 'Example Co - Services Agreement with Schedules and Data Processing Terms - Second Draft.docx'];
+      (window as any).__REDLINE_MOCK_OFFICE__ = {
+        host: 'outlook',
+        outlookMode: 'read',
+        mailboxItem: {
+          attachments: names.map((name, i) => ({ id: `att-${i}`, name, size: content.length, attachmentType: 'file' })),
+          getAttachmentContentAsync: (_id: string, cb: (r: any) => void) => cb({ status: 'succeeded', value: { content, format: 'base64' } }),
+        },
+      };
+    }, Buffer.from(pair.original).toString('base64'));
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.goto('/addin');
+    await page.getByRole('button', { name: 'Use as Original' }).nth(1).click();
+    await page.getByRole('button', { name: 'Use as Modified' }).nth(2).click();
+    await expect(page.locator('#title-modified')).toHaveAttribute('title', /Schedules and Data Processing Terms - Second Draft\.docx$/);
+    await expect(page.getByRole('button', { name: /^Original\s*Example Co - Services Agreement - First/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Modified\s*Example Co - Services Agreement with/ })).toBeVisible();
+
+    const seen = await page.evaluate(() => {
+      const light = (colour: string): number => {
+        const [r, g, b] = colour.match(/[\d.]+/g)!.slice(0, 3).map((v) => { const c = Number(v) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const ratio = (a: string, b: string): number => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x! + 0.05) / (y! + 0.05); };
+      const panel = getComputedStyle(document.getElementById('outlook-bar')!).backgroundColor;
+      return ['original', 'modified'].map((role) => {
+        const slot = document.getElementById(`pick-${role}`)!;
+        const style = getComputedStyle(slot);
+        return { toPanel: ratio(style.backgroundColor, panel), words: ratio(style.color, style.backgroundColor), fits: slot.scrollWidth <= slot.clientWidth };
+      });
+    });
+    for (const slot of seen) {
+      expect(slot.toPanel).toBeGreaterThan(7);
+      expect(slot.words).toBeGreaterThan(7);
+      expect(slot.fits).toBe(true);
+    }
+
+    // Room to breathe: a sheet's own button stands clear of it, and everything else stands further off.
+    const box = async (id: string): Promise<{ top: number; bottom: number }> => { const b = (await page.locator(id).boundingBox())!; return { top: b.y, bottom: b.y + b.height }; };
+    for (const [role, next] of [['original', '#addin-swap'], ['modified', '#addin-compare']] as const) {
+      const [sheet, button, after] = [await box(`#pick-${role}`), await box(`#browse-${role}`), await box(next)];
+      expect(button.top - sheet.bottom, role).toBeGreaterThanOrEqual(12);
+      expect(after.top - button.bottom, role).toBeGreaterThan(button.top - sheet.bottom);
+    }
+
+    // A file from the computer: a pill like "Use as Original", big enough to press, that shows where the keyboard is.
+    const pill = page.locator('#browse-original');
+    const use = page.getByRole('button', { name: 'Use as Original' }).first();
+    const fill = (node: Element): string => getComputedStyle(node).backgroundColor;
+    expect(await pill.evaluate(fill)).toBe(await use.evaluate(fill));
+    expect((await pill.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(pill).toHaveCSS('outline-style', 'none');
+    await page.locator('#pick-original').focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#addin-original')).toBeFocused();
+    await expect(pill).toHaveCSS('outline-style', 'solid');
+  });
+
   test('mock Outlook Read host auto-loads single attachment into Modified slot', async ({ page }) => {
     const errors = watchErrors(page);
     await stubOfficeCdn(page);
