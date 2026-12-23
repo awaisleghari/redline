@@ -197,4 +197,41 @@ describe('createOutlookHostAdapter', () => {
     const list = await adapter.listEmailAttachments!();
     expect(list).toEqual([{ id: 'r-1', name: 'Signed.pdf', size: 1024, kind: 'pdf', status: 'supported' }]);
   });
+
+  it('opens viewer dialog inline with displayInIframe: true', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = { location: { href: 'https://useredline.dev/addin/' } };
+    let capturedOpts: unknown;
+    try {
+      const adapter = createOutlookHostAdapter(
+        { attachments: [] },
+        {
+          onReady: async () => ({ host: 'Outlook' }),
+          context: {
+            ui: {
+              displayDialogAsync(_url, opts, cb) {
+                capturedOpts = opts;
+                cb({
+                  status: 'succeeded',
+                  value: {
+                    addEventHandler() {},
+                    messageChild() {},
+                    close() {},
+                  },
+                });
+              },
+              messageParent() {},
+            },
+          },
+        },
+        vi.fn(),
+        vi.fn(),
+      );
+
+      await adapter.openDialog('/addin/dialog#session=test-outlook-1');
+      expect(capturedOpts).toEqual({ width: 85, height: 85, displayInIframe: true });
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
 });

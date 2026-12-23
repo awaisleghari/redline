@@ -4,10 +4,12 @@
  * The classes are the add-in's own (.rl-addin-*, .rl-dialog-*), so nothing here reaches the site. */
 @import '../app/styles/base.css';
 
-.rl-addin-body { margin: 0; background: var(--rl-room); color: var(--rl-ink); font-size: var(--rl-t-ui); line-height: 1.45; }
+/* Office.js injects white-background prompts directly into <body>, outside .rl-addin-shell,
+ * so keep dark ink on the body and set the room's light ink on the shells. */
+.rl-addin-body { margin: 0; background: var(--rl-room); color: var(--rl-type); font-size: var(--rl-t-ui); line-height: 1.45; }
 
 /* ---------- the task pane ---------- */
-.rl-addin-shell { min-height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; padding: 10px 14px 14px; }
+.rl-addin-shell { min-height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; padding: 10px 14px 14px; color: var(--rl-ink); }
 .rl-addin-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rl-addin-header .rl-home img { height: 24px; }
 .rl-addin-header-right { display: flex; align-items: center; gap: 2px; min-width: 0; }
