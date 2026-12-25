@@ -53,3 +53,15 @@ rmSync(pdfWasmTarget, { recursive: true, force: true });
 mkdirSync(pdfWasmTarget, { recursive: true });
 cpSync(pdfWasmSource, join(pdfWasmTarget, 'pdf_compare_wasm_bg.wasm'));
 console.log('copy-wasm: Rust PDF core WASM copied to public/pdf-wasm');
+
+const docxWasmSource = join(root, 'src', 'producer', 'docx-wasm', 'docx_compare_wasm_bg.wasm');
+const docxWasmTarget = join(root, 'public', 'docx-wasm');
+if (!existsSync(docxWasmSource)) {
+  console.error(`copy-wasm: ${docxWasmSource} not found. Run "npm run build:docx-wasm" first.`);
+  process.exit(1);
+}
+rmSync(docxWasmTarget, { recursive: true, force: true });
+mkdirSync(docxWasmTarget, { recursive: true });
+cpSync(docxWasmSource, join(docxWasmTarget, 'docx_compare_wasm_bg.wasm'));
+console.log('copy-wasm: Rust Word core WASM copied to public/docx-wasm');
+

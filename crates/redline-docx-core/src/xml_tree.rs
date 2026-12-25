@@ -209,12 +209,16 @@ fn push_node(stack: &mut [XmlElement], root: &mut Option<XmlElement>, node: XmlN
 
 fn start_to_element(e: &quick_xml::events::BytesStart<'_>) -> Result<XmlElement, String> {
     let tag = std::str::from_utf8(e.name().as_ref()).map_err(|err| err.to_string())?.to_string();
-    let mut attrs = Vec::new();
+    let mut attrs: Vec<(String, String)> = Vec::new();
     for a in e.attributes().with_checks(false) {
         let a = a.map_err(|err| err.to_string())?;
         let key = std::str::from_utf8(a.key.as_ref()).map_err(|err| err.to_string())?.to_string();
         let val = a.unescape_value().map_err(|err| err.to_string())?.into_owned();
-        attrs.push((key, val));
+        if let Some(existing) = attrs.iter_mut().find(|(k, _)| k == &key) {
+            existing.1 = val;
+        } else {
+            attrs.push((key, val));
+        }
     }
     Ok(XmlElement {
         tag,
@@ -492,15 +496,26 @@ impl XmlElement {
 
     pub fn word_text(&self) -> String {
         let mut out = String::new();
-        self.collect_word_text(&mut out);
+        self.collect_word_text(&mut out, false);
         out
     }
 
-    fn collect_word_text(&self, out: &mut String) {
+    fn collect_word_text(&self, out: &mut String, inherited_preserve: bool) {
         let l = self.local();
         let wp = self.prefix() == "w" || self.prefix().is_empty();
+        let preserve = match self.get_attr("xml:space") {
+            Some("preserve") => true,
+            Some("default") => false,
+            _ => inherited_preserve,
+        };
         if wp && (l == "t" || l == "delText") {
-            self.collect_text(out);
+            let mut txt = String::new();
+            self.collect_text(&mut txt);
+            if preserve {
+                out.push_str(&txt);
+            } else {
+                out.push_str(trim_xml_ws(&txt));
+            }
             return;
         }
         if wp && l == "tab" {
@@ -515,9 +530,13 @@ impl XmlElement {
             return;
         }
         for c in self.child_elements() {
-            c.collect_word_text(out);
+            c.collect_word_text(out, preserve);
         }
     }
+}
+
+pub fn trim_xml_ws(s: &str) -> &str {
+    s.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
 }
 
 fn is_text_carrier(ns: Option<&str>, local: &str) -> bool {
@@ -567,8 +586,7 @@ fn normalize_space_rec(
 
     if carrier {
         let txt = el.text_content();
-        let should_preserve = effective_preserve || needs_xml_space_preserve(&txt);
-        if should_preserve {
+        if effective_preserve {
             if own_space.as_deref() != Some("preserve") {
                 if let Some(k) = own_key {
                     el.set_attr(k, "preserve");
@@ -577,9 +595,19 @@ fn normalize_space_rec(
                 }
                 *changed = true;
             }
-        } else if let Some(k) = own_key {
-            el.remove_attr(&k);
-            *changed = true;
+        } else {
+            // Source element did NOT specify xml:space="preserve": Word drops leading/trailing XML whitespace.
+            if is_word_ns(ns) && matches!(local, "t" | "delText") {
+                let trimmed = trim_xml_ws(&txt);
+                if trimmed.len() != txt.len() {
+                    el.set_text_content(trimmed);
+                    *changed = true;
+                }
+            }
+            if let Some(k) = own_key {
+                el.remove_attr(&k);
+                *changed = true;
+            }
         }
         return;
     }
@@ -600,6 +628,222 @@ pub fn set_text_xml_space(el: &mut XmlElement, text: &str) {
         el.set_attr("xml:space", "preserve");
     } else {
         el.remove_attr("xml:space");
+    }
+}
+
+/// Extract declared `prefix -> uri` bindings on a single element (`""` for default `xmlns`).
+pub fn element_ns_map(el: &XmlElement) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for (k, v) in &el.attrs {
+        if k == "xmlns" {
+            map.insert(String::new(), v.clone());
+        } else if let Some(prefix) = k.strip_prefix("xmlns:") {
+            map.insert(prefix.to_string(), v.clone());
+        }
+    }
+    map
+}
+
+fn is_word_extension_prefix(prefix: &str) -> bool {
+    matches!(
+        prefix,
+        "w14"
+            | "w15"
+            | "w16"
+            | "w16se"
+            | "w16cid"
+            | "w16cex"
+            | "w16sdtdh"
+            | "w16du"
+            | "wp14"
+            | "wps"
+            | "wpg"
+            | "wpc"
+            | "wpi"
+            | "cx"
+            | "cx1"
+            | "cx2"
+            | "cx3"
+            | "cx4"
+            | "cx5"
+            | "cx6"
+            | "cx7"
+            | "cx8"
+            | "aink"
+            | "am3d"
+    )
+}
+
+/// Remap any namespace prefix used inside `el` (when copied from `orig_root`) whose URI
+/// conflicts with a different URI bound to the same prefix on `target_root`.
+pub fn remap_conflicting_prefixes(
+    el: &mut XmlElement,
+    orig_ns: &HashMap<String, String>,
+    target_root: &mut XmlElement,
+) {
+    let target_ns = element_ns_map(target_root);
+    let mut renames: HashMap<String, String> = HashMap::new();
+    for (prefix, orig_uri) in orig_ns {
+        if prefix.is_empty() || prefix == "xml" {
+            continue;
+        }
+        if let Some(target_uri) = target_ns.get(prefix) {
+            if target_uri != orig_uri {
+                let mut n = 1usize;
+                let fresh = loop {
+                    let cand = format!("{prefix}_o{n}");
+                    if !target_ns.contains_key(&cand) && !renames.values().any(|v| v == &cand) {
+                        break cand;
+                    }
+                    n += 1;
+                };
+                renames.insert(prefix.clone(), fresh);
+            }
+        }
+    }
+    if renames.is_empty() {
+        return;
+    }
+    let mut used_renames = std::collections::HashSet::new();
+    apply_prefix_renames(el, &renames, &mut used_renames);
+    for old_p in used_renames {
+        let new_p = &renames[&old_p];
+        let uri = &orig_ns[&old_p];
+        target_root.set_attr(format!("xmlns:{new_p}"), uri);
+    }
+}
+
+fn apply_prefix_renames(
+    el: &mut XmlElement,
+    renames: &HashMap<String, String>,
+    used: &mut std::collections::HashSet<String>,
+) {
+    if let Some((p, local)) = el.tag.split_once(':') {
+        if let Some(np) = renames.get(p) {
+            used.insert(p.to_string());
+            el.tag = format!("{np}:{local}");
+        }
+    }
+    for (k, _) in &mut el.attrs {
+        if k.starts_with("xmlns") {
+            continue;
+        }
+        if let Some((p, local)) = k.split_once(':') {
+            if let Some(np) = renames.get(p) {
+                used.insert(p.to_string());
+                *k = format!("{np}:{local}");
+            }
+        }
+    }
+    for child in el.child_elements_mut() {
+        apply_prefix_renames(child, renames, used);
+    }
+}
+
+/// Ensure every namespace prefix used anywhere inside `target_root` (e.g. `w14:paraId`
+/// copied from `original`) is declared on `target_root`, and extend `mc:Ignorable` accordingly.
+pub fn carry_over_namespaces(orig_root: &XmlElement, target_root: &mut XmlElement) {
+    let orig_ns = element_ns_map(orig_root);
+    let mut target_ns = element_ns_map(target_root);
+    let mut missing: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let scope = NsScope::new();
+    collect_unbound_prefixes(target_root, &scope, &mut missing);
+
+    let mut added: Vec<String> = Vec::new();
+    for prefix in missing {
+        if prefix.is_empty() || prefix == "xml" || prefix == "xmlns" {
+            continue;
+        }
+        if target_ns.contains_key(&prefix) {
+            continue;
+        }
+        if let Some(uri) = orig_ns.get(&prefix) {
+            target_root.set_attr(format!("xmlns:{prefix}"), uri);
+            target_ns.insert(prefix.clone(), uri.clone());
+            added.push(prefix);
+        }
+    }
+
+    // Collect mc:Ignorable tokens from orig_root plus any added Word extension prefixes.
+    let mut mc_prefix = target_ns
+        .iter()
+        .find(|(_, uri)| uri.as_str() == MC_NS)
+        .map(|(p, _)| p.clone());
+    let orig_mc_prefix = orig_ns
+        .iter()
+        .find(|(_, uri)| uri.as_str() == MC_NS)
+        .map(|(p, _)| p.clone());
+
+    let mut desired_ignorable: Vec<String> = Vec::new();
+    if let Some(ref omp) = orig_mc_prefix {
+        let attr_name = if omp.is_empty() {
+            "Ignorable".to_string()
+        } else {
+            format!("{omp}:Ignorable")
+        };
+        if let Some(val) = orig_root.get_attr(&attr_name) {
+            for tok in val.split_whitespace() {
+                if target_ns.contains_key(tok) && !desired_ignorable.iter().any(|x| x == tok) {
+                    desired_ignorable.push(tok.to_string());
+                }
+            }
+        }
+    }
+    for p in &added {
+        if is_word_extension_prefix(p) && !desired_ignorable.iter().any(|x| x == p) {
+            desired_ignorable.push(p.clone());
+        }
+    }
+
+    if !desired_ignorable.is_empty() {
+        let mp = match mc_prefix.take() {
+            Some(p) if !p.is_empty() => p,
+            _ => {
+                target_root.set_attr("xmlns:mc", MC_NS);
+                "mc".to_string()
+            }
+        };
+        let ign_attr = format!("{mp}:Ignorable");
+        let mut tokens: Vec<String> = target_root
+            .get_attr(&ign_attr)
+            .map(|s| s.split_whitespace().map(String::from).collect())
+            .unwrap_or_default();
+        let mut changed = false;
+        for tok in desired_ignorable {
+            if !tokens.iter().any(|x| x == &tok) {
+                tokens.push(tok);
+                changed = true;
+            }
+        }
+        if changed || target_root.get_attr(&ign_attr).is_none() {
+            target_root.set_attr(ign_attr, tokens.join(" "));
+        }
+    }
+}
+
+fn collect_unbound_prefixes(
+    el: &XmlElement,
+    parent_scope: &NsScope,
+    missing: &mut std::collections::BTreeSet<String>,
+) {
+    let scope = parent_scope.push_element(el);
+    if let Some((p, _)) = el.tag.split_once(':') {
+        if p != "xml" && !scope.bindings.contains_key(p) {
+            missing.insert(p.to_string());
+        }
+    }
+    for (k, _) in &el.attrs {
+        if k == "xmlns" || k.starts_with("xmlns:") {
+            continue;
+        }
+        if let Some((p, _)) = k.split_once(':') {
+            if p != "xml" && !scope.bindings.contains_key(p) {
+                missing.insert(p.to_string());
+            }
+        }
+    }
+    for child in el.child_elements() {
+        collect_unbound_prefixes(child, &scope, missing);
     }
 }
 
@@ -771,6 +1015,34 @@ pub fn insert_para_rpr_child(rpr: &mut XmlElement, child: XmlElement) {
     insert_by_rank(rpr, child, |n| rpr_rank(n, true));
 }
 
+fn tcpr_rank(local: &str) -> u16 {
+    match local {
+        "cnfStyle" => 10,
+        "tcW" => 20,
+        "gridSpan" => 30,
+        "hMerge" => 40,
+        "vMerge" => 50,
+        "tcBorders" => 60,
+        "shd" => 70,
+        "noWrap" => 80,
+        "tcMar" => 90,
+        "textDirection" => 100,
+        "tcFitText" => 110,
+        "vAlign" => 120,
+        "hideMark" => 130,
+        "headers" => 140,
+        "cellIns" => 150,
+        "cellDel" => 160,
+        "cellMerge" => 170,
+        "tcPrChange" => 180,
+        _ => 145,
+    }
+}
+
+pub fn insert_tcpr_child(tcpr: &mut XmlElement, child: XmlElement) {
+    insert_by_rank(tcpr, child, tcpr_rank);
+}
+
 pub fn insert_trpr_child(trpr: &mut XmlElement, child: XmlElement) {
     insert_by_rank(trpr, child, trpr_rank);
 }
@@ -855,6 +1127,18 @@ mod tests {
         assert_eq!(
             mark.child_elements().map(|e| e.local()).collect::<Vec<_>>(),
             vec!["del", "b", "rPrChange"]
+        );
+
+        let mut tcpr = XmlElement::w("w", "tcPr");
+        insert_tcpr_child(&mut tcpr, XmlElement::w("w", "tcPrChange"));
+        insert_tcpr_child(&mut tcpr, XmlElement::w("w", "cellMerge"));
+        insert_tcpr_child(&mut tcpr, XmlElement::w("w", "cellDel"));
+        insert_tcpr_child(&mut tcpr, XmlElement::w("w", "cellIns"));
+        insert_tcpr_child(&mut tcpr, XmlElement::w("w", "vMerge"));
+        insert_tcpr_child(&mut tcpr, XmlElement::w("w", "tcW"));
+        assert_eq!(
+            tcpr.child_elements().map(|e| e.local()).collect::<Vec<_>>(),
+            vec!["tcW", "vMerge", "cellIns", "cellDel", "cellMerge", "tcPrChange"]
         );
     }
 }

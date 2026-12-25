@@ -137,6 +137,70 @@ describe('compare flow', () => {
     expect(result.tracked.file).toEqual(bytes('tracked'));
     expect(result.staticRedline.file).toEqual(bytes('static'));
   });
+
+  it('does not call fallbackProduce when primary passes both checks, and reports usedFallback: false', async () => {
+    let fallbackCalled = false;
+    const result = await run({
+      fallbackProduce: async () => {
+        fallbackCalled = true;
+        return { trackedChanges: bytes('fallback'), engineMs: 9 };
+      },
+    });
+    expect(fallbackCalled).toBe(false);
+    expect(result.usedFallback).toBe(false);
+    expect(result.tracked.file).toEqual(bytes('tracked'));
+  });
+
+  it('falls back and releases with usedFallback: true when primary throws and fallback passes the Checker', async () => {
+    const result = await run({
+      produce: async () => {
+        throw new Error('rust panic');
+      },
+      fallbackProduce: async () => ({ trackedChanges: bytes('fallback'), engineMs: 12 }),
+    });
+    expect(result.usedFallback).toBe(true);
+    expect(result.tracked.file).toEqual(bytes('fallback'));
+    expect(result.staticRedline.file).toEqual(bytes('static'));
+    expect(result.engineMs).toBe(12);
+  });
+
+  it('falls back when primary fails the Checker, and releases fallback only if it passes the Checker', async () => {
+    const result = await run({
+      fallbackProduce: async () => ({ trackedChanges: bytes('fallback'), engineMs: 15 }),
+      checkTracked: async ({ output }) =>
+        new TextDecoder().decode(output) === 'fallback'
+          ? report('tracked-changes')
+          : report('tracked-changes', ['structure']),
+    });
+    expect(result.usedFallback).toBe(true);
+    expect(result.tracked.file).toEqual(bytes('fallback'));
+    expect(result.staticRedline.file).toEqual(bytes('static'));
+  });
+
+  it('withholds outputs when both primary and fallback fail the Checker', async () => {
+    const result = await run({
+      fallbackProduce: async () => ({ trackedChanges: bytes('fallback'), engineMs: 15 }),
+      checkTracked: async () => report('tracked-changes', ['structure']),
+    });
+    expect(result.usedFallback).toBe(false);
+    expect(result.tracked.file).toBeUndefined();
+    expect(result.tracked.report.passed).toBe(false);
+  });
+
+  it('never releases fallback output without passing the Checker when primary threw', async () => {
+    const result = await run({
+      produce: async () => {
+        throw new Error('wasm trap');
+      },
+      fallbackProduce: async () => ({ trackedChanges: bytes('fallback'), engineMs: 15 }),
+      checkTracked: async () => report('tracked-changes', ['structure']),
+      checkStatic: async () => report('static-redline', ['cover-page']),
+    });
+    expect(result.usedFallback).toBe(true);
+    expect(result.tracked.file).toBeUndefined();
+    expect(result.staticRedline.file).toBeUndefined();
+    expect(result.counts).toBeUndefined();
+  });
 });
 
 describe('PDF flow', () => {

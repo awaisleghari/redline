@@ -16,10 +16,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { DOMParser } from '@xmldom/xmldom';
 import { initialize } from 'docxodus/core';
 import { checkStaticRedline, checkTrackedChanges } from '../src/checker';
 import { unzip, zip } from '../src/common/zip';
-import initDocxWasm, { compare_docx, roundtrip_docx } from '../src/producer/docx-wasm/docx_compare_wasm.js';
+import initDocxWasm, {
+  accept_tracked_changes,
+  compare_docx,
+  roundtrip_docx,
+} from '../src/producer/docx-wasm/docx_compare_wasm.js';
 import { makeStaticRedline } from '../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../src/producer/produce';
 import { buildLargeContract } from '../tests/fixtures/large';
@@ -33,6 +38,246 @@ import {
 } from '../tests/fixtures/real-world';
 import { markedIn, trueDifference } from './corpus/measure';
 import { mutate } from './corpus/mutate';
+
+const AUDIT_TAGS = [
+  'sdt',
+  'bookmarkStart',
+  'hyperlink',
+  'fldChar',
+  'fldSimple',
+  'drawing',
+  'pict',
+  'footnoteReference',
+  'endnoteReference',
+  'sectPr',
+  'tbl',
+  'tr',
+  'tc',
+] as const;
+
+async function countContentTags(docx: Uint8Array): Promise<Record<string, number>> {
+  const files = await unzip(docx);
+  const decoder = new TextDecoder();
+  const counts: Record<string, number> = Object.fromEntries(AUDIT_TAGS.map((t) => [t, 0]));
+  for (const [name, bytes] of files) {
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)) continue;
+    const doc = new DOMParser().parseFromString(decoder.decode(bytes), 'application/xml');
+    for (const tag of AUDIT_TAGS) {
+      counts[tag] = (counts[tag] ?? 0) + doc.getElementsByTagNameNS('*', tag).length;
+    }
+  }
+  return counts;
+}
+
+const CHANGE_RECORDS = new Set([
+  'rPrChange',
+  'pPrChange',
+  'sectPrChange',
+  'tblPrChange',
+  'tblPrExChange',
+  'tcPrChange',
+  'trPrChange',
+  'tblGridChange',
+  'numberingChange',
+]);
+const RANGE_MARKERS = new Set([
+  'moveFromRangeStart',
+  'moveFromRangeEnd',
+  'moveToRangeStart',
+  'moveToRangeEnd',
+  'customXmlInsRangeStart',
+  'customXmlInsRangeEnd',
+  'customXmlDelRangeStart',
+  'customXmlDelRangeEnd',
+  'customXmlMoveFromRangeStart',
+  'customXmlMoveFromRangeEnd',
+  'customXmlMoveToRangeStart',
+  'customXmlMoveToRangeEnd',
+]);
+const FLAG_PARENTS = new Set(['rPr', 'trPr', 'tcPr', 'numPr', 'tblPrEx']);
+
+type DomNode = NonNullable<ReturnType<DOMParser['parseFromString']>['documentElement']>;
+
+function localNameOf(node: { localName?: string | null; nodeName: string }): string {
+  return node.localName ?? node.nodeName.split(':').pop() ?? node.nodeName;
+}
+
+function hasPropFlag(el: DomNode, propName: string, flagName: string): boolean {
+  for (let i = 0; i < el.childNodes.length; i++) {
+    const child = el.childNodes[i]!;
+    if (child.nodeType !== 1 || localNameOf(child) !== propName) continue;
+    for (let j = 0; j < child.childNodes.length; j++) {
+      const flag = child.childNodes[j]!;
+      if (flag.nodeType === 1 && localNameOf(flag) === flagName) return true;
+    }
+  }
+  return false;
+}
+
+function countRejectedTagsInDoc(xml: string): Record<string, number> {
+  const counts: Record<string, number> = Object.fromEntries(AUDIT_TAGS.map((t) => [t, 0]));
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const root = doc.documentElement;
+  if (!root) return counts;
+
+  const isWord = (n: { nodeType: number; namespaceURI?: string | null }): boolean =>
+    n.nodeType === 1 &&
+    (!n.namespaceURI ||
+      n.namespaceURI === 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' ||
+      n.namespaceURI === 'http://purl.oclc.org/ooxml/wordprocessingml/main');
+
+  function cleanAndCount(node: DomNode, parentLocal: string, isDeletedCtx: boolean): void {
+    const children: DomNode[] = [];
+    for (let i = 0; i < node.childNodes.length; i++) {
+      const c = node.childNodes[i]!;
+      if (c.nodeType === 1) children.push(c as unknown as DomNode);
+    }
+
+    // Track pPr/sectPr replacements on reject via pPrChange/pPr
+    let pprReplacedByChange: DomNode | null = null;
+    let sectReplacedByChange: DomNode | null = null;
+    if (parentLocal === 'p' && localNameOf(node) === 'pPr') {
+      for (const c of children) {
+        if (isWord(c) && localNameOf(c) === 'pPrChange') {
+          for (let j = 0; j < c.childNodes.length; j++) {
+            const sub = c.childNodes[j]!;
+            if (sub.nodeType === 1 && localNameOf(sub) === 'pPr') {
+              pprReplacedByChange = sub as unknown as DomNode;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (localNameOf(node) === 'sectPr') {
+      for (const c of children) {
+        if (isWord(c) && localNameOf(c) === 'sectPrChange') {
+          for (let j = 0; j < c.childNodes.length; j++) {
+            const sub = c.childNodes[j]!;
+            if (sub.nodeType === 1 && localNameOf(sub) === 'sectPr') {
+              sectReplacedByChange = sub as unknown as DomNode;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (pprReplacedByChange) {
+      cleanAndCount(pprReplacedByChange, 'p', isDeletedCtx);
+      return;
+    }
+    if (sectReplacedByChange) {
+      cleanAndCount(sectReplacedByChange, parentLocal, isDeletedCtx);
+      return;
+    }
+
+    const curLocal = localNameOf(node);
+    const inFlagParent = FLAG_PARENTS.has(curLocal);
+
+    const hasKeptRowInElement = (el: DomNode): boolean => {
+      for (let r = 0; r < el.childNodes.length; r++) {
+        const rn = el.childNodes[r]!;
+        if (rn.nodeType !== 1) continue;
+        const re = rn as unknown as DomNode;
+        const rl = localNameOf(re);
+        if (rl === 'tr' && !hasPropFlag(re, 'trPr', 'ins')) return true;
+        if ((rl === 'sdt' || rl === 'sdtContent') && hasKeptRowInElement(re)) return true;
+      }
+      return false;
+    };
+
+    const isInsertedParaMark = (p: DomNode): boolean => {
+      for (let r = 0; r < p.childNodes.length; r++) {
+        const ppr = p.childNodes[r]!;
+        if (ppr.nodeType !== 1 || localNameOf(ppr) !== 'pPr') continue;
+        if (hasPropFlag(ppr as unknown as DomNode, 'rPr', 'ins')) return true;
+        if (hasPropFlag(ppr as unknown as DomNode, 'rPr', 'moveTo')) return true;
+      }
+      return false;
+    };
+
+    const skipSectInChildPPr = curLocal === 'pPr' && parentLocal === 'p' && node.parentNode !== null && isInsertedParaMark(node.parentNode as unknown as DomNode);
+
+    for (const child of children) {
+      const cl = localNameOf(child);
+      if (isWord(child)) {
+        if (CHANGE_RECORDS.has(cl) || RANGE_MARKERS.has(cl)) continue;
+        if (cl === 'tr' && hasPropFlag(child, 'trPr', 'ins')) continue;
+        if (cl === 'tc' && hasPropFlag(child, 'tcPr', 'cellIns')) continue;
+        if (cl === 'tbl' && !hasKeptRowInElement(child)) continue;
+        if (cl === 'sectPr' && skipSectInChildPPr) continue;
+        if (cl === 'ins' || cl === 'moveTo') {
+          if (inFlagParent) continue;
+          continue; // Reject removes inserted/moved-to wrapper and its content.
+        }
+        if (cl === 'del' || cl === 'moveFrom') {
+          if (inFlagParent) continue;
+          cleanAndCount(child, curLocal, true);
+          continue;
+        }
+        if (cl === 'cellDel' || cl === 'cellMerge') continue;
+      }
+
+      if (cl === 'hyperlink' && child.childNodes.length > 0) {
+        const subCounts = countRejectedSubtreeContent(child, isDeletedCtx);
+        if (subCounts.keptAny) {
+          counts.hyperlink = (counts.hyperlink ?? 0) + 1;
+          for (const tag of AUDIT_TAGS) counts[tag] = (counts[tag] ?? 0) + (subCounts.tags[tag] ?? 0);
+        }
+        continue;
+      }
+
+      if ((AUDIT_TAGS as readonly string[]).includes(cl)) {
+        counts[cl] = (counts[cl] ?? 0) + 1;
+      }
+      cleanAndCount(child, cl, isDeletedCtx);
+    }
+  }
+
+  function countRejectedSubtreeContent(el: DomNode, isDeletedCtx: boolean): { keptAny: boolean; tags: Record<string, number> } {
+    const tags: Record<string, number> = Object.fromEntries(AUDIT_TAGS.map((t) => [t, 0]));
+    let keptAny = false;
+    function walk(n: DomNode, delCtx: boolean): void {
+      const nl = localNameOf(n);
+      for (let i = 0; i < n.childNodes.length; i++) {
+        const c = n.childNodes[i]!;
+        if (c.nodeType !== 1) continue;
+        const ce = c as unknown as DomNode;
+        const cl = localNameOf(ce);
+        if (isWord(ce)) {
+          if (CHANGE_RECORDS.has(cl) || RANGE_MARKERS.has(cl)) continue;
+          if (cl === 'ins' || cl === 'moveTo') continue;
+          if (cl === 'del' || cl === 'moveFrom') {
+            walk(ce, true);
+            continue;
+          }
+        }
+        keptAny = true;
+        if ((AUDIT_TAGS as readonly string[]).includes(cl)) tags[cl] = (tags[cl] ?? 0) + 1;
+        walk(ce, delCtx || nl === 'del');
+      }
+    }
+    walk(el, isDeletedCtx);
+    return { keptAny, tags };
+  }
+
+  cleanAndCount(root, '', false);
+  return counts;
+}
+
+async function countRejectedContentTags(docx: Uint8Array): Promise<Record<string, number>> {
+  const files = await unzip(docx);
+  const decoder = new TextDecoder();
+  const counts: Record<string, number> = Object.fromEntries(AUDIT_TAGS.map((t) => [t, 0]));
+  for (const [name, bytes] of files) {
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)) continue;
+    const partCounts = countRejectedTagsInDoc(decoder.decode(bytes));
+    for (const tag of AUDIT_TAGS) {
+      counts[tag] = (counts[tag] ?? 0) + (partCounts[tag] ?? 0);
+    }
+  }
+  return counts;
+}
 
 const COVER = {
   originalName: 'original.docx',
@@ -163,6 +408,8 @@ try {
 
   const docxodusStats = emptyStats();
   const rustStats = emptyStats();
+  const auditMismatches: string[] = [];
+  const rejectAuditMismatches: string[] = [];
   let schemaFiles = 0;
 
   for (const item of cases) {
@@ -221,6 +468,22 @@ try {
       if (tr.passed) rustStats.trackedPass++;
       else rustStats.errors.push(`rust/${item.id}/tracked: ${tr.checks.find((c) => !c.passed)?.failure?.message}`);
 
+      // Content-count audit: accepted output counts vs modified counts, rejected output counts vs original counts.
+      const expectedAcc = await countContentTags(accept_tracked_changes(item.modified));
+      const actualAcc = await countContentTags(accept_tracked_changes(rTracked));
+      for (const tag of AUDIT_TAGS) {
+        if (actualAcc[tag] !== expectedAcc[tag]) {
+          auditMismatches.push(`${item.id}/accept/${tag}: got ${actualAcc[tag]}, expected ${expectedAcc[tag]}`);
+        }
+      }
+      const expectedRej = await countContentTags(accept_tracked_changes(item.original));
+      const actualRej = await countRejectedContentTags(rTracked);
+      for (const tag of AUDIT_TAGS) {
+        if (actualRej[tag] !== expectedRej[tag]) {
+          rejectAuditMismatches.push(`${item.id}/reject/${tag}: got ${actualRej[tag]}, expected ${expectedRej[tag]}`);
+        }
+      }
+
       const rs = await makeStaticRedline(rTracked, item.original, COVER);
       writeFileSync(join(schemaDir, `${item.id}.output-static.docx`), rs.docx);
       schemaFiles++;
@@ -276,6 +539,8 @@ try {
   console.log(`| Tracked-Changes Checker pass   | ${docxodusStats.trackedPass}/${cases.length}                    | ${rustStats.trackedPass}/${cases.length}                    |`);
   console.log(`| Static Redline Checker pass    | ${docxodusStats.staticPass}/${cases.length}                    | ${rustStats.staticPass}/${cases.length}                    |`);
   console.log(`| Open XML SDK schema valid      | (baseline npm test:schema) | ${schemaFiles - invalidRust.length}/${schemaFiles} (${invalidRust.length} invalid)      |`);
+  console.log(`| Content-count audit (accept)   | n/a                     | ${auditMismatches.length === 0 ? '0 mismatches' : `${auditMismatches.length} mismatches`} |`);
+  console.log(`| Content-count audit (reject)   | n/a                     | ${rejectAuditMismatches.length === 0 ? '0 mismatches' : `${rejectAuditMismatches.length} mismatches`} |`);
   console.log(`| Over-marking ratio (marked/true)| ${ratio(docxodusStats)}x (${docxodusStats.markedWords}/${docxodusStats.trueWords})    | ${ratio(rustStats)}x (${rustStats.markedWords}/${rustStats.trueWords})     |`);
   console.log(`| Total compare time             | ${docxodusStats.totalMs.toFixed(0)} ms                 | ${rustStats.totalMs.toFixed(0)} ms (${speedup}x faster)    |`);
   console.log(`| 100-page contract compare time | ${docxodusStats.largeMs.toFixed(0)} ms                 | ${rustStats.largeMs.toFixed(0)} ms (${largeSpeedup}x faster)    |`);
@@ -289,11 +554,17 @@ try {
   if (rustStats.errors.length > 0) {
     console.log('\nRust failures:\n' + rustStats.errors.map((e) => `  - ${e}`).join('\n'));
   }
+  if (auditMismatches.length > 0) {
+    console.log('\nContent-count audit mismatches (accept):\n' + auditMismatches.map((e) => `  - ${e}`).join('\n'));
+  }
+  if (rejectAuditMismatches.length > 0) {
+    console.log('\nContent-count audit mismatches (reject):\n' + rejectAuditMismatches.map((e) => `  - ${e}`).join('\n'));
+  }
   if (invalidRust.length > 0) {
     console.log('\nOpen XML SDK invalid Rust files:\n' + invalidRust.map((e) => `  - ${e}`).join('\n'));
     console.log(run.stdout);
   }
-  if (rustStats.errors.length > 0 || invalidRust.length > 0) {
+  if (rustStats.errors.length > 0 || invalidRust.length > 0 || auditMismatches.length > 0 || rejectAuditMismatches.length > 0) {
     process.exitCode = 1;
   }
 } finally {

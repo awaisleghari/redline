@@ -370,3 +370,65 @@ describe('redline-docx-core real-world regressions & Pillar 3 improvements', () 
     await checkBoth(origWithTracked, modWithTracked, 'tracked-in-both', 'both');
   });
 });
+
+const AUDIT_TAGS = [
+  'sdt',
+  'bookmarkStart',
+  'hyperlink',
+  'fldChar',
+  'fldSimple',
+  'drawing',
+  'pict',
+  'footnoteReference',
+  'endnoteReference',
+  'sectPr',
+  'tbl',
+  'tr',
+  'tc',
+] as const;
+
+const TRACKED_MARK_RE = /<w:(ins|del|moveFrom|moveTo|rPrChange|pPrChange|sectPrChange|tblPrChange|trPrChange|tcPrChange)\b/g;
+
+async function countContentTags(docx: Uint8Array): Promise<Record<string, number>> {
+  const files = await unzip(docx);
+  const decoder = new TextDecoder();
+  const counts: Record<string, number> = Object.fromEntries(AUDIT_TAGS.map((t) => [t, 0]));
+  for (const [name, bytes] of files) {
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)) continue;
+    const xml = decoder.decode(bytes);
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    for (const tag of AUDIT_TAGS) {
+      counts[tag] = (counts[tag] ?? 0) + doc.getElementsByTagNameNS('*', tag).length;
+    }
+  }
+  return counts;
+}
+
+describe('redline-docx-core permanent self-comparison & content-count audit', () => {
+  const allSelfFixtures = [
+    ...ALL_PAIR_SPECS.map((s) => ({ id: s.id, build: () => buildPair(s) })),
+    ...CHECK_ONLY_PAIRS.map((s) => ({ id: s.id, build: () => buildPair(pairById(s.id)) })),
+  ];
+
+  it.each(allSelfFixtures)('$id compared with itself: zero marks, Checker pass, identical counts', async ({ id, build }) => {
+    const { original } = await build();
+    const out = compare_docx(original, original, COMPARE_OPTS);
+    const files = await unzip(out);
+    const decoder = new TextDecoder();
+    for (const [name, bytes] of files) {
+      if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)) continue;
+      const xml = decoder.decode(bytes);
+      expect(xml.match(TRACKED_MARK_RE) ?? [], `${id}/${name} tracked marks`).toEqual([]);
+    }
+    const trackedReport = await checkTrackedChanges({ original, modified: original, output: out });
+    expect(trackedReport.checks.filter((c) => !c.passed), `${id} self tracked`).toEqual([]);
+    const staticResult = await makeStaticRedline(out, original, COVER);
+    const staticReport = await checkStaticRedline({ original, modified: original, output: staticResult.docx, ...COVER });
+    expect(staticReport.checks.filter((c) => !c.passed), `${id} self static`).toEqual([]);
+
+    const before = await countContentTags(accept_tracked_changes(original));
+    const after = await countContentTags(out);
+    expect(after, `${id} content counts`).toEqual(before);
+  });
+});
+

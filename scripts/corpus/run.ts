@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { initialize } from 'docxodus/core';
 import { checkStaticRedline, checkTrackedChanges } from '../../src/checker';
 import { acceptTrackedChanges, hasTrackedChanges } from '../../src/producer/accept-changes';
+import initDocxWasm, { compare_docx } from '../../src/producer/docx-wasm/docx_compare_wasm.js';
 import { makeStaticRedline } from '../../src/producer/make-static-redline';
 import { produceTrackedChanges } from '../../src/producer/produce';
 import { markedIn, trueDifference } from './measure';
@@ -32,7 +33,16 @@ import { mutate } from './mutate';
 
 const [folder, resultsPath, only] = process.argv.slice(2);
 if (!folder || !resultsPath) throw new Error('usage: run.ts <folder> <results.jsonl> [only]');
+const ENGINE = process.env.ENGINE ?? 'docxodus';
+if (!['rust', 'docxodus'].includes(ENGINE)) throw new Error(`unknown ENGINE ${ENGINE}`);
 await initialize();
+if (ENGINE === 'rust') {
+  const wasmPath = join(process.cwd(), 'src', 'producer', 'docx-wasm', 'docx_compare_wasm_bg.wasm');
+  await initDocxWasm({ module_or_path: readFileSync(wasmPath) });
+}
+const RUST_OPTS = JSON.stringify({ date: '2026-11-24T12:00:00Z' });
+const runEngine = async (a: Uint8Array, b: Uint8Array): Promise<Uint8Array> =>
+  ENGINE === 'rust' ? compare_docx(a, b, RUST_OPTS) : produceTrackedChanges(a, b);
 const COVER = { originalName: 'original.docx', modifiedName: 'modified.docx', comparedAt: '24 November 2026 at 12:00 (UTC+00:00)' };
 const done = new Set(existsSync(resultsPath) ? readFileSync(resultsPath, 'utf8').split('\n').filter(Boolean).map((line) => (JSON.parse(line) as { file: string }).file) : []);
 const seedOf = (name: string): number => [...name].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 7);
@@ -74,7 +84,7 @@ async function uploadsFor(published: Uint8Array, seed: number): Promise<{ origin
 
 for (const file of readdirSync(folder).filter((name) => name.toLowerCase().endsWith('.docx')).sort()) {
   if (done.has(file) || (only && !file.includes(only))) continue;
-  const row: Record<string, unknown> = { file };
+  const row: Record<string, unknown> = { file, engine: ENGINE };
   try {
     const uploads = await uploadsFor(new Uint8Array(readFileSync(join(folder, file))), seedOf(file));
     const { original } = uploads;
@@ -93,7 +103,7 @@ for (const file of readdirSync(folder).filter((name) => name.toLowerCase().endsW
     if (process.env.KEEP) writeFileSync(join(process.env.KEEP, file.replace(/\.docx$/i, ' (modified).docx')), mutation.docx);
 
     const started = performance.now();
-    const tracked = await produceTrackedChanges(original, mutation.docx);
+    const tracked = await runEngine(original, mutation.docx);
     row.engineSeconds = Number(((performance.now() - started) / 1000).toFixed(1));
     const marked = await markedIn(tracked);
     row.marked = marked;

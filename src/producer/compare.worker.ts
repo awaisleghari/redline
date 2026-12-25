@@ -5,6 +5,7 @@
  * Documents are handed over in memory and never leave the browser.
  */
 import { convertDocxToHtml, initialize, PaginationMode } from 'docxodus/core';
+import initDocxWasm, { compare_docx } from './docx-wasm/docx_compare_wasm.js';
 import { inspectUploadBytes } from './inspect-upload';
 import { makeStaticRedline } from './make-static-redline';
 import { makePrintCopy } from './print-copy';
@@ -22,8 +23,10 @@ self.requestAnimationFrame = (callback: FrameRequestCallback): number =>
   self.setTimeout(() => callback(performance.now()), 0);
 self.cancelAnimationFrame = (handle: number): void => self.clearTimeout(handle);
 
-// The engine's runtime files are served from <site root>/wasm/ (see scripts/copy-wasm.mjs).
+// The .NET runtime files are served from <site root>/wasm/ (used for viewing and PR 2 fallback).
 const WASM_BASE = new URL(`${import.meta.env.BASE_URL}wasm/`, self.location.origin).href;
+// The native Rust Word comparison engine is served from <site root>/docx-wasm/.
+const DOCX_WASM_URL = new URL(`${import.meta.env.BASE_URL}docx-wasm/docx_compare_wasm_bg.wasm`, self.location.origin).href;
 
 let ready: Promise<void> | undefined;
 function engineReady(): Promise<void> {
@@ -34,6 +37,15 @@ function engineReady(): Promise<void> {
   return ready;
 }
 
+let rustReadyPromise: Promise<void> | undefined;
+function rustReady(): Promise<void> {
+  rustReadyPromise ??= initDocxWasm({ module_or_path: DOCX_WASM_URL }).then(() => undefined).catch((error: unknown) => {
+    rustReadyPromise = undefined;
+    throw error;
+  });
+  return rustReadyPromise;
+}
+
 // Listen with addEventListener, never `self.onmessage = …`. The .NET runtime
 // looks at `self.onmessage` when it starts: if a handler is already set it
 // assumes it is one of its own helper threads and waits for instructions that
@@ -42,11 +54,31 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
   const request = event.data;
   let response: ProducerResponse;
   let transfer: Transferable[] = [];
+  let fatal = false;
   try {
     if (request.type === 'compare') {
-      await engineReady();
+      const engine = request.engine ?? 'rust';
+      const orig = new Uint8Array(request.original);
+      const mod = new Uint8Array(request.modified);
       const started = performance.now();
-      const result = await produceTrackedChanges(new Uint8Array(request.original), new Uint8Array(request.modified));
+      let result: Uint8Array;
+      if (engine === 'rust') {
+        await rustReady();
+        const opts = JSON.stringify({ date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') });
+        try {
+          result = compare_docx(orig, mod, opts);
+        } catch (error) {
+          if (error instanceof WebAssembly.RuntimeError) {
+            // A Rust panic traps WASM and can leave linear memory poisoned: ask the client to respawn the worker.
+            rustReadyPromise = undefined;
+            fatal = true;
+          }
+          throw error;
+        }
+      } else {
+        await engineReady();
+        result = await produceTrackedChanges(orig, mod);
+      }
       const engineMs = performance.now() - started;
       // Copy into a buffer we own outright so it can be handed to the page without a second copy.
       const trackedChanges = result.slice().buffer;
@@ -93,11 +125,12 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
     }
   } catch (error) {
     // Report the failure's own message only; never file names or document contents.
-    response = { type: 'failed', id: (request as { id: number }).id, message: error instanceof Error ? error.message : String(error) };
+    response = { type: 'failed', id: (request as { id: number }).id, message: error instanceof Error ? error.message : String(error), ...(fatal ? { fatal: true } : {}) };
   }
   self.postMessage(response, transfer);
 });
 
-// Start loading the engine straight away, while the user is still choosing files.
-// A failure here is surfaced by the first compare request, which retries.
+// Start loading both runtimes straight away, while the user is still choosing files.
+// A failure here is surfaced by the first request that needs it, which retries.
+rustReady().catch(() => undefined);
 engineReady().catch(() => undefined);

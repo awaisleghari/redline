@@ -1,8 +1,69 @@
 use crate::diff::blocks::{diff_blocks_inner, mark_whole_paragraph};
-use crate::diff::ids::{IdGen, AUTHOR_DELETED, AUTHOR_INSERTED};
-use crate::diff::inline::{ChangeMode, DiffContext};
-use crate::xml_tree::{insert_trpr_child, XmlElement, XmlNode};
+use crate::diff::ids::{IdGen, AUTHOR_DELETED, AUTHOR_INSERTED, AUTHOR_MOVED};
+use crate::diff::inline::{emit_whole_paragraph_content, set_para_mark_change, ChangeMode, DiffContext};
+use crate::xml_tree::{canonicalize_ppr, insert_tcpr_child, insert_trpr_child, XmlElement, XmlNode};
 use similar::{capture_diff_slices, Algorithm, DiffOp};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone)]
+struct RowCell {
+    tc: XmlElement,
+    /// When the `w:tc` was wrapped in a `w:sdt`, keep a shell clone (with empty `w:sdtContent`)
+    /// so we write the content control back intact.
+    sdt_shell: Option<XmlElement>,
+}
+
+impl RowCell {
+    fn wrap_output(&self, emitted_tc: XmlElement) -> XmlElement {
+        if let Some(ref shell) = self.sdt_shell {
+            let mut out = shell.clone();
+            if let Some(sc) = out.first_child_mut("sdtContent") {
+                sc.children = vec![XmlNode::Element(emitted_tc)];
+            }
+            out
+        } else {
+            emitted_tc
+        }
+    }
+}
+
+/// Extract cells from a `w:tr`, transparently reading through `w:sdt/w:sdtContent` and preserving wrappers.
+fn extract_row_cells(row: &XmlElement) -> Vec<RowCell> {
+    let mut cells = Vec::new();
+    for el in row.child_elements() {
+        match el.local() {
+            "tc" => cells.push(RowCell {
+                tc: el.clone(),
+                sdt_shell: None,
+            }),
+            "sdt" => {
+                if let Some(sc) = el.first_child("sdtContent") {
+                    let mut tc_i = 0usize;
+                    for inner in sc.child_elements() {
+                        if inner.local() == "tc" {
+                            let mut shell = el.clone();
+                            if let Some(ssc) = shell.first_child_mut("sdtContent") {
+                                ssc.children.clear();
+                            }
+                            if tc_i > 0 {
+                                if let Some(pr) = shell.first_child_mut("sdtPr") {
+                                    pr.remove_child_elements(|c| c.local() == "id");
+                                }
+                            }
+                            tc_i += 1;
+                            cells.push(RowCell {
+                                tc: inner.clone(),
+                                sdt_shell: Some(shell),
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    cells
+}
 
 /// Unwrap any `w:sdt` directly wrapping `w:tr` rows inside a `w:tbl`.
 pub fn extract_table_rows(tbl: &XmlElement) -> Vec<XmlElement> {
@@ -40,19 +101,24 @@ fn cell_vmerge(tc: &XmlElement) -> Option<String> {
 }
 
 fn row_grid_signature(row: &XmlElement) -> Vec<(usize, Option<String>)> {
-    row.child_elements()
-        .filter(|c| c.local() == "tc")
-        .map(|tc| (cell_grid_span(tc), cell_vmerge(tc)))
+    extract_row_cells(row)
+        .into_iter()
+        .map(|c| (cell_grid_span(&c.tc), cell_vmerge(&c.tc)))
         .collect()
 }
 
 fn row_text_sig(row: &XmlElement) -> String {
-    let cells: Vec<String> = row
-        .child_elements()
-        .filter(|c| c.local() == "tc")
-        .map(|tc| tc.word_text().trim().to_string())
+    let cells: Vec<String> = extract_row_cells(row)
+        .into_iter()
+        .map(|c| c.tc.word_text().trim().to_string())
         .collect();
     cells.join("\u{001f}")
+}
+
+fn row_is_movable(row: &XmlElement) -> bool {
+    let sig = row_text_sig(row).replace('\u{001f}', " ");
+    let trimmed = sig.trim();
+    trimmed.split_whitespace().count() >= 2 || trimmed.chars().count() >= 8
 }
 
 fn row_similarity(a: &str, b: &str) -> f64 {
@@ -77,6 +143,131 @@ fn row_similarity(a: &str, b: &str) -> f64 {
     (2.0 * eq as f64) / ((wa.len() + wb.len()) as f64)
 }
 
+fn mark_cell_contents(
+    tc: &XmlElement,
+    mode: ChangeMode,
+    ctx: &mut DiffContext<'_>,
+    ids: &mut IdGen,
+    is_orig: bool,
+    cell_flag: Option<(&str, &str)>,
+    move_name: Option<&str>,
+) -> Result<XmlElement, String> {
+    let mut cell = XmlElement::new(tc.tag.clone());
+    cell.attrs = tc.attrs.clone();
+    let mut tcpr = tc.first_child("tcPr").cloned();
+    if let Some((flag, author)) = cell_flag {
+        let mut tp = tcpr.unwrap_or_else(|| XmlElement::w(&ids.prefix, "tcPr"));
+        tp.remove_child_elements(|c| matches!(c.local(), "cellIns" | "cellDel"));
+        insert_tcpr_child(&mut tp, ids.make_wrapper(flag, author));
+        tcpr = Some(tp);
+    }
+    if let Some(tp) = tcpr {
+        cell.children.push(XmlNode::Element(tp));
+    }
+
+    let mut has_p = false;
+    for child in tc.child_elements() {
+        match child.local() {
+            "tcPr" => {}
+            "p" => {
+                has_p = true;
+                if let Some(mname) = move_name {
+                    cell.children.push(XmlNode::Element(mark_moved_cell_para(
+                        child, mode, mname, ctx, ids, is_orig,
+                    )));
+                } else {
+                    cell.children.push(XmlNode::Element(mark_whole_paragraph(
+                        child, mode, ctx, ids, is_orig,
+                    )));
+                }
+            }
+            "tbl" => {
+                cell.children.push(XmlNode::Element(mark_whole_table(
+                    child, mode, ctx, ids, is_orig,
+                )?));
+            }
+            "sdt" => {
+                let mut cloned = child.clone();
+                if let Some(sc) = cloned.first_child_mut("sdtContent") {
+                    let old = std::mem::take(&mut sc.children);
+                    for node in old {
+                        match node {
+                            XmlNode::Element(el) if el.local() == "p" => {
+                                has_p = true;
+                                if let Some(mname) = move_name {
+                                    sc.children.push(XmlNode::Element(mark_moved_cell_para(
+                                        &el, mode, mname, ctx, ids, is_orig,
+                                    )));
+                                } else {
+                                    sc.children.push(XmlNode::Element(mark_whole_paragraph(
+                                        &el, mode, ctx, ids, is_orig,
+                                    )));
+                                }
+                            }
+                            XmlNode::Element(el) if el.local() == "tbl" => {
+                                sc.children.push(XmlNode::Element(mark_whole_table(
+                                    &el, mode, ctx, ids, is_orig,
+                                )?));
+                            }
+                            other => sc.children.push(other),
+                        }
+                    }
+                }
+                cell.children.push(XmlNode::Element(cloned));
+            }
+            _ => {
+                cell.children.push(XmlNode::Element(child.clone()));
+            }
+        }
+    }
+    if !has_p {
+        let empty_p = XmlElement::w(&ids.prefix, "p");
+        cell.children.push(XmlNode::Element(mark_whole_paragraph(
+            &empty_p, mode, ctx, ids, is_orig,
+        )));
+    }
+    Ok(cell)
+}
+
+fn mark_moved_cell_para(
+    p: &XmlElement,
+    mode: ChangeMode,
+    move_name: &str,
+    ctx: &mut DiffContext<'_>,
+    ids: &mut IdGen,
+    is_orig: bool,
+) -> XmlElement {
+    let mut out = XmlElement::new(p.tag.clone());
+    out.attrs = p.attrs.clone();
+    let mut ppr = p
+        .first_child("pPr")
+        .cloned()
+        .unwrap_or_else(|| XmlElement::w(&ids.prefix, "pPr"));
+    if is_orig {
+        crate::numbering::remap_ppr_num_id(&mut ppr, ctx.num_id_map);
+    }
+    let (flag, r_start, r_end) = if mode == ChangeMode::MoveFrom {
+        ("moveFrom", "moveFromRangeStart", "moveFromRangeEnd")
+    } else {
+        ("moveTo", "moveToRangeStart", "moveToRangeEnd")
+    };
+    set_para_mark_change(&mut ppr, ids, flag, AUTHOR_MOVED);
+    canonicalize_ppr(&mut ppr);
+    out.children.push(XmlNode::Element(ppr));
+
+    let (rid, start_el) = ids.make_range_start(r_start, move_name);
+    let end_el = ids.make_range_end(r_end, &rid);
+    out.children.push(XmlNode::Element(start_el));
+    let pstyle = p
+        .first_child("pPr")
+        .and_then(|pp| pp.first_child("pStyle"))
+        .and_then(|s| s.get_w_attr("val"));
+    let content = emit_whole_paragraph_content(p, mode, pstyle, ctx, ids, is_orig);
+    out.children.extend(content);
+    out.children.push(XmlNode::Element(end_el));
+    out
+}
+
 /// Mark an entire table row as inserted or deleted (`w:trPr/w:ins|w:del` + every cell's blocks).
 pub fn mark_whole_row(
     row: &XmlElement,
@@ -84,14 +275,24 @@ pub fn mark_whole_row(
     ctx: &mut DiffContext<'_>,
     ids: &mut IdGen,
     is_orig: bool,
-) -> XmlElement {
+) -> Result<XmlElement, String> {
+    mark_whole_row_with_move(row, mode, None, ctx, ids, is_orig)
+}
+
+fn mark_whole_row_with_move(
+    row: &XmlElement,
+    mode: ChangeMode,
+    move_name: Option<&str>,
+    ctx: &mut DiffContext<'_>,
+    ids: &mut IdGen,
+    is_orig: bool,
+) -> Result<XmlElement, String> {
     let mut out = XmlElement::new(row.tag.clone());
     out.attrs = row.attrs.clone();
-    let flag = if mode == ChangeMode::Delete { "del" } else { "ins" };
-    let author = if mode == ChangeMode::Delete {
-        AUTHOR_DELETED
+    let (flag, author) = if matches!(mode, ChangeMode::Delete | ChangeMode::MoveFrom) {
+        ("del", if mode == ChangeMode::MoveFrom { AUTHOR_MOVED } else { AUTHOR_DELETED })
     } else {
-        AUTHOR_INSERTED
+        ("ins", if mode == ChangeMode::MoveTo { AUTHOR_MOVED } else { AUTHOR_INSERTED })
     };
 
     let mut trpr = row
@@ -106,67 +307,34 @@ pub fn mark_whole_row(
         if el.local() == "trPr" {
             continue;
         }
-        if el.local() != "tc" {
-            out.children.push(XmlNode::Element(el.clone()));
-            continue;
-        }
-        let mut cell = XmlElement::new(el.tag.clone());
-        cell.attrs = el.attrs.clone();
-        if let Some(tcpr) = el.first_child("tcPr") {
-            cell.children.push(XmlNode::Element(tcpr.clone()));
-        }
-        let mut has_p = false;
-        for child in el.child_elements() {
-            match child.local() {
-                "tcPr" => {}
-                "p" => {
-                    has_p = true;
-                    cell.children.push(XmlNode::Element(mark_whole_paragraph(
-                        child, mode, ctx, ids, is_orig,
-                    )));
-                }
-                "tbl" => {
-                    cell.children.push(XmlNode::Element(mark_whole_table(
-                        child, mode, ctx, ids, is_orig,
-                    )));
-                }
-                "sdt" => {
-                    let mut cloned = child.clone();
-                    if let Some(sc) = cloned.first_child_mut("sdtContent") {
-                        let old = std::mem::take(&mut sc.children);
-                        for node in old {
-                            match node {
-                                XmlNode::Element(el) if el.local() == "p" => {
-                                    has_p = true;
-                                    sc.children.push(XmlNode::Element(mark_whole_paragraph(
-                                        &el, mode, ctx, ids, is_orig,
-                                    )));
-                                }
-                                XmlNode::Element(el) if el.local() == "tbl" => {
-                                    sc.children.push(XmlNode::Element(mark_whole_table(
-                                        &el, mode, ctx, ids, is_orig,
-                                    )));
-                                }
-                                other => sc.children.push(other),
-                            }
+        if el.local() == "tc" {
+            let cell = mark_cell_contents(&el.clone(), mode, ctx, ids, is_orig, None, move_name)?;
+            out.children.push(XmlNode::Element(cell));
+        } else if el.local() == "sdt" {
+            let mut cloned = el.clone();
+            if let Some(sc) = cloned.first_child_mut("sdtContent") {
+                let mut new_kids = Vec::new();
+                for inner in &sc.children {
+                    if let XmlNode::Element(iel) = inner {
+                        if iel.local() == "tc" {
+                            new_kids.push(XmlNode::Element(mark_cell_contents(
+                                iel, mode, ctx, ids, is_orig, None, move_name,
+                            )?));
+                        } else {
+                            new_kids.push(inner.clone());
                         }
+                    } else {
+                        new_kids.push(inner.clone());
                     }
-                    cell.children.push(XmlNode::Element(cloned));
                 }
-                _ => {
-                    cell.children.push(XmlNode::Element(child.clone()));
-                }
+                sc.children = new_kids;
             }
+            out.children.push(XmlNode::Element(cloned));
+        } else {
+            out.children.push(XmlNode::Element(el.clone()));
         }
-        if !has_p {
-            let empty_p = XmlElement::w(&ids.prefix, "p");
-            cell.children.push(XmlNode::Element(mark_whole_paragraph(
-                &empty_p, mode, ctx, ids, is_orig,
-            )));
-        }
-        out.children.push(XmlNode::Element(cell));
     }
-    out
+    Ok(out)
 }
 
 pub fn mark_whole_table(
@@ -175,7 +343,7 @@ pub fn mark_whole_table(
     ctx: &mut DiffContext<'_>,
     ids: &mut IdGen,
     is_orig: bool,
-) -> XmlElement {
+) -> Result<XmlElement, String> {
     let mut out = XmlElement::new(tbl.tag.clone());
     out.attrs = tbl.attrs.clone();
     if let Some(tp) = tbl.first_child("tblPr") {
@@ -186,42 +354,187 @@ pub fn mark_whole_table(
     }
     for row in extract_table_rows(tbl) {
         out.children
-            .push(XmlNode::Element(mark_whole_row(&row, mode, ctx, ids, is_orig)));
+            .push(XmlNode::Element(mark_whole_row(&row, mode, ctx, ids, is_orig)?));
     }
-    out
+    Ok(out)
 }
 
-/// Structure-aware table diff: content-based row alignment, recursive nested-table/cell diff,
-/// and safe fallback to del+ins rows when `gridSpan`/`vMerge` structure changes incompatibly.
-pub fn diff_table(
+#[derive(Debug, Clone, Copy)]
+enum ColOp {
+    Keep(usize, usize),
+    Del(usize),
+    Ins(usize),
+}
+
+fn simple_uniform_col_count(rows: &[XmlElement]) -> Option<usize> {
+    if rows.is_empty() {
+        return None;
+    }
+    let mut cols: Option<usize> = None;
+    for r in rows {
+        let cells = extract_row_cells(r);
+        if cells.is_empty() {
+            return None;
+        }
+        for c in &cells {
+            if cell_grid_span(&c.tc) != 1 || cell_vmerge(&c.tc).is_some() {
+                return None;
+            }
+        }
+        match cols {
+            None => cols = Some(cells.len()),
+            Some(n) if n != cells.len() => return None,
+            _ => {}
+        }
+    }
+    cols
+}
+
+fn compute_col_alignment(orig_rows: &[XmlElement], mod_rows: &[XmlElement]) -> Option<Vec<ColOp>> {
+    let oc = simple_uniform_col_count(orig_rows)?;
+    let mc = simple_uniform_col_count(mod_rows)?;
+    if oc == mc {
+        return None;
+    }
+    let o_col_sigs: Vec<String> = (0..oc)
+        .map(|ci| {
+            orig_rows
+                .iter()
+                .map(|r| extract_row_cells(r)[ci].tc.word_text().trim().to_string())
+                .collect::<Vec<_>>()
+                .join("\u{001e}")
+        })
+        .collect();
+    let m_col_sigs: Vec<String> = (0..mc)
+        .map(|ci| {
+            mod_rows
+                .iter()
+                .map(|r| extract_row_cells(r)[ci].tc.word_text().trim().to_string())
+                .collect::<Vec<_>>()
+                .join("\u{001e}")
+        })
+        .collect();
+    let o_refs: Vec<&str> = o_col_sigs.iter().map(String::as_str).collect();
+    let m_refs: Vec<&str> = m_col_sigs.iter().map(String::as_str).collect();
+
+    let ops = capture_diff_slices(Algorithm::Myers, &o_refs, &m_refs);
+    let mut out = Vec::new();
+    let mut kept = 0usize;
+    for op in ops {
+        match op {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => {
+                for off in 0..len {
+                    out.push(ColOp::Keep(old_index + off, new_index + off));
+                    kept += 1;
+                }
+            }
+            DiffOp::Delete {
+                old_index,
+                old_len,
+                ..
+            } => {
+                for i in old_index..old_index + old_len {
+                    out.push(ColOp::Del(i));
+                }
+            }
+            DiffOp::Insert {
+                new_index,
+                new_len,
+                ..
+            } => {
+                for i in new_index..new_index + new_len {
+                    out.push(ColOp::Ins(i));
+                }
+            }
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => {
+                for i in old_index..old_index + old_len {
+                    out.push(ColOp::Del(i));
+                }
+                for i in new_index..new_index + new_len {
+                    out.push(ColOp::Ins(i));
+                }
+            }
+        }
+    }
+    if kept == 0 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn empty_change_cell(mode: ChangeMode, ids: &mut IdGen) -> XmlElement {
+    let mut tc = XmlElement::w(&ids.prefix, "tc");
+    let mut tcpr = XmlElement::w(&ids.prefix, "tcPr");
+    let (cflag, author, pflag) = if mode == ChangeMode::Delete {
+        ("cellDel", AUTHOR_DELETED, "del")
+    } else {
+        ("cellIns", AUTHOR_INSERTED, "ins")
+    };
+    tcpr.children.push(XmlNode::Element(ids.make_wrapper(cflag, author)));
+    tc.children.push(XmlNode::Element(tcpr));
+    let mut p = XmlElement::w(&ids.prefix, "p");
+    let mut ppr = XmlElement::w(&ids.prefix, "pPr");
+    set_para_mark_change(&mut ppr, ids, pflag, author);
+    canonicalize_ppr(&mut ppr);
+    p.children.push(XmlNode::Element(ppr));
+    tc.children.push(XmlNode::Element(p));
+    tc
+}
+
+fn diff_table_with_col_alignment(
     orig_tbl: &XmlElement,
     mod_tbl: &XmlElement,
+    orig_rows: &[XmlElement],
+    mod_rows: &[XmlElement],
+    col_ops: &[ColOp],
     ctx: &mut DiffContext<'_>,
     ids: &mut IdGen,
-) -> XmlElement {
-    let orig_rows = extract_table_rows(orig_tbl);
-    let mod_rows = extract_table_rows(mod_tbl);
+) -> Result<XmlElement, String> {
+    let kept_cols: Vec<(usize, usize)> = col_ops
+        .iter()
+        .filter_map(|op| match *op {
+            ColOp::Keep(o, m) => Some((o, m)),
+            _ => None,
+        })
+        .collect();
 
-    let orig_sigs: Vec<String> = orig_rows.iter().map(row_text_sig).collect();
-    let mod_sigs: Vec<String> = mod_rows.iter().map(row_text_sig).collect();
-    let orig_refs: Vec<&str> = orig_sigs.iter().map(String::as_str).collect();
-    let mod_refs: Vec<&str> = mod_sigs.iter().map(String::as_str).collect();
+    let proj_orig: Vec<String> = orig_rows
+        .iter()
+        .map(|r| {
+            let cells = extract_row_cells(r);
+            kept_cols
+                .iter()
+                .map(|&(o, _)| cells[o].tc.word_text().trim().to_string())
+                .collect::<Vec<_>>()
+                .join("\u{001f}")
+        })
+        .collect();
+    let proj_mod: Vec<String> = mod_rows
+        .iter()
+        .map(|r| {
+            let cells = extract_row_cells(r);
+            kept_cols
+                .iter()
+                .map(|&(_, m)| cells[m].tc.word_text().trim().to_string())
+                .collect::<Vec<_>>()
+                .join("\u{001f}")
+        })
+        .collect();
+    let o_refs: Vec<&str> = proj_orig.iter().map(String::as_str).collect();
+    let m_refs: Vec<&str> = proj_mod.iter().map(String::as_str).collect();
 
-    let ops = capture_diff_slices(Algorithm::Myers, &orig_refs, &mod_refs);
+    let ops = capture_diff_slices(Algorithm::Myers, &o_refs, &m_refs);
     let mut out_rows: Vec<XmlElement> = Vec::new();
-    let mut max_cols = 0usize;
-
-    let mut push_row = |r: XmlElement| {
-        let cols: usize = r
-            .child_elements()
-            .filter(|c| c.local() == "tc")
-            .map(cell_grid_span)
-            .sum();
-        if cols > max_cols {
-            max_cols = cols;
-        }
-        out_rows.push(r);
-    };
 
     for op in ops {
         match op {
@@ -233,12 +546,46 @@ pub fn diff_table(
                 for off in 0..len {
                     let orow = &orig_rows[old_index + off];
                     let mrow = &mod_rows[new_index + off];
-                    if row_grid_signature(orow) == row_grid_signature(mrow) {
-                        push_row(diff_matched_row(orow, mrow, ctx, ids));
-                    } else {
-                        push_row(mark_whole_row(orow, ChangeMode::Delete, ctx, ids, true));
-                        push_row(mark_whole_row(mrow, ChangeMode::Insert, ctx, ids, false));
+                    let ocells = extract_row_cells(orow);
+                    let mcells = extract_row_cells(mrow);
+                    let mut out_tr = XmlElement::new(mrow.tag.clone());
+                    out_tr.attrs = mrow.attrs.clone();
+                    if let Some(trpr) = mrow.first_child("trPr") {
+                        out_tr.children.push(XmlNode::Element(trpr.clone()));
                     }
+                    for cop in col_ops {
+                        match *cop {
+                            ColOp::Keep(oc, mc) => {
+                                let diffed = diff_cell(&ocells[oc].tc, &mcells[mc].tc, ctx, ids)?;
+                                out_tr.children.push(XmlNode::Element(mcells[mc].wrap_output(diffed)));
+                            }
+                            ColOp::Ins(mc) => {
+                                let marked = mark_cell_contents(
+                                    &mcells[mc].tc,
+                                    ChangeMode::Insert,
+                                    ctx,
+                                    ids,
+                                    false,
+                                    Some(("cellIns", AUTHOR_INSERTED)),
+                                    None,
+                                )?;
+                                out_tr.children.push(XmlNode::Element(mcells[mc].wrap_output(marked)));
+                            }
+                            ColOp::Del(oc) => {
+                                let marked = mark_cell_contents(
+                                    &ocells[oc].tc,
+                                    ChangeMode::Delete,
+                                    ctx,
+                                    ids,
+                                    true,
+                                    Some(("cellDel", AUTHOR_DELETED)),
+                                    None,
+                                )?;
+                                out_tr.children.push(XmlNode::Element(ocells[oc].wrap_output(marked)));
+                            }
+                        }
+                    }
+                    out_rows.push(out_tr);
                 }
             }
             DiffOp::Delete {
@@ -246,8 +593,28 @@ pub fn diff_table(
                 old_len,
                 ..
             } => {
-                for r in &orig_rows[old_index..old_index + old_len] {
-                    push_row(mark_whole_row(r, ChangeMode::Delete, ctx, ids, true));
+                for orow in &orig_rows[old_index..old_index + old_len] {
+                    let ocells = extract_row_cells(orow);
+                    let mut out_tr = XmlElement::new(orow.tag.clone());
+                    out_tr.attrs = orow.attrs.clone();
+                    let mut trpr = orow
+                        .first_child("trPr")
+                        .cloned()
+                        .unwrap_or_else(|| XmlElement::w(&ids.prefix, "trPr"));
+                    insert_trpr_child(&mut trpr, ids.make_wrapper("del", AUTHOR_DELETED));
+                    out_tr.children.push(XmlNode::Element(trpr));
+                    for cop in col_ops {
+                        match *cop {
+                            ColOp::Keep(oc, _) | ColOp::Del(oc) => {
+                                let marked = mark_cell_contents(&ocells[oc].tc, ChangeMode::Delete, ctx, ids, true, None, None)?;
+                                out_tr.children.push(XmlNode::Element(ocells[oc].wrap_output(marked)));
+                            }
+                            ColOp::Ins(_) => {
+                                out_tr.children.push(XmlNode::Element(empty_change_cell(ChangeMode::Insert, ids)));
+                            }
+                        }
+                    }
+                    out_rows.push(out_tr);
                 }
             }
             DiffOp::Insert {
@@ -255,8 +622,28 @@ pub fn diff_table(
                 new_len,
                 ..
             } => {
-                for r in &mod_rows[new_index..new_index + new_len] {
-                    push_row(mark_whole_row(r, ChangeMode::Insert, ctx, ids, false));
+                for mrow in &mod_rows[new_index..new_index + new_len] {
+                    let mcells = extract_row_cells(mrow);
+                    let mut out_tr = XmlElement::new(mrow.tag.clone());
+                    out_tr.attrs = mrow.attrs.clone();
+                    let mut trpr = mrow
+                        .first_child("trPr")
+                        .cloned()
+                        .unwrap_or_else(|| XmlElement::w(&ids.prefix, "trPr"));
+                    insert_trpr_child(&mut trpr, ids.make_wrapper("ins", AUTHOR_INSERTED));
+                    out_tr.children.push(XmlNode::Element(trpr));
+                    for cop in col_ops {
+                        match *cop {
+                            ColOp::Keep(_, mc) | ColOp::Ins(mc) => {
+                                let marked = mark_cell_contents(&mcells[mc].tc, ChangeMode::Insert, ctx, ids, false, None, None)?;
+                                out_tr.children.push(XmlNode::Element(mcells[mc].wrap_output(marked)));
+                            }
+                            ColOp::Del(_) => {
+                                out_tr.children.push(XmlNode::Element(empty_change_cell(ChangeMode::Delete, ids)));
+                            }
+                        }
+                    }
+                    out_rows.push(out_tr);
                 }
             }
             DiffOp::Replace {
@@ -265,14 +652,172 @@ pub fn diff_table(
                 new_index,
                 new_len,
             } => {
-                // Pair up similar rows with compatible merged-cell grids; emit others as del/ins rows.
+                for orow in &orig_rows[old_index..old_index + old_len] {
+                    let ocells = extract_row_cells(orow);
+                    let mut out_tr = XmlElement::new(orow.tag.clone());
+                    out_tr.attrs = orow.attrs.clone();
+                    let mut trpr = orow
+                        .first_child("trPr")
+                        .cloned()
+                        .unwrap_or_else(|| XmlElement::w(&ids.prefix, "trPr"));
+                    insert_trpr_child(&mut trpr, ids.make_wrapper("del", AUTHOR_DELETED));
+                    out_tr.children.push(XmlNode::Element(trpr));
+                    for cop in col_ops {
+                        match *cop {
+                            ColOp::Keep(oc, _) | ColOp::Del(oc) => {
+                                let marked = mark_cell_contents(&ocells[oc].tc, ChangeMode::Delete, ctx, ids, true, None, None)?;
+                                out_tr.children.push(XmlNode::Element(ocells[oc].wrap_output(marked)));
+                            }
+                            ColOp::Ins(_) => {
+                                out_tr.children.push(XmlNode::Element(empty_change_cell(ChangeMode::Insert, ids)));
+                            }
+                        }
+                    }
+                    out_rows.push(out_tr);
+                }
+                for mrow in &mod_rows[new_index..new_index + new_len] {
+                    let mcells = extract_row_cells(mrow);
+                    let mut out_tr = XmlElement::new(mrow.tag.clone());
+                    out_tr.attrs = mrow.attrs.clone();
+                    let mut trpr = mrow
+                        .first_child("trPr")
+                        .cloned()
+                        .unwrap_or_else(|| XmlElement::w(&ids.prefix, "trPr"));
+                    insert_trpr_child(&mut trpr, ids.make_wrapper("ins", AUTHOR_INSERTED));
+                    out_tr.children.push(XmlNode::Element(trpr));
+                    for cop in col_ops {
+                        match *cop {
+                            ColOp::Keep(_, mc) | ColOp::Ins(mc) => {
+                                let marked = mark_cell_contents(&mcells[mc].tc, ChangeMode::Insert, ctx, ids, false, None, None)?;
+                                out_tr.children.push(XmlNode::Element(mcells[mc].wrap_output(marked)));
+                            }
+                            ColOp::Del(_) => {
+                                out_tr.children.push(XmlNode::Element(empty_change_cell(ChangeMode::Delete, ids)));
+                            }
+                        }
+                    }
+                    out_rows.push(out_tr);
+                }
+            }
+        }
+    }
+
+    let mut out = XmlElement::new(mod_tbl.tag.clone());
+    out.attrs = mod_tbl.attrs.clone();
+    if let Some(tp) = mod_tbl.first_child("tblPr") {
+        out.children.push(XmlNode::Element(tp.clone()));
+    }
+    let orig_grid_cols: Vec<XmlElement> = orig_tbl
+        .first_child("tblGrid")
+        .map(|g| g.child_elements().filter(|c| c.local() == "gridCol").cloned().collect())
+        .unwrap_or_default();
+    let mod_grid_cols: Vec<XmlElement> = mod_tbl
+        .first_child("tblGrid")
+        .map(|g| g.child_elements().filter(|c| c.local() == "gridCol").cloned().collect())
+        .unwrap_or_default();
+    let mut grid = XmlElement::w(&ids.prefix, "tblGrid");
+    for cop in col_ops {
+        let gc = match *cop {
+            ColOp::Keep(_, mc) | ColOp::Ins(mc) => mod_grid_cols.get(mc).cloned(),
+            ColOp::Del(oc) => orig_grid_cols.get(oc).cloned(),
+        };
+        if let Some(g) = gc {
+            grid.children.push(XmlNode::Element(g));
+        } else {
+            let mut g = XmlElement::w(&ids.prefix, "gridCol");
+            g.set_attr(ids.qn("w"), "2000");
+            grid.children.push(XmlNode::Element(g));
+        }
+    }
+    if let Some(orig_tg) = orig_tbl.first_child("tblGrid") {
+        let mut ch = ids.make_wrapper("tblGridChange", crate::diff::ids::AUTHOR_FORMATTING);
+        // tblGridChange only holds an id attribute and a clean tblGrid child.
+        ch.attrs.retain(|(k, _)| crate::xml_tree::local_name(k) == "id");
+        let mut clean_tg = orig_tg.clone();
+        clean_tg.remove_child_elements(|c| c.local() == "tblGridChange");
+        ch.children.push(XmlNode::Element(clean_tg));
+        grid.children.push(XmlNode::Element(ch));
+    }
+    out.children.push(XmlNode::Element(grid));
+    for r in out_rows {
+        out.children.push(XmlNode::Element(r));
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+enum RowPlan {
+    Equal(usize, usize),
+    Delete(usize),
+    Insert(usize),
+    MoveFrom(usize, String),
+    MoveTo(usize, String),
+}
+
+/// Structure-aware table diff: column alignment when columns change, content-based row alignment,
+/// row move detection, SDT-wrapped cell preservation, recursive nested-table/cell diff, and safe
+/// fallback to del+ins rows when `gridSpan`/`vMerge` structure changes incompatibly.
+pub fn diff_table(
+    orig_tbl: &XmlElement,
+    mod_tbl: &XmlElement,
+    ctx: &mut DiffContext<'_>,
+    ids: &mut IdGen,
+) -> Result<XmlElement, String> {
+    let orig_rows = extract_table_rows(orig_tbl);
+    let mod_rows = extract_table_rows(mod_tbl);
+
+    if let Some(col_ops) = compute_col_alignment(&orig_rows, &mod_rows) {
+        return diff_table_with_col_alignment(orig_tbl, mod_tbl, &orig_rows, &mod_rows, &col_ops, ctx, ids);
+    }
+
+    let orig_sigs: Vec<String> = orig_rows.iter().map(row_text_sig).collect();
+    let mod_sigs: Vec<String> = mod_rows.iter().map(row_text_sig).collect();
+    let orig_refs: Vec<&str> = orig_sigs.iter().map(String::as_str).collect();
+    let mod_refs: Vec<&str> = mod_sigs.iter().map(String::as_str).collect();
+
+    let ops = capture_diff_slices(Algorithm::Myers, &orig_refs, &mod_refs);
+    let mut plan: Vec<RowPlan> = Vec::new();
+
+    for op in ops {
+        match op {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => {
+                for off in 0..len {
+                    plan.push(RowPlan::Equal(old_index + off, new_index + off));
+                }
+            }
+            DiffOp::Delete {
+                old_index,
+                old_len,
+                ..
+            } => {
+                for idx in old_index..old_index + old_len {
+                    plan.push(RowPlan::Delete(idx));
+                }
+            }
+            DiffOp::Insert {
+                new_index,
+                new_len,
+                ..
+            } => {
+                for idx in new_index..new_index + new_len {
+                    plan.push(RowPlan::Insert(idx));
+                }
+            }
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => {
                 let o_slice = &orig_rows[old_index..old_index + old_len];
                 let m_slice = &mod_rows[new_index..new_index + new_len];
-                let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-                let mut o_used = vec![false; o_slice.len()];
+                let mut pairs: Vec<(usize, usize)> = Vec::new();
                 let mut m_used = vec![false; m_slice.len()];
 
-                // Greedy order-preserving pairing when row grids match and text shares content.
                 let mut last_m = 0usize;
                 for (oi, orow) in o_slice.iter().enumerate() {
                     let og = row_grid_signature(orow);
@@ -289,40 +834,136 @@ pub fn diff_table(
                         }
                     }
                     if let Some((mi, _)) = best {
-                        // Emit any unmatched deleted/inserted rows before this pair in order.
-                        o_used[oi] = true;
                         m_used[mi] = true;
                         last_m = mi + 1;
-                        pairs.push((Some(oi), Some(mi)));
+                        pairs.push((oi, mi));
                     }
                 }
 
-                // Walk interleaved in order.
                 let mut oi = 0usize;
                 let mut mi = 0usize;
-                for (po, pm) in pairs {
-                    let target_o = po.unwrap();
-                    let target_m = pm.unwrap();
+                for (target_o, target_m) in pairs {
                     while oi < target_o {
-                        push_row(mark_whole_row(&o_slice[oi], ChangeMode::Delete, ctx, ids, true));
+                        plan.push(RowPlan::Delete(old_index + oi));
                         oi += 1;
                     }
                     while mi < target_m {
-                        push_row(mark_whole_row(&m_slice[mi], ChangeMode::Insert, ctx, ids, false));
+                        plan.push(RowPlan::Insert(new_index + mi));
                         mi += 1;
                     }
-                    push_row(diff_matched_row(&o_slice[target_o], &m_slice[target_m], ctx, ids));
+                    plan.push(RowPlan::Equal(old_index + target_o, new_index + target_m));
                     oi = target_o + 1;
                     mi = target_m + 1;
                 }
                 while oi < o_slice.len() {
-                    push_row(mark_whole_row(&o_slice[oi], ChangeMode::Delete, ctx, ids, true));
+                    plan.push(RowPlan::Delete(old_index + oi));
                     oi += 1;
                 }
                 while mi < m_slice.len() {
-                    push_row(mark_whole_row(&m_slice[mi], ChangeMode::Insert, ctx, ids, false));
+                    plan.push(RowPlan::Insert(new_index + mi));
                     mi += 1;
                 }
+            }
+        }
+    }
+
+    // Row-level move detection: pair unmatched Delete and Insert rows with identical text and grid.
+    let del_pos: Vec<(usize, usize)> = plan
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, it)| match *it {
+            RowPlan::Delete(oi) if row_is_movable(&orig_rows[oi]) => Some((pos, oi)),
+            _ => None,
+        })
+        .collect();
+    let ins_pos: Vec<(usize, usize)> = plan
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, it)| match *it {
+            RowPlan::Insert(mi) if row_is_movable(&mod_rows[mi]) => Some((pos, mi)),
+            _ => None,
+        })
+        .collect();
+    let mut ins_used: HashSet<usize> = HashSet::new();
+    let mut row_moves_from: HashMap<usize, String> = HashMap::new();
+    let mut row_moves_to: HashMap<usize, String> = HashMap::new();
+    for &(dpos, oi) in &del_pos {
+        let og = row_grid_signature(&orig_rows[oi]);
+        for (ii, &(ipos, mi)) in ins_pos.iter().enumerate() {
+            if ins_used.contains(&ii) {
+                continue;
+            }
+            if orig_sigs[oi] == mod_sigs[mi] && row_grid_signature(&mod_rows[mi]) == og {
+                ins_used.insert(ii);
+                let name = ids.next_move_name();
+                row_moves_from.insert(dpos, name.clone());
+                row_moves_to.insert(ipos, name);
+                break;
+            }
+        }
+    }
+    for (pos, name) in row_moves_from {
+        if let RowPlan::Delete(oi) = plan[pos] {
+            plan[pos] = RowPlan::MoveFrom(oi, name);
+        }
+    }
+    for (pos, name) in row_moves_to {
+        if let RowPlan::Insert(mi) = plan[pos] {
+            plan[pos] = RowPlan::MoveTo(mi, name);
+        }
+    }
+
+    let mut out_rows: Vec<XmlElement> = Vec::new();
+    let mut max_cols = 0usize;
+
+    let mut push_row = |r: XmlElement| {
+        let cols: usize = extract_row_cells(&r)
+            .iter()
+            .map(|c| cell_grid_span(&c.tc))
+            .sum();
+        if cols > max_cols {
+            max_cols = cols;
+        }
+        out_rows.push(r);
+    };
+
+    for item in plan {
+        match item {
+            RowPlan::Equal(oi, mi) => {
+                let orow = &orig_rows[oi];
+                let mrow = &mod_rows[mi];
+                if row_grid_signature(orow) == row_grid_signature(mrow) {
+                    push_row(diff_matched_row(orow, mrow, ctx, ids)?);
+                } else {
+                    push_row(mark_whole_row(orow, ChangeMode::Delete, ctx, ids, true)?);
+                    push_row(mark_whole_row(mrow, ChangeMode::Insert, ctx, ids, false)?);
+                }
+            }
+            RowPlan::Delete(oi) => {
+                push_row(mark_whole_row(&orig_rows[oi], ChangeMode::Delete, ctx, ids, true)?);
+            }
+            RowPlan::Insert(mi) => {
+                push_row(mark_whole_row(&mod_rows[mi], ChangeMode::Insert, ctx, ids, false)?);
+            }
+            RowPlan::MoveFrom(oi, name) => {
+                push_row(mark_whole_row_with_move(
+                    &orig_rows[oi],
+                    ChangeMode::MoveFrom,
+                    Some(&name),
+                    ctx,
+                    ids,
+                    true,
+                )?);
+            }
+            RowPlan::MoveTo(mi, name) => {
+                push_row(mark_whole_row_with_move(
+                    &mod_rows[mi],
+                    ChangeMode::MoveTo,
+                    Some(&name),
+                    ctx,
+                    ids,
+                    false,
+                )?);
             }
         }
     }
@@ -347,19 +988,19 @@ pub fn diff_table(
     for r in out_rows {
         out.children.push(XmlNode::Element(r));
     }
-    out
+    Ok(out)
 }
 
 fn same_first_cell(a: &XmlElement, b: &XmlElement) -> bool {
-    let ca = a
-        .child_elements()
-        .find(|c| c.local() == "tc")
-        .map(|tc| tc.word_text().trim().to_string())
+    let ca = extract_row_cells(a)
+        .into_iter()
+        .next()
+        .map(|c| c.tc.word_text().trim().to_string())
         .unwrap_or_default();
-    let cb = b
-        .child_elements()
-        .find(|c| c.local() == "tc")
-        .map(|tc| tc.word_text().trim().to_string())
+    let cb = extract_row_cells(b)
+        .into_iter()
+        .next()
+        .map(|c| c.tc.word_text().trim().to_string())
         .unwrap_or_default();
     !ca.is_empty() && ca == cb
 }
@@ -369,18 +1010,19 @@ fn diff_matched_row(
     mrow: &XmlElement,
     ctx: &mut DiffContext<'_>,
     ids: &mut IdGen,
-) -> XmlElement {
+) -> Result<XmlElement, String> {
     let mut out = XmlElement::new(mrow.tag.clone());
     out.attrs = mrow.attrs.clone();
     if let Some(trpr) = mrow.first_child("trPr") {
         out.children.push(XmlNode::Element(trpr.clone()));
     }
-    let ocells: Vec<&XmlElement> = orow.child_elements().filter(|c| c.local() == "tc").collect();
-    let mcells: Vec<&XmlElement> = mrow.child_elements().filter(|c| c.local() == "tc").collect();
+    let ocells = extract_row_cells(orow);
+    let mcells = extract_row_cells(mrow);
     for (oc, mc) in ocells.into_iter().zip(mcells) {
-        out.children.push(XmlNode::Element(diff_cell(oc, mc, ctx, ids)));
+        let diffed = diff_cell(&oc.tc, &mc.tc, ctx, ids)?;
+        out.children.push(XmlNode::Element(mc.wrap_output(diffed)));
     }
-    out
+    Ok(out)
 }
 
 fn diff_cell(
@@ -388,7 +1030,7 @@ fn diff_cell(
     mc: &XmlElement,
     ctx: &mut DiffContext<'_>,
     ids: &mut IdGen,
-) -> XmlElement {
+) -> Result<XmlElement, String> {
     let mut out = XmlElement::new(mc.tag.clone());
     out.attrs = mc.attrs.clone();
     if let Some(tcpr) = mc.first_child("tcPr") {
@@ -406,17 +1048,17 @@ fn diff_cell(
         .filter(|n| !matches!(n, XmlNode::Element(e) if e.local() == "tcPr"))
         .cloned()
         .collect();
-    let mut diffed = diff_blocks_inner(&o_blocks, &m_blocks, ctx, ids, true);
+    let mut diffed = diff_blocks_inner(&o_blocks, &m_blocks, ctx, ids, true)?;
 
     // OOXML requirement: a w:tc must end with a w:p element.
     let ends_with_p = matches!(diffed.last(), Some(XmlNode::Element(e)) if e.local() == "p");
     if !ends_with_p {
         let mut p = XmlElement::w(&ids.prefix, "p");
         let mut ppr = XmlElement::w(&ids.prefix, "pPr");
-        crate::diff::inline::set_para_mark_change(&mut ppr, ids, "ins", AUTHOR_INSERTED);
+        set_para_mark_change(&mut ppr, ids, "ins", AUTHOR_INSERTED);
         p.children.push(XmlNode::Element(ppr));
         diffed.push(XmlNode::Element(p));
     }
     out.children.extend(diffed);
-    out
+    Ok(out)
 }

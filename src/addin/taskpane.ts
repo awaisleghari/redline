@@ -457,7 +457,8 @@ async function runAddinComparison(): Promise<void> {
   try {
     if (pairKind === 'docx-docx') {
       const result = await runComparison(orig.bytes, mod.bytes, details, {
-        produce: async (o, m) => producer.compare(o, m),
+        produce: async (o, m) => producer.compare(o, m, 'rust'),
+        fallbackProduce: async (o, m) => producer.compare(o, m, 'docxodus'),
         makeStatic: async (tc, o, d) => producer.makeStatic(tc, o, d),
         checkTracked: (input) => checker.checkTrackedChanges(input),
         checkStatic: (input) => checker.checkStaticRedline(input),

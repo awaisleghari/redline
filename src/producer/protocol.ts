@@ -1,12 +1,16 @@
 /** Messages exchanged between the page and the Producer's Web Worker. */
 import type { ScrubDocxReport } from './scrub-docx';
 
+export type CompareEngine = 'rust' | 'docxodus';
+
 export interface CompareRequest {
   type: 'compare';
   /** Echoed back so replies can be matched to requests. */
   id: number;
   original: ArrayBuffer;
   modified: ArrayBuffer;
+  /** Engine to run for this comparison (defaults to 'rust' during Pillar 3 PR 2 cutover). */
+  engine?: CompareEngine;
 }
 
 export interface StaticRequest {
@@ -71,7 +75,7 @@ export type ProducerResponse =
   | { type: 'upload-inspected'; id: number; valid: boolean; hasTrackedChanges: boolean; mainTextBytes: number }
   | { type: 'print-copy-made'; id: number; docx: ArrayBuffer }
   | { type: 'docx-scrubbed'; id: number; docx: ArrayBuffer; report: ScrubDocxReport }
-  | { type: 'failed'; id: number; message: string };
+  | { type: 'failed'; id: number; message: string; fatal?: boolean };
 
 /** Author name given to the engine; each kind of change is then relabelled (see label-authors.ts). */
 export const REVISION_AUTHOR = 'Redline';

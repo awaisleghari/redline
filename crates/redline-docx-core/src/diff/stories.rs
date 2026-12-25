@@ -1,15 +1,18 @@
 use crate::accept::accept_tracked_changes_in_package;
-use crate::diff::blocks::{diff_blocks, mark_whole_paragraph};
+use crate::diff::blocks::{diff_blocks, mark_whole_paragraph, mark_whole_sdt};
 use crate::diff::ids::IdGen;
-use crate::diff::inline::{ChangeMode, DiffContext};
+use crate::diff::inline::{ChangeMode, DiffContext, RelInfo};
 use crate::numbering::merge_numbering_for_original;
 use crate::package::{relative_target, resolve_target, DocxPackage, Relationship};
 use crate::styles::StyleSheet;
-use crate::xml_tree::{XmlDoc, XmlElement, XmlNode, W_NS};
+use crate::xml_tree::{
+    carry_over_namespaces, element_ns_map, insert_sectpr_child, remap_conflicting_prefixes,
+    XmlDoc, XmlElement, XmlNode, R_NS, W_NS,
+};
 use crate::CompareOptions;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-fn rel_target_map(pkg: &DocxPackage, part: &str) -> HashMap<String, String> {
+fn rel_info_map(pkg: &DocxPackage, part: &str) -> HashMap<String, RelInfo> {
     pkg.relationships(part)
         .into_iter()
         .map(|r| {
@@ -18,18 +21,25 @@ fn rel_target_map(pkg: &DocxPackage, part: &str) -> HashMap<String, String> {
             } else {
                 resolve_target(part, &r.target)
             };
-            (r.id, target)
+            (
+                r.id,
+                RelInfo {
+                    target,
+                    rel_type: r.rel_type,
+                    external: r.external,
+                },
+            )
         })
         .collect()
 }
 
-fn add_new_link_rels(out: &mut DocxPackage, part: &str, additions: &[(String, String, bool)]) {
+fn add_new_link_rels(out: &mut DocxPackage, part: &str, additions: &[(String, String, String, bool)]) {
     if additions.is_empty() {
         return;
     }
     let mut rels = out.relationships(part);
     let existing: HashSet<String> = rels.iter().map(|r| r.id.clone()).collect();
-    for (rid, target, external) in additions {
+    for (rid, target, rel_type, external) in additions {
         if existing.contains(rid) {
             continue;
         }
@@ -40,8 +50,7 @@ fn add_new_link_rels(out: &mut DocxPackage, part: &str, additions: &[(String, St
         };
         rels.push(Relationship {
             id: rid.clone(),
-            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
-                .to_string(),
+            rel_type: rel_type.clone(),
             target: target_val,
             external: *external,
         });
@@ -56,7 +65,7 @@ struct HfSlot {
 }
 
 fn collect_sect_hf_parts(doc: &XmlDoc, pkg: &DocxPackage, main_part: &str) -> Vec<BTreeMap<HfSlot, String>> {
-    let rels = rel_target_map(pkg, main_part);
+    let rels = rel_info_map(pkg, main_part);
     let mut sections = Vec::new();
     let mut current: BTreeMap<HfSlot, String> = BTreeMap::new();
     let Some(body) = doc.root.first_child("body") else {
@@ -72,15 +81,17 @@ fn collect_sect_hf_parts(doc: &XmlDoc, pkg: &DocxPackage, main_part: &str) -> Ve
             };
             let hf_type = c.get_w_attr("type").unwrap_or("default").to_string();
             if let Some(rid) = c.get_r_attr("id") {
-                if let Some(target) = rels.get(rid) {
-                    if let Some(resolved) = pkg.resolve_name(target) {
-                        current.insert(
-                            HfSlot {
-                                kind: kind.to_string(),
-                                hf_type,
-                            },
-                            resolved,
-                        );
+                if let Some(info) = rels.get(rid) {
+                    if !info.external {
+                        if let Some(resolved) = pkg.resolve_name(&info.target) {
+                            current.insert(
+                                HfSlot {
+                                    kind: kind.to_string(),
+                                    hf_type,
+                                },
+                                resolved,
+                            );
+                        }
                     }
                 }
             }
@@ -201,6 +212,55 @@ fn import_deleted_resources(
     Ok(())
 }
 
+/// Ensure every `wp:docPr/@id` inside a story part is unique (ECMA-376 requirement).
+/// Keeps all non-deleted IDs untouched and renumbers colliding IDs inside `w:del`/`w:moveFrom`.
+fn dedup_doc_pr_ids(root: &mut XmlElement) {
+    fn collect_live_ids(el: &XmlElement, in_del: bool, used: &mut HashSet<u64>) {
+        let local = el.local();
+        let next_del = in_del || matches!(local, "del" | "moveFrom");
+        if !next_del && local == "docPr" {
+            if let Some(id) = el.get_attr("id").and_then(|s| s.parse::<u64>().ok()) {
+                used.insert(id);
+            }
+        }
+        for c in el.child_elements() {
+            collect_live_ids(c, next_del, used);
+        }
+    }
+    fn rewrite_colliding_ids(
+        el: &mut XmlElement,
+        in_del: bool,
+        used: &mut HashSet<u64>,
+        next_free: &mut u64,
+    ) {
+        let local = el.local();
+        let next_del = in_del || matches!(local, "del" | "moveFrom");
+        if next_del && local == "docPr" {
+            if let Some(id_str) = el.get_attr("id") {
+                let parsed = id_str.parse::<u64>().ok();
+                if parsed.is_some_and(|n| used.contains(&n)) {
+                    while used.contains(next_free) {
+                        *next_free = next_free.saturating_add(1);
+                    }
+                    let assigned = *next_free;
+                    used.insert(assigned);
+                    el.set_attr("id", assigned.to_string());
+                    *next_free = next_free.saturating_add(1);
+                } else if let Some(n) = parsed {
+                    used.insert(n);
+                }
+            }
+        }
+        for c in el.child_elements_mut() {
+            rewrite_colliding_ids(c, next_del, used, next_free);
+        }
+    }
+    let mut used = HashSet::new();
+    collect_live_ids(root, false, &mut used);
+    let mut next_free = used.iter().copied().max().unwrap_or(0).saturating_add(1).max(1);
+    rewrite_colliding_ids(root, false, &mut used, &mut next_free);
+}
+
 fn rewrite_deleted_note_refs_in_el(
     el: &mut XmlElement,
     ref_local: &str,
@@ -285,13 +345,17 @@ fn diff_notes_part(
             let mut ids = IdGen::new(date, &prefix);
             ids.seed_from_doc(&mod_doc);
             let empty_rels = HashMap::new();
-            let mod_rels = rel_target_map(out_pkg, &mod_part);
+            let mod_rels = rel_info_map(out_pkg, &mod_part);
+            let empty_hashes = HashMap::new();
+            let mod_hashes = out_pkg.media_hash_map(&mod_part);
             let used_rel_ids: HashSet<String> = mod_rels.keys().cloned().collect();
             let mut ctx = DiffContext::new(
                 orig_styles,
                 mod_styles,
                 &empty_rels,
                 &mod_rels,
+                &empty_hashes,
+                &mod_hashes,
                 num_id_map,
                 used_rel_ids,
                 String::new(),
@@ -319,8 +383,15 @@ fn diff_notes_part(
                                         &mut ctx,
                                         &mut ids,
                                         false,
-                                    ),
+                                    )?,
                                 )),
+                                "sdt" => kids.push(XmlNode::Element(mark_whole_sdt(
+                                    c,
+                                    ChangeMode::Insert,
+                                    &mut ctx,
+                                    &mut ids,
+                                    false,
+                                )?)),
                                 _ => kids.push(XmlNode::Element(c.clone())),
                             }
                         }
@@ -344,13 +415,17 @@ fn diff_notes_part(
         let prefix = orig_doc.word_prefix().unwrap_or_else(|| "w".to_string());
         let mut ids = IdGen::new(date, &prefix);
         ids.seed_from_doc(&orig_doc);
-        let orig_rels = rel_target_map(orig_pkg, &orig_part);
+        let orig_rels = rel_info_map(orig_pkg, &orig_part);
         let empty_rels = HashMap::new();
+        let orig_hashes = orig_pkg.media_hash_map(&orig_part);
+        let empty_hashes = HashMap::new();
         let mut ctx = DiffContext::new(
             orig_styles,
             mod_styles,
             &orig_rels,
             &empty_rels,
+            &orig_hashes,
+            &empty_hashes,
             num_id_map,
             HashSet::new(),
             orig_part.clone(),
@@ -363,16 +438,31 @@ fn diff_notes_part(
                     del_note.attrs = el.attrs.clone();
                     let mut kids = Vec::new();
                     for c in el.child_elements() {
-                        if c.local() == "p" {
-                            kids.push(XmlNode::Element(mark_whole_paragraph(
+                        match c.local() {
+                            "p" => kids.push(XmlNode::Element(mark_whole_paragraph(
                                 c,
                                 ChangeMode::Delete,
                                 &mut ctx,
                                 &mut ids,
                                 true,
-                            )));
-                        } else {
-                            kids.push(XmlNode::Element(c.clone()));
+                            ))),
+                            "tbl" => kids.push(XmlNode::Element(
+                                crate::diff::table::mark_whole_table(
+                                    c,
+                                    ChangeMode::Delete,
+                                    &mut ctx,
+                                    &mut ids,
+                                    true,
+                                )?,
+                            )),
+                            "sdt" => kids.push(XmlNode::Element(mark_whole_sdt(
+                                c,
+                                ChangeMode::Delete,
+                                &mut ctx,
+                                &mut ids,
+                                true,
+                            )?)),
+                            _ => kids.push(XmlNode::Element(c.clone())),
                         }
                     }
                     del_note.children = kids;
@@ -409,16 +499,20 @@ fn diff_notes_part(
         return Ok(HashMap::new());
     };
 
-    let orig_doc = orig_pkg.parse_xml(&orig_part)?;
+    let mut orig_doc = orig_pkg.parse_xml(&orig_part)?;
     let mut mod_doc = out_pkg.parse_xml(&mod_part)?;
+    let orig_ns = element_ns_map(&orig_doc.root);
+    remap_conflicting_prefixes(&mut orig_doc.root, &orig_ns, &mut mod_doc.root);
     let prefix = mod_doc.word_prefix().unwrap_or_else(|| "w".to_string());
     let mut ids = IdGen::new(date, &prefix);
     ids.seed_from_doc(&mod_doc);
 
     let orig_notes = collect_note_map(&orig_doc, note_tag);
     let mod_notes = collect_note_map(&mod_doc, note_tag);
-    let orig_rels = rel_target_map(orig_pkg, &orig_part);
-    let mod_rels = rel_target_map(out_pkg, &mod_part);
+    let orig_rels = rel_info_map(orig_pkg, &orig_part);
+    let mod_rels = rel_info_map(out_pkg, &mod_part);
+    let orig_hashes = orig_pkg.media_hash_map(&orig_part);
+    let mod_hashes = out_pkg.media_hash_map(&mod_part);
     let used_rel_ids: HashSet<String> = mod_rels.keys().cloned().collect();
 
     let mut ctx = DiffContext::new(
@@ -426,6 +520,8 @@ fn diff_notes_part(
         mod_styles,
         &orig_rels,
         &mod_rels,
+        &orig_hashes,
+        &mod_hashes,
         num_id_map,
         used_rel_ids,
         orig_part.clone(),
@@ -486,7 +582,7 @@ fn diff_notes_part(
             let ntype = el.get_w_attr("type").unwrap_or("");
             if let Some(o_sep) = orig_notes.values().find(|on| on.get_w_attr("type") == Some(ntype)) {
                 let mut updated = el.clone();
-                updated.children = diff_blocks(&o_sep.children, &el.children, &mut ctx, &mut ids);
+                updated.children = diff_blocks(&o_sep.children, &el.children, &mut ctx, &mut ids)?;
                 new_children.push(XmlNode::Element(updated));
             } else {
                 new_children.push(XmlNode::Element(el.clone()));
@@ -497,7 +593,7 @@ fn diff_notes_part(
         if let Some(oid) = matched_mod_to_orig.get(&nid) {
             if let Some(o_note) = orig_notes.get(oid) {
                 let mut updated = el.clone();
-                updated.children = diff_blocks(&o_note.children, &el.children, &mut ctx, &mut ids);
+                updated.children = diff_blocks(&o_note.children, &el.children, &mut ctx, &mut ids)?;
                 new_children.push(XmlNode::Element(updated));
                 continue;
             }
@@ -506,16 +602,29 @@ fn diff_notes_part(
             let mut updated = el.clone();
             let mut kids = Vec::new();
             for c in el.child_elements() {
-                if c.local() == "p" {
-                    kids.push(XmlNode::Element(mark_whole_paragraph(
+                match c.local() {
+                    "p" => kids.push(XmlNode::Element(mark_whole_paragraph(
                         c,
                         ChangeMode::Insert,
                         &mut ctx,
                         &mut ids,
                         false,
-                    )));
-                } else {
-                    kids.push(XmlNode::Element(c.clone()));
+                    ))),
+                    "tbl" => kids.push(XmlNode::Element(crate::diff::table::mark_whole_table(
+                        c,
+                        ChangeMode::Insert,
+                        &mut ctx,
+                        &mut ids,
+                        false,
+                    )?)),
+                    "sdt" => kids.push(XmlNode::Element(mark_whole_sdt(
+                        c,
+                        ChangeMode::Insert,
+                        &mut ctx,
+                        &mut ids,
+                        false,
+                    )?)),
+                    _ => kids.push(XmlNode::Element(c.clone())),
                 }
             }
             updated.children = kids;
@@ -546,16 +655,29 @@ fn diff_notes_part(
         del_note.set_attr(ids.qn("id"), target_id);
         let mut kids = Vec::new();
         for c in o_note.child_elements() {
-            if c.local() == "p" {
-                kids.push(XmlNode::Element(mark_whole_paragraph(
+            match c.local() {
+                "p" => kids.push(XmlNode::Element(mark_whole_paragraph(
                     c,
                     ChangeMode::Delete,
                     &mut ctx,
                     &mut ids,
                     true,
-                )));
-            } else {
-                kids.push(XmlNode::Element(c.clone()));
+                ))),
+                "tbl" => kids.push(XmlNode::Element(crate::diff::table::mark_whole_table(
+                    c,
+                    ChangeMode::Delete,
+                    &mut ctx,
+                    &mut ids,
+                    true,
+                )?)),
+                "sdt" => kids.push(XmlNode::Element(mark_whole_sdt(
+                    c,
+                    ChangeMode::Delete,
+                    &mut ctx,
+                    &mut ids,
+                    true,
+                )?)),
+                _ => kids.push(XmlNode::Element(c.clone())),
             }
         }
         del_note.children = kids;
@@ -564,6 +686,7 @@ fn diff_notes_part(
 
     mod_doc.root.children = new_children;
     mod_doc.normalize_xml_space();
+    carry_over_namespaces(&orig_doc.root, &mut mod_doc.root);
     let new_link_rels = std::mem::take(&mut ctx.new_link_rels_to_add);
     let remap = if is_footnote {
         std::mem::take(&mut ctx.orig_footnote_remap)
@@ -573,9 +696,40 @@ fn diff_notes_part(
     out_pkg.write_xml(&mod_part, &mod_doc);
     add_new_link_rels(out_pkg, &mod_part, &new_link_rels);
     import_deleted_resources(out_pkg, &mod_part, orig_pkg, &orig_part, &mut mod_doc.root, false)?;
+    carry_over_namespaces(&orig_doc.root, &mut mod_doc.root);
+    dedup_doc_pr_ids(&mut mod_doc.root);
     out_pkg.write_xml(&mod_part, &mod_doc);
 
     Ok(remap)
+}
+
+fn find_sect_pr_mut(doc: &mut XmlDoc, target_idx: usize) -> Option<&mut XmlElement> {
+    let body = doc.root.first_child_mut("body")?;
+    let mut cur = 0usize;
+    for node in &mut body.children {
+        if let XmlNode::Element(el) = node {
+            if el.local() == "p" {
+                let has_sp = el
+                    .first_child("pPr")
+                    .and_then(|p| p.first_child("sectPr"))
+                    .is_some();
+                if has_sp {
+                    if cur == target_idx {
+                        return el
+                            .first_child_mut("pPr")
+                            .and_then(|p| p.first_child_mut("sectPr"));
+                    }
+                    cur += 1;
+                }
+            } else if el.local() == "sectPr" {
+                if cur == target_idx {
+                    return Some(el);
+                }
+                cur += 1;
+            }
+        }
+    }
+    None
 }
 
 /// Main multi-story comparison entry point.
@@ -591,7 +745,7 @@ pub fn compare_docx(
     accept_tracked_changes_in_package(&mut orig_pkg)?;
     accept_tracked_changes_in_package(&mut mod_pkg)?;
 
-    // 2. Normalize inherited xml:space="preserve" on all Word XML parts.
+    // 2. Normalize inherited xml:space="preserve" on all Word XML parts (trimming unmarked boundary spaces).
     orig_pkg.normalize_all_xml_space()?;
     mod_pkg.normalize_all_xml_space()?;
 
@@ -608,8 +762,12 @@ pub fn compare_docx(
     let num_id_map = merge_numbering_for_original(&orig_pkg, &orig_main, &mut out_pkg, &mod_main)?;
 
     // 5. Diff main document body.
-    let orig_doc = orig_pkg.parse_xml(&orig_main)?;
+    let mut orig_doc = orig_pkg.parse_xml(&orig_main)?;
     let mut mod_doc = out_pkg.parse_xml(&mod_main)?;
+    let orig_doc_ns = element_ns_map(&orig_doc.root);
+    if let Some(orig_body_mut) = orig_doc.root.first_child_mut("body") {
+        remap_conflicting_prefixes(orig_body_mut, &orig_doc_ns, &mut mod_doc.root);
+    }
     let prefix = mod_doc.word_prefix().unwrap_or_else(|| "w".to_string());
     if mod_doc.word_prefix().is_none() {
         mod_doc.ensure_xmlns("w", W_NS);
@@ -618,8 +776,10 @@ pub fn compare_docx(
     let mut body_ids = IdGen::new(date, &prefix);
     body_ids.seed_from_doc(&mod_doc);
 
-    let orig_body_rels = rel_target_map(&orig_pkg, &orig_main);
-    let mod_body_rels = rel_target_map(&mod_pkg, &mod_main);
+    let orig_body_rels = rel_info_map(&orig_pkg, &orig_main);
+    let mod_body_rels = rel_info_map(&mod_pkg, &mod_main);
+    let orig_body_hashes = orig_pkg.media_hash_map(&orig_main);
+    let mod_body_hashes = mod_pkg.media_hash_map(&mod_main);
     let body_used_rels: HashSet<String> = mod_body_rels.keys().cloned().collect();
 
     let mut body_ctx = DiffContext::new(
@@ -627,6 +787,8 @@ pub fn compare_docx(
         &mod_styles,
         &orig_body_rels,
         &mod_body_rels,
+        &orig_body_hashes,
+        &mod_body_hashes,
         &num_id_map,
         body_used_rels,
         orig_main.clone(),
@@ -637,22 +799,25 @@ pub fn compare_docx(
         mod_doc.root.first_child("body").cloned(),
     ) {
         let diffed_body_children =
-            diff_blocks(&orig_body.children, &mod_body.children, &mut body_ctx, &mut body_ids);
+            diff_blocks(&orig_body.children, &mod_body.children, &mut body_ctx, &mut body_ids)?;
         if let Some(target_body) = mod_doc.root.first_child_mut("body") {
             target_body.children = diffed_body_children;
         }
     }
 
     mod_doc.normalize_xml_space();
+    carry_over_namespaces(&orig_doc.root, &mut mod_doc.root);
     let mut footnote_pairs = std::mem::take(&mut body_ctx.footnote_pairs);
     let mut endnote_pairs = std::mem::take(&mut body_ctx.endnote_pairs);
     let body_new_links = std::mem::take(&mut body_ctx.new_link_rels_to_add);
     out_pkg.write_xml(&mod_main, &mod_doc);
     add_new_link_rels(&mut out_pkg, &mod_main, &body_new_links);
     import_deleted_resources(&mut out_pkg, &mod_main, &orig_pkg, &orig_main, &mut mod_doc.root, false)?;
+    carry_over_namespaces(&orig_doc.root, &mut mod_doc.root);
+    dedup_doc_pr_ids(&mut mod_doc.root);
     out_pkg.write_xml(&mod_main, &mod_doc);
 
-    // 6. Section-aware header & footer diffing (each unique modified part diffed once).
+    // 6. Section-aware header & footer diffing (visits BOTH modified and removed original slots).
     let orig_sections = collect_sect_hf_parts(&orig_doc, &orig_pkg, &orig_main);
     let mod_sections = collect_sect_hf_parts(&mod_doc, &out_pkg, &mod_main);
     let mut diffed_hf: HashSet<String> = HashSet::new();
@@ -671,41 +836,53 @@ pub fn compare_docx(
             let hf_prefix = m_hf.word_prefix().unwrap_or_else(|| "w".to_string());
             let mut hf_ids = IdGen::new(date, &hf_prefix);
             hf_ids.seed_from_doc(&m_hf);
-            let m_hf_rels = rel_target_map(&out_pkg, m_part);
+            let m_hf_rels = rel_info_map(&out_pkg, m_part);
+            let m_hf_hashes = out_pkg.media_hash_map(m_part);
             let hf_used_rels: HashSet<String> = m_hf_rels.keys().cloned().collect();
 
             if let Some(o_part) = o_map.and_then(|m| m.get(slot)) {
-                let Ok(o_hf) = orig_pkg.parse_xml(o_part) else {
+                let Ok(mut o_hf) = orig_pkg.parse_xml(o_part) else {
                     continue;
                 };
-                let o_hf_rels = rel_target_map(&orig_pkg, o_part);
+                let o_hf_ns = element_ns_map(&o_hf.root);
+                remap_conflicting_prefixes(&mut o_hf.root, &o_hf_ns, &mut m_hf.root);
+                let o_hf_rels = rel_info_map(&orig_pkg, o_part);
+                let o_hf_hashes = orig_pkg.media_hash_map(o_part);
                 let mut hf_ctx = DiffContext::new(
                     &orig_styles,
                     &mod_styles,
                     &o_hf_rels,
                     &m_hf_rels,
+                    &o_hf_hashes,
+                    &m_hf_hashes,
                     &num_id_map,
                     hf_used_rels,
                     o_part.clone(),
                 );
                 m_hf.root.children =
-                    diff_blocks(&o_hf.root.children, &m_hf.root.children, &mut hf_ctx, &mut hf_ids);
+                    diff_blocks(&o_hf.root.children, &m_hf.root.children, &mut hf_ctx, &mut hf_ids)?;
                 m_hf.normalize_xml_space();
+                carry_over_namespaces(&o_hf.root, &mut m_hf.root);
                 footnote_pairs.extend(hf_ctx.footnote_pairs);
                 endnote_pairs.extend(hf_ctx.endnote_pairs);
                 let hf_new_links = std::mem::take(&mut hf_ctx.new_link_rels_to_add);
                 out_pkg.write_xml(m_part, &m_hf);
                 add_new_link_rels(&mut out_pkg, m_part, &hf_new_links);
                 import_deleted_resources(&mut out_pkg, m_part, &orig_pkg, o_part, &mut m_hf.root, false)?;
+                carry_over_namespaces(&o_hf.root, &mut m_hf.root);
+                dedup_doc_pr_ids(&mut m_hf.root);
                 out_pkg.write_xml(m_part, &m_hf);
             } else {
-                // Header/footer slot exists only in modified: mark its paragraphs as inserted.
+                // Header/footer slot exists only in modified: mark all blocks as inserted.
                 let empty_rels = HashMap::new();
+                let empty_hashes = HashMap::new();
                 let mut hf_ctx = DiffContext::new(
                     &orig_styles,
                     &mod_styles,
                     &empty_rels,
                     &m_hf_rels,
+                    &empty_hashes,
+                    &m_hf_hashes,
                     &num_id_map,
                     hf_used_rels,
                     String::new(),
@@ -722,6 +899,24 @@ pub fn compare_docx(
                                 false,
                             )));
                         }
+                        XmlNode::Element(el) if el.local() == "tbl" => {
+                            kids.push(XmlNode::Element(crate::diff::table::mark_whole_table(
+                                el,
+                                ChangeMode::Insert,
+                                &mut hf_ctx,
+                                &mut hf_ids,
+                                false,
+                            )?));
+                        }
+                        XmlNode::Element(el) if el.local() == "sdt" => {
+                            kids.push(XmlNode::Element(mark_whole_sdt(
+                                el,
+                                ChangeMode::Insert,
+                                &mut hf_ctx,
+                                &mut hf_ids,
+                                false,
+                            )?));
+                        }
                         other => kids.push(other.clone()),
                     }
                 }
@@ -730,6 +925,144 @@ pub fn compare_docx(
                 out_pkg.write_xml(m_part, &m_hf);
             }
         }
+    }
+
+    // 6b. Visit headers/footers present ONLY in original (removed in modified): copy with all content marked deleted.
+    let mut deleted_hf_rid_by_orig_part: HashMap<String, String> = HashMap::new();
+    let mut mod_doc_changed = false;
+    for (sec_idx, o_map) in orig_sections.iter().enumerate() {
+        let Some(m_idx) = (if sec_idx < mod_sections.len() {
+            Some(sec_idx)
+        } else {
+            mod_sections.len().checked_sub(1)
+        }) else {
+            continue;
+        };
+        let m_map = &mod_sections[m_idx];
+        for (slot, o_part) in o_map {
+            if m_map.contains_key(slot) {
+                continue;
+            }
+            let ref_tag = if slot.kind == "header" {
+                "headerReference"
+            } else {
+                "footerReference"
+            };
+            let slot_already_present = match find_sect_pr_mut(&mut mod_doc, m_idx) {
+                None => true,
+                Some(sect_pr) => sect_pr.child_elements().any(|c| {
+                    c.local() == ref_tag
+                        && c.get_w_attr("type").unwrap_or("default") == slot.hf_type
+                }),
+            };
+            if slot_already_present {
+                continue;
+            }
+            let new_rid = if let Some(existing_rid) = deleted_hf_rid_by_orig_part.get(o_part) {
+                existing_rid.clone()
+            } else {
+                let Ok(mut o_hf) = orig_pkg.parse_xml(o_part) else {
+                    continue;
+                };
+                let hf_prefix = o_hf.word_prefix().unwrap_or_else(|| "w".to_string());
+                let mut hf_ids = IdGen::new(date, &hf_prefix);
+                hf_ids.seed_from_doc(&o_hf);
+                let o_hf_rels = rel_info_map(&orig_pkg, o_part);
+                let o_hf_hashes = orig_pkg.media_hash_map(o_part);
+                let empty_rels = HashMap::new();
+                let empty_hashes = HashMap::new();
+                let mut hf_ctx = DiffContext::new(
+                    &orig_styles,
+                    &mod_styles,
+                    &o_hf_rels,
+                    &empty_rels,
+                    &o_hf_hashes,
+                    &empty_hashes,
+                    &num_id_map,
+                    HashSet::new(),
+                    o_part.clone(),
+                );
+                let mut kids = Vec::new();
+                for node in &o_hf.root.children {
+                    match node {
+                        XmlNode::Element(el) if el.local() == "p" => {
+                            kids.push(XmlNode::Element(mark_whole_paragraph(
+                                el,
+                                ChangeMode::Delete,
+                                &mut hf_ctx,
+                                &mut hf_ids,
+                                true,
+                            )));
+                        }
+                        XmlNode::Element(el) if el.local() == "tbl" => {
+                            kids.push(XmlNode::Element(crate::diff::table::mark_whole_table(
+                                el,
+                                ChangeMode::Delete,
+                                &mut hf_ctx,
+                                &mut hf_ids,
+                                true,
+                            )?));
+                        }
+                        XmlNode::Element(el) if el.local() == "sdt" => {
+                            kids.push(XmlNode::Element(mark_whole_sdt(
+                                el,
+                                ChangeMode::Delete,
+                                &mut hf_ctx,
+                                &mut hf_ids,
+                                true,
+                            )?));
+                        }
+                        other => kids.push(other.clone()),
+                    }
+                }
+                o_hf.root.children = kids;
+                o_hf.normalize_xml_space();
+                let dest_part = out_pkg.unique_part_name(o_part);
+                let ct = if slot.kind == "header" {
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+                } else {
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+                };
+                let rel_type = if slot.kind == "header" {
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+                } else {
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+                };
+                out_pkg.write_xml(&dest_part, &o_hf);
+                out_pkg.set_content_type_override(&dest_part, ct)?;
+                let hf_new_links = std::mem::take(&mut hf_ctx.new_link_rels_to_add);
+                add_new_link_rels(&mut out_pkg, &dest_part, &hf_new_links);
+                import_deleted_resources(&mut out_pkg, &dest_part, &orig_pkg, o_part, &mut o_hf.root, false)?;
+                out_pkg.write_xml(&dest_part, &o_hf);
+                ref_parts.push(dest_part.clone());
+                footnote_pairs.extend(hf_ctx.footnote_pairs);
+                endnote_pairs.extend(hf_ctx.endnote_pairs);
+
+                let mut main_rels = out_pkg.relationships(&mod_main);
+                let rid = out_pkg.allocate_rel_id(&mod_main);
+                main_rels.push(Relationship {
+                    id: rid.clone(),
+                    rel_type: rel_type.to_string(),
+                    target: relative_target(&mod_main, &dest_part),
+                    external: false,
+                });
+                out_pkg.set_relationships(&mod_main, &main_rels);
+                deleted_hf_rid_by_orig_part.insert(o_part.clone(), rid.clone());
+                rid
+            };
+
+            mod_doc.ensure_xmlns("r", R_NS);
+            if let Some(sect_pr) = find_sect_pr_mut(&mut mod_doc, m_idx) {
+                let mut ref_el = XmlElement::w(&prefix, ref_tag);
+                ref_el.set_attr(format!("{prefix}:type"), &slot.hf_type);
+                ref_el.set_attr("r:id", &new_rid);
+                insert_sectpr_child(sect_pr, ref_el);
+                mod_doc_changed = true;
+            }
+        }
+    }
+    if mod_doc_changed {
+        out_pkg.write_xml(&mod_main, &mod_doc);
     }
 
     // 7. Footnotes & endnotes (including separator / continuationSeparator / continuationNotice).
