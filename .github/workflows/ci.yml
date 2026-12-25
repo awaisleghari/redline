@@ -44,7 +44,16 @@ jobs:
       - if: steps.modules.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline
       - run: npx --no-install tsc --noEmit -p worker
-      - run: npm run build
+      - name: Build from a clean Word WASM staging directory
+        run: |
+          rm -rf public/docx-wasm dist/docx-wasm
+          npm run build
+      - name: Verify staged and shipped Word WASM against Git
+        shell: bash
+        run: |
+          file=docx-wasm/docx_compare_wasm_bg.wasm
+          git show "HEAD:src/producer/$file" | cmp - "public/$file"
+          cmp "public/$file" "dist/$file"
       - run: cmp src/producer/pdf-wasm/pdf_compare_wasm_bg.wasm dist/pdf-wasm/pdf_compare_wasm_bg.wasm
       - run: npm test -- --config vitest.ci.config.ts
 
@@ -69,13 +78,15 @@ jobs:
           ) >"$RUNNER_TEMP/image.log" 2>&1 </dev/null &
       - name: Select pinned Rust compiler
         shell: bash
-        run: bash .github/scripts/setup-rust.sh native
+        run: bash .github/scripts/setup-rust.sh clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: crates/redline-pdf-core
+          workspaces: |
+            crates/redline-pdf-core
+            crates/redline-docx-core
           key: redline-rust-library-native
           cache-on-failure: false
-      - name: Start native tests before Node and .NET setup
+      - name: Start native tests and Word Clippy before Node and .NET setup
         shell: bash
         run: |
           # The child inherits the lock. Acquire it before forking so the
@@ -88,6 +99,9 @@ jobs:
             export CARGO_BUILD_JOBS=3
             manifest=crates/redline-pdf-core/Cargo.toml
             cargo test --locked --manifest-path "$manifest"
+            manifest=crates/redline-docx-core/Cargo.toml
+            cargo test --locked --manifest-path "$manifest"
+            cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
             touch "$RUNNER_TEMP/native.passed"
           ) >"$RUNNER_TEMP/native.log" 2>&1 </dev/null &
 
@@ -167,7 +181,7 @@ jobs:
           wait "$schema" || { echo "::error::Schema validation failed"; status=1; }
           wait "$lint" || { echo "::error::Lint failed"; status=1; }
           exit "$status"
-      - name: Require native tests to have passed
+      - name: Require native tests and Word Clippy to have passed
         if: ${{ !cancelled() }}
         shell: bash
         run: |
