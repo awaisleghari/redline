@@ -1387,12 +1387,37 @@ fn try_emit_para_join(
     if o0t.is_empty() || o1t.is_empty() || o0fmt != mfmt || o1fmt != mfmt {
         return None;
     }
-    let sep = if mt == format!("{o0t} {o1t}") {
-        " "
+
+    let (sep, kept_head, deleted_tail) = if mt == format!("{o0t} {o1t}") {
+        (" ", o0t.as_str(), "")
     } else if mt == format!("{o0t}{o1t}") {
-        ""
+        ("", o0t.as_str(), "")
     } else {
-        return None;
+        // Also match a 2-to-1 join where `o0` lost a trailing suffix on a word boundary
+        // (e.g. ["6. Indemnity", "The Provider..."] -> ["6. The Provider..."]).
+        let matched = [
+            (" ", mt.strip_suffix(&format!(" {o1t}"))),
+            ("", mt.strip_suffix(o1t.as_str())),
+        ]
+        .into_iter()
+        .find_map(|(s, head_opt)| {
+            let head = head_opt?;
+            if head.is_empty() {
+                return None;
+            }
+            let tail = o0t.strip_prefix(head)?;
+            if tail.is_empty() {
+                return None;
+            }
+            let boundary = tail.starts_with(char::is_whitespace)
+                || head.ends_with(char::is_whitespace);
+            if boundary {
+                Some((s, head, tail))
+            } else {
+                None
+            }
+        })?;
+        matched
     };
 
     let mut p0 = XmlElement::new(o0.tag.clone());
@@ -1405,7 +1430,33 @@ fn try_emit_para_join(
     set_para_mark_change(&mut ppr0, ids, "del", AUTHOR_DELETED);
     canonicalize_ppr(&mut ppr0);
     p0.children.push(XmlNode::Element(ppr0));
-    p0.children.extend(clone_non_ppr(o0));
+    if deleted_tail.is_empty() {
+        p0.children.extend(clone_non_ppr(o0));
+    } else {
+        let base_rpr = o0
+            .first_child("r")
+            .and_then(|r| r.first_child("rPr"))
+            .cloned();
+        let mut kept_r = XmlElement::w(&ids.prefix, "r");
+        if let Some(ref rpr) = base_rpr {
+            kept_r.children.push(XmlNode::Element(rpr.clone()));
+        }
+        kept_r
+            .children
+            .push(XmlNode::Element(ids.make_text_el("t", kept_head)));
+        p0.children.push(XmlNode::Element(kept_r));
+
+        let mut del = ids.make_wrapper("del", AUTHOR_DELETED);
+        let mut del_r = XmlElement::w(&ids.prefix, "r");
+        if let Some(rpr) = base_rpr {
+            del_r.children.push(XmlNode::Element(rpr));
+        }
+        del_r
+            .children
+            .push(XmlNode::Element(ids.make_text_el("delText", deleted_tail)));
+        del.children.push(XmlNode::Element(del_r));
+        p0.children.push(XmlNode::Element(del));
+    }
 
     let mut p1 = XmlElement::new(mod_p.tag.clone());
     p1.attrs = mod_p.attrs.clone();
@@ -1415,6 +1466,15 @@ fn try_emit_para_join(
     if !sep.is_empty() {
         let mut ins = ids.make_wrapper("ins", AUTHOR_INSERTED);
         let mut r = XmlElement::w(&ids.prefix, "r");
+        if let Some(rpr) = o0
+            .first_child("r")
+            .and_then(|r| r.first_child("rPr"))
+            .cloned()
+        {
+            if !deleted_tail.is_empty() {
+                r.children.push(XmlNode::Element(rpr));
+            }
+        }
         r.children.push(XmlNode::Element(ids.make_text_el("t", sep)));
         ins.children.push(XmlNode::Element(r));
         p1.children.push(XmlNode::Element(ins));
@@ -1535,5 +1595,61 @@ mod tests {
         assert!(neighbor_paras[0]
             .child_elements()
             .any(|c| c.local() == "ins" && c.word_text().contains("sixty")));
+    }
+
+    #[test]
+    fn join_with_deleted_tail_marks_del_and_deleted_para_mark() {
+        let orig = vec![
+            make_para("6. Indemnity"),
+            make_para("The Provider will indemnify the Client."),
+        ];
+        let modi = vec![make_para("6. The Provider will indemnify the Client.")];
+
+        let styles = StyleSheet::default();
+        let rels = HashMap::new();
+        let media = HashMap::new();
+        let num_map = HashMap::new();
+        let mut ctx = DiffContext {
+            orig_styles: &styles,
+            mod_styles: &styles,
+            orig_rels: &rels,
+            mod_rels: &rels,
+            orig_media_hashes: &media,
+            mod_media_hashes: &media,
+            num_id_map: &num_map,
+            footnote_pairs: Vec::new(),
+            endnote_pairs: Vec::new(),
+            orig_footnote_remap: HashMap::new(),
+            orig_endnote_remap: HashMap::new(),
+            imported_link_rels: HashMap::new(),
+            new_link_rels_to_add: Vec::new(),
+            used_rel_ids: HashSet::new(),
+            orig_part_name: "word/document.xml".to_string(),
+        };
+        let mut ids = IdGen::new(Some("2026-12-23T00:00:00Z"), "w");
+
+        let out = diff_blocks(&orig, &modi, &mut ctx, &mut ids).unwrap();
+        let paras: Vec<&XmlElement> = out
+            .iter()
+            .filter_map(|n| match n {
+                XmlNode::Element(e) if e.local() == "p" => Some(e),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paras.len(), 2);
+        assert!(paras[0]
+            .first_child("pPr")
+            .and_then(|p| p.first_child("rPr"))
+            .and_then(|r| r.first_child("del"))
+            .is_some());
+        assert!(paras[0]
+            .child_elements()
+            .any(|c| c.local() == "r" && c.word_text() == "6."));
+        assert!(paras[0]
+            .child_elements()
+            .any(|c| c.local() == "del" && c.word_text() == " Indemnity"));
+        assert!(paras[1]
+            .word_text()
+            .ends_with("The Provider will indemnify the Client."));
     }
 }

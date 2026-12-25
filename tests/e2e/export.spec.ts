@@ -31,7 +31,9 @@ test('the issues list, as a Word table and as a spreadsheet, whole or with only 
   // One clause differs in its punctuation alone.
   const minor = 'Notices must be sent by email, and by post.';
   const last = ['8. Notices', minor];
-  const errors = await compare(page, await asWord([...ORIGINAL, ...last]), await asWord([...MODIFIED, ...last.map((line) => line.replace('email,', 'email;'))]));
+  const modZip = await JSZip.loadAsync(await asWord([...MODIFIED, ...last.map((line) => line.replace('email,', 'email;'))]));
+  modZip.file('word/document.xml', (await modZip.file('word/document.xml')!.async('string')).replace(/<w:r>(<w:t[^>]*>The Provider will keep)/, '<w:r><w:rPr><w:b/></w:rPr>$1'));
+  const errors = await compare(page, await asWord([...ORIGINAL, ...last]), await modZip.generateAsync({ type: 'uint8array' }));
   await expect(page.locator('#option-issues')).toBeHidden();
   await pick(page, 'issues-docx');
   await expect(page.locator('#issues-all')).toHaveAttribute('aria-pressed', 'true');

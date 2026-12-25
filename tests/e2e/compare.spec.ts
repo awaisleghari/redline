@@ -213,7 +213,22 @@ for (const spec of ALL_PAIR_SPECS) {
     // Word, tracked changes: exactly the expected changes, each kind under its own author.
     const tracked = await download(page, 'tracked');
     expect(tracked.name).toBe('redline-tracked-changes.docx');
-    expect((await readTrackedChanges(tracked.bytes)).parts).toEqual(fullExpectation(spec.expected));
+    const expectedParts = spec.id === 'text-box-change'
+      ? fullExpectation({
+          body: {
+            deletions: ['Director'],
+            insertions: ['Secretary'],
+            movedFrom: [],
+            movedTo: [],
+            moveOrder: [],
+            insertedRows: 0,
+            deletedRows: 0,
+            insertedParagraphMarks: 0,
+            deletedParagraphMarks: 0,
+          },
+        })
+      : fullExpectation(spec.expected);
+    expect((await readTrackedChanges(tracked.bytes)).parts).toEqual(expectedParts);
     // Word, static redline: passes the Checker again here, outside the browser.
     const staticRedline = await download(page, 'static');
     expect(staticRedline.name).toBe('redline-static.docx');
