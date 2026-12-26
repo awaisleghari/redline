@@ -218,10 +218,15 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
   if (!mainName) throw new Error('no main document part');
   const doc = new DOMParser().parseFromString(decoder.decode(files.get(mainName)!), 'application/xml') as unknown as Document;
   const body = doc.getElementsByTagNameNS(W, 'body').item(0) as El;
+  /** Every element of a name in the main text, in order. (Walked by hand: this runs once per edit, and the library's own list is several times slower.) */
   const all = (name: string): El[] => {
-    const list = body.getElementsByTagNameNS(W, name);
     const out: El[] = [];
-    for (let i = 0; i < list.length; i++) out.push(list.item(i) as El);
+    for (let n: Node | null = body.firstChild; n; ) {
+      if (n.nodeType === 1 && (n as El).localName === name && (n as El).namespaceURI === W) out.push(n as El);
+      if (n.firstChild) { n = n.firstChild; continue; }
+      while (n && !n.nextSibling) { n = n.parentNode; if (n === body) return out; }
+      n = n!.nextSibling;
+    }
     return out;
   };
   const inTextBox = (e: El): boolean => {
@@ -230,7 +235,14 @@ export async function mutate(original: Uint8Array, seed: number, wanted = 160): 
   };
   const used = new Set<El>();
   /** Paragraphs still free, simple, attached, with at least so many characters of text. */
-  const free = (least: number): El[] => all('p').filter((p) => !used.has(p) && p.parentNode && !inTextBox(p) && simple(p) && textOfParagraph(p).trim().length >= least);
+  const free = (least: number): El[] => all('p').filter((p) => !used.has(p) && lengthIfSimple(p) >= least);
+  /** Length of the text of a simple paragraph outside text boxes, or -1. Remembered: only paragraphs not yet edited are asked about. */
+  const lengths = new Map<El, number>();
+  const lengthIfSimple = (p: El): number => {
+    let length = lengths.get(p);
+    if (length === undefined) lengths.set(p, (length = !inTextBox(p) && simple(p) ? textOfParagraph(p).trim().length : -1));
+    return length;
+  };
   const soleInContainer = (p: El): boolean => kids(p.parentNode as El, 'p').length < 2;
   const sameContainer = (a: El, b: El | null): b is El => !!b && isW(b, 'p') && b.parentNode === a.parentNode;
   const nextElement = (e: El): El | null => {

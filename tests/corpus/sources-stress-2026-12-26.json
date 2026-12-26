@@ -1,0 +1,922 @@
+[
+ {
+  "file": "20170825-DSTL_template_ACC_version_general_use_final.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/5a8558cbed915d74e623887a/20170825-DSTL_template_ACC_version_general_use_final.docx",
+  "title": "standard Accelerator contract template ",
+  "publisher": "GOV.UK",
+  "sha256": "e538b033baccc8c001cc931655600c74f5d238a1804cb290a987a7955b9ec66c",
+  "words": 5214
+ },
+ {
+  "file": "6405.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/6405",
+  "title": "Form 6405",
+  "publisher": "Fannie Mae",
+  "sha256": "0b9ec8c461f52b23e0075c07edfbd1b6b8cfbbff88d35eae051b13686d0c78d8",
+  "words": 3027
+ },
+ {
+  "file": "6468ml.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/6468ml",
+  "title": "Form 6468.ML",
+  "publisher": "Fannie Mae",
+  "sha256": "4bd7413a0cd691947c1fc623a4a89b2759c7c9256fcb0c85931b7f5f3ffcfc20",
+  "words": 15014
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_DPA_mandatory_buyback__CPI_-_October_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256d20244f8e000d8e7362/AHP_2021-26_Flat_Lease_-_DPA_mandatory_buyback__CPI_-_October_2023_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA flat lease (mandatory buyback - October 2023) - CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "bbb658319c04388acea901caa1f855d4e8019557f4c87cce65e1524004ad5ea6",
+  "words": 17698
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_DPA_mandatory_buyback__RPI_-_October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/652570bb2548ca000dddf0a1/AHP_2021-26_Flat_Lease_-_DPA_mandatory_buyback__RPI_-_October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA flat lease (mandatory buyback - October 2023 ) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "37b4a410f989a06df93ab7632c4b5c923d5b62c4b8ea431361a45bb7bf31846a",
+  "words": 17413
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_DPA_restricted_staircasing__CPI_-_October_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256cc4244f8e000d8e7361/AHP_2021-26_Flat_Lease_-_DPA_restricted_staircasing__CPI_-_October_2023_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA flat lease (80% restricted staircasing - October 2023) - CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "8e71b66613a5c4efae006a1f86ee86978fb61ab7ca8abdbfb0900475a7732d00",
+  "words": 16742
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_DPA_restricted_staircasing__RPI_-_October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/652570572548ca000dddf09f/AHP_2021-26_Flat_Lease_-_DPA_restricted_staircasing__RPI_-_October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA flat lease (80% restricted staircasing - October 2023) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "9afc510b5e8e3ce1265c4cfcaefc11c81ed65cba875a2fc6cc7600b20aaf3bf3",
+  "words": 16456
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_OPSO__CPI_-_October_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256d7b244f8e00138e737f/AHP_2021-26_Flat_Lease_-_OPSO__CPI_-_October_2023_.docx",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership flat lease (October 2023) - CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "5d614c34091d727e8e182f0008bcecf7deaede8121039acec1419ebe3245a88f",
+  "words": 17029
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_OPSO__RPI_-October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65257110aea2d00013219b25/AHP_2021-26_Flat_Lease_-_OPSO__RPI_-October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership flat lease (October 2023 update) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "25ec1ecca079cacf047db777bc85955e13d40d56cfb211aeb4a2ba846d1c1342",
+  "words": 16743
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_Standard_SO__RPI_-_October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256feeaea2d00013219b21/AHP_2021-26_Flat_Lease_-_Standard_SO__RPI_-_October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership flat lease (October 2023 update) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "be4b573ae7c650b4f97e299cd8dd0e2a911c95be8135660bbed3e463ba570bb5",
+  "words": 16852
+ },
+ {
+  "file": "AHP_2021-26_Flat_Lease_-_standard_SO__CPI_-_October_2023__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256bacaea2d00013219b18/AHP_2021-26_Flat_Lease_-_standard_SO__CPI_-_October_2023__.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership flat lease (October 2023) – CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "acc9023c3ef4541c608cfdb8298cef6d0aad5162993c1c1b1419217ee75b8463",
+  "words": 17138
+ },
+ {
+  "file": "AHP_2021-26_House_Lease_-_DPA_mandatory_buyback__RPI_-_October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/652570e52548ca000dddf0a3/AHP_2021-26_House_Lease_-_DPA_mandatory_buyback__RPI_-_October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA house lease (mandatory buyback - October 2023) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "7b9b36779c47e2e2b31ed4afd37870ed6ca3feab77535070815c88b651ded93c",
+  "words": 15661
+ },
+ {
+  "file": "AHP_2021-26_House_Lease_-_DPA_restricted_staircasing__CPI_-_October_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256cf1aea2d0000d219b13/AHP_2021-26_House_Lease_-_DPA_restricted_staircasing__CPI_-_October_2023_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA house lease (80% restricted staircasing - October 2023) - CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "72c5c38a8fe27749fc80174a1912cb643429a43ebbe68ce778e1ab72b8308312",
+  "words": 15035
+ },
+ {
+  "file": "AHP_2021-26_House_Lease_-_DPA_restricted_staircasing__RPI_-_October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/652570822548ca000dddf0a0/AHP_2021-26_House_Lease_-_DPA_restricted_staircasing__RPI_-_October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA house lease (80% restricted staircasing - October 2023) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "d61cff8dbe670c8a6fb0e2322f11a25a8095bfc23c598a04cc2b7b6d9165d676",
+  "words": 14750
+ },
+ {
+  "file": "AHP_2021-26_House_Lease_-_OPSO__CPI_-_October_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256da12548ca000dddf09e/AHP_2021-26_House_Lease_-_OPSO__CPI_-_October_2023_.docx",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership house lease (October 2023) - CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "bb220773993bd4826ddba34e9fb7e8f3e9e875f179e17e92ac4fb9e1498412f8",
+  "words": 15353
+ },
+ {
+  "file": "AHP_2021-26_House_Lease_-_OPSO__RPI_-_October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/652571392548ca0014ddf08e/AHP_2021-26_House_Lease_-_OPSO__RPI_-_October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership house lease (October 2023 update) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "5d0d3423196baf369b9c270fafe39ed437b78b69c3db6f474507bccce78a0bf1",
+  "words": 15067
+ },
+ {
+  "file": "AHP_2021-26_House_Lease_-_Standard_SO__RPI_-October_2023_update_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65257015aea2d00013219b22/AHP_2021-26_House_Lease_-_Standard_SO__RPI_-October_2023_update_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership house lease (October 2023 update) - RPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "35db1ffdcf34a667847b82ff5290f9091308ba635310c807a2960d3f1d2db290",
+  "words": 15092
+ },
+ {
+  "file": "AHP_2021-26_House_Lease_-_standard_SO__CPI_-_October_2023__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256c832548ca000dddf09b/AHP_2021-26_House_Lease_-_standard_SO__CPI_-_October_2023__.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership house lease (October 2023) - CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "9304a3bcc7c6288e328c0870651240fc99012e7e23485779b43b2035f82a2537",
+  "words": 15378
+ },
+ {
+  "file": "AHP_2021_to_2026_Designated_Protected_Area_Flat_Lease_-_mandatory_buyback_100___7_June_202.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/648056f6103ca6000c039a97/AHP_2021_to_2026_Designated_Protected_Area_Flat_Lease_-_mandatory_buyback_100___7_June_2023_.docx",
+  "title": "AHP 2021 to 2026 Designated Protected Area Flat Lease (mandatory buyback - 100%)  (June 2023)",
+  "publisher": "GOV.UK",
+  "sha256": "2a590aec6d4c9fece3541b55dc218079614126e77a83a91fda6cc553a52dfde7",
+  "words": 17413
+ },
+ {
+  "file": "AHP_2021_to_2026_Designated_Protected_Area_Flat_Lease_-_restricted_staircasing_80___7_June.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/648057ba103ca60013039ad4/AHP_2021_to_2026_Designated_Protected_Area_Flat_Lease_-_restricted_staircasing_80___7_June_2023_.docx",
+  "title": "AHP 2021 to 2026 Designated Protected Area Flat Lease (restricted staircasing - 80%) (June 2023)",
+  "publisher": "GOV.UK",
+  "sha256": "8d74010697b3a57bd5c609f8cba381f37ffd63de3df9e0e5daba1a32e0ab559f",
+  "words": 16456
+ },
+ {
+  "file": "AHP_2021_to_2026_Designated_Protected_Area_House_Lease_-_mandatory_buyback_100___7_June_20.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/64805771b32b9e0012a9635a/AHP_2021_to_2026_Designated_Protected_Area_House_Lease_-_mandatory_buyback_100___7_June_2023_.docx",
+  "title": "AHP 2021 to 2026 Designated Protected Area House Lease (mandatory buyback - 100%) (June 2023)",
+  "publisher": "GOV.UK",
+  "sha256": "6d09675be6ade86300e5dfad05e012d6ca89925ae9484d21ca8053f8b2eb21ac",
+  "words": 15661
+ },
+ {
+  "file": "AHP_2021_to_2026_Designated_Protected_Area_House_Lease_-_restricted_staircasing_80___7_Jun.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/6480582bb32b9e000ca9631f/AHP_2021_to_2026_Designated_Protected_Area_House_Lease_-_restricted_staircasing_80___7_June_2023_.docx",
+  "title": "AHP 2021 to 2026 Designated Protected Area House Lease (restricted staircasing - 80%) (June 2023)",
+  "publisher": "GOV.UK",
+  "sha256": "bd8233861989f8befdae440a7aab9453d1b6bbd480e835e0a5560cba209093a4",
+  "words": 14750
+ },
+ {
+  "file": "AHP_2021_to_2026_Older_Persons_Shared_Ownership_Flat_Lease__7_June_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/648058a15f7bb700127fa60b/AHP_2021_to_2026_Older_Persons_Shared_Ownership_Flat_Lease__7_June_2023_.docx",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership Flat Lease (June 2023)",
+  "publisher": "GOV.UK",
+  "sha256": "51be503e7001f9fef4ce9406ab67ec5a16c3395439e70ad6d788e67244eebe9f",
+  "words": 16743
+ },
+ {
+  "file": "AHP_2021_to_2026_Older_Persons_Shared_Ownership_House_Lease__7_June_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/6480586b103ca60013039ad6/AHP_2021_to_2026_Older_Persons_Shared_Ownership_House_Lease__7_June_2023_.DOCX",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership House Lease (June 2023)",
+  "publisher": "GOV.UK",
+  "sha256": "fec9410d77b138850c6640070bfffb3598777572601ead0a8cfab4a5c820310f",
+  "words": 15067
+ },
+ {
+  "file": "AHP_21-26_house_lease_-_DPA_mand_buyback__CPI_-_October_2023_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65256d4f2548ca0014ddf08b/AHP_21-26_house_lease_-_DPA_mand_buyback__CPI_-_October_2023_.docx",
+  "title": "AHP 2021 to 2026 Shared Ownership DPA house lease (mandatory buyback - October 2023) - CPI based rent review",
+  "publisher": "GOV.UK",
+  "sha256": "3de1e6096a0ac1877a4536ba1268a62d1f84b319128fe8b2947ea2e41963d8bc",
+  "words": 15946
+ },
+ {
+  "file": "Approved_2021-2026_SOAHP_DPA_Flat_Lease__Mandatory_Buyback_-_100__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/61555f048fa8f5297d57dce3/Approved_2021-2026_SOAHP_DPA_Flat_Lease__Mandatory_Buyback_-_100__.DOCX",
+  "title": "AHP 2021 to 2026 Designated Protected Area Flat Lease (mandatory buyback - 100%)",
+  "publisher": "GOV.UK",
+  "sha256": "33107e0a8fe071b740451a612957d95a283c29cb8cf6882f637e015901f1d2ed",
+  "words": 16521
+ },
+ {
+  "file": "Approved_2021-2026_SOAHP_DPA_Flat_Lease__Restricted_Staircasing_-_80__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/61555eb7d3bf7f55fbc3a9a8/Approved_2021-2026_SOAHP_DPA_Flat_Lease__Restricted_Staircasing_-_80__.DOCX",
+  "title": "AHP 2021 to 2026 Designated Protected Area Flat Lease (restricted staircasing - 80%)",
+  "publisher": "GOV.UK",
+  "sha256": "f0e836bde72e03ed7786b8d059f8c1c49fb1180ab4a6578439489761c5fd037a",
+  "words": 15689
+ },
+ {
+  "file": "Approved_2021-2026_SOAHP_DPA_House_Lease__Mandatory_Buyback_-_100__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/61555ee9d3bf7f5601cf2ee7/Approved_2021-2026_SOAHP_DPA_House_Lease__Mandatory_Buyback_-_100__.DOCX",
+  "title": "AHP 2021 to 2026 Designated Protected Area House Lease (mandatory buyback - 100%)",
+  "publisher": "GOV.UK",
+  "sha256": "fdb2c13b1b8e2cadce0dbe95983d292446f84d83714c7113085d844de1217069",
+  "words": 14815
+ },
+ {
+  "file": "Approved_2021-2026_SOAHP_DPA_House_Lease__Restricted_Staircasing_-_80__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/61555e30d3bf7f56003e963d/Approved_2021-2026_SOAHP_DPA_House_Lease__Restricted_Staircasing_-_80__.DOCX",
+  "title": "AHP 2021 to 2026 Designated Protected Area House Lease (restricted staircasing - 80%)",
+  "publisher": "GOV.UK",
+  "sha256": "7a93fb0e32f37128262a9575ac7934025ac9101aa5c378ac877eb1278cc292fb",
+  "words": 14059
+ },
+ {
+  "file": "Approved_2021-2026_SOAHP_OPSO_Flat_Lease__Restricted_Staircasing_-_75__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/61556178e90e0719810813d5/Approved_2021-2026_SOAHP_OPSO_Flat_Lease__Restricted_Staircasing_-_75__.DOCX",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership Flat Lease",
+  "publisher": "GOV.UK",
+  "sha256": "de4e710a32469f6b3542990b401cf2cc96f975752bffae371230c6d8a8b86e1b",
+  "words": 16000
+ },
+ {
+  "file": "Approved_2021-2026_SOAHP_OPSO_House_Lease__Restricted_Staircasing_-_75__.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/61556154d3bf7f5601cf2ee8/Approved_2021-2026_SOAHP_OPSO_House_Lease__Restricted_Staircasing_-_75__.DOCX",
+  "title": "AHP 2021 to 2026 Older Persons Shared Ownership House Lease",
+  "publisher": "GOV.UK",
+  "sha256": "b00ab40a4cdbdeb1a6f24c5acb6513213e524ec6929cd06b80619ecfe8a5ba0c",
+  "words": 14374
+ },
+ {
+  "file": "CTA_model__Trust_to_Trust_Transfer_Outgoing_Trust_continues_to_operate_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/6889ecbca11f8599944091f7/CTA_model__Trust_to_Trust_Transfer_Outgoing_Trust_continues_to_operate_.docx",
+  "title": "Commercial transfer agreement model: outgoing academy trust continues to operate",
+  "publisher": "GOV.UK",
+  "sha256": "d8998ac1dd4fcc3499b539c150cab1f3fd347930a0cb57a60b83f7f8baeb24f3",
+  "words": 6949
+ },
+ {
+  "file": "CTA_model_agreement__trust_to_trust_transfer_outgoing_trust_ceases_to_operate___1_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/6889ecab8b3a37b63e738fe9/CTA_model_agreement__trust_to_trust_transfer_outgoing_trust_ceases_to_operate___1_.docx",
+  "title": "Commercial transfer agreement model: outgoing academy trust ceases to operate",
+  "publisher": "GOV.UK",
+  "sha256": "71cbb83edbe1a231c1886b554fe4d4ff33064a59e943719b3611cb19ff10027d",
+  "words": 4532
+ },
+ {
+  "file": "Information_sharing_agreement_template_for_childminder_agencies_and_local_authorities.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/69a988838fd807b03bbe92d0/Information_sharing_agreement_template_for_childminder_agencies_and_local_authorities.docx",
+  "title": "Agreement template",
+  "publisher": "GOV.UK",
+  "sha256": "6bc63fd49da37883f35c007ab6ad9a5fdf6b5daf3bd0b0155b35e1c3d04b0a65",
+  "words": 1485
+ },
+ {
+  "file": "MSC_-_Front_Sheet_-_E_W_-_Word_v2.2_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b487584e79a175a4c2fe02/MSC_-_Front_Sheet_-_E_W_-_Word_v2.2_2025.DOCX",
+  "title": "The Model Services Contract – Front Sheet (England & Wales)",
+  "publisher": "GOV.UK",
+  "sha256": "2721b26a1de384e20c3cce18faa5db64b4eba407494d54c841cb658bd7b33b6f",
+  "words": 3060
+ },
+ {
+  "file": "MSC_-_Front_Sheet_-_Scotland_-_Word_v2.2_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b487a53e77ca8b737d37c7/MSC_-_Front_Sheet_-_Scotland_-_Word_v2.2_2025.DOCX",
+  "title": "The Model Services Contract – Front Sheet (Scotland)",
+  "publisher": "GOV.UK",
+  "sha256": "7e401e4210a3db086ef41346e7db16560b956030177d6db2e0ba20e006e818c8",
+  "words": 3221
+ },
+ {
+  "file": "Mid-Tier_Award_Form_-_Word_v1.3_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b48c9cb56d8b0856c2fe0b/Mid-Tier_Award_Form_-_Word_v1.3_2025.DOCX",
+  "title": "The Mid-Tier Contract - Award Form",
+  "publisher": "GOV.UK",
+  "sha256": "0b1c7187356b548383cdae74ed23681300e2e2b9c0d26ea7951b31066bd61588",
+  "words": 2697
+ },
+ {
+  "file": "Mid-Tier_Schedule_03__Charges__-_Word_v1.3A_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/68aef0f72f1856648215589e/Mid-Tier_Schedule_03__Charges__-_Word_v1.3A_2025.DOCX",
+  "title": "The Mid-Tier Contract - Schedule 3 (Charges)",
+  "publisher": "GOV.UK",
+  "sha256": "918e9959d5fa4a0fcbfd0aa979b5d8f08d16b08267fe1d3ff4b7a710e79f6e64",
+  "words": 2019
+ },
+ {
+  "file": "Mid-Tier_Schedule_14__Business_Continuity__Word_v1.3_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b48ee44e79a175a4c2fe2b/Mid-Tier_Schedule_14__Business_Continuity__Word_v1.3_2025.DOCX",
+  "title": "The Mid-Tier Contract - Schedule 14 (Business Continuity and Disaster Recovery)",
+  "publisher": "GOV.UK",
+  "sha256": "51bdf96488a9f02bfeeb3ccdad8cce208ffe5a5984aa8bc52c746ba3abed7eaa",
+  "words": 2100
+ },
+ {
+  "file": "Mid-Tier_Schedule_19__Corporate_Resolution_Planning__Word_v1.3_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b4909d4e79a175a4c2fe43/Mid-Tier_Schedule_19__Corporate_Resolution_Planning__Word_v1.3_2025.DOCX",
+  "title": "The Mid-Tier Contract - Schedule 19 (Corporate Resolution Planning )",
+  "publisher": "GOV.UK",
+  "sha256": "983c04c1229c728b9a9d38051cab386c1770a3d6f7707842c4512bcc99c28f3d",
+  "words": 3523
+ },
+ {
+  "file": "Mid-Tier_Schedule_22__Insurance_Requirements__Word_v1.3_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b491084a80c6718b55befc/Mid-Tier_Schedule_22__Insurance_Requirements__Word_v1.3_2025.DOCX",
+  "title": "The Mid-Tier Contract - Schedule 22 (Insurance Requirements)",
+  "publisher": "GOV.UK",
+  "sha256": "3a303a0f5a36b730c54093564f029064b480cbf869c9b9230cb78e374f936902",
+  "words": 1997
+ },
+ {
+  "file": "Mid-Tier_Schedule_23__Guarantee__Word_v1.3_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b4912ad15c152ea555bf08/Mid-Tier_Schedule_23__Guarantee__Word_v1.3_2025.DOCX",
+  "title": "The Mid-Tier Contract - Schedule 23 (Guarantee)",
+  "publisher": "GOV.UK",
+  "sha256": "07635a8b21d72b2cb09632a5036a55bd86cfbe37139d6accf7f6c05fabc17c7a",
+  "words": 4068
+ },
+ {
+  "file": "Mid-Tier_Schedule_28__ICT_Services__Word_v1.3_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b491d74e79a175a4c2fe4c/Mid-Tier_Schedule_28__ICT_Services__Word_v1.3_2025.DOCX",
+  "title": "The Mid-Tier Contract - Schedule 28 (ICT Services)",
+  "publisher": "GOV.UK",
+  "sha256": "e0b9f64fa441ff89a7dfec04d4e6191083b4ec8a05c0116e1baf95603399febb",
+  "words": 1466
+ },
+ {
+  "file": "Mid-Tier_Schedule_33__Scottish_Law__Word_v1.3_2025.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/67b492a1d15c152ea555bf0c/Mid-Tier_Schedule_33__Scottish_Law__Word_v1.3_2025.DOCX",
+  "title": "The Mid-Tier Contract - Schedule 33 (Scottish Law)",
+  "publisher": "GOV.UK",
+  "sha256": "79e09fe2277e3a446e6d41d1dc896ca13163d05a0126de3cfdbdfc8bf6b3dd19",
+  "words": 4931
+ },
+ {
+  "file": "Mid-Tier_Schedule_34__Northern_Ireland__Word_v1.3B_2026.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/69ef60c1606c20d412163448/Mid-Tier_Schedule_34__Northern_Ireland__Word_v1.3B_2026.docx",
+  "title": "The Mid-Tier Contract - Schedule 34 (Northern Ireland Law)",
+  "publisher": "GOV.UK",
+  "sha256": "6b05020544c8245d0d28a43d01120b921c64ecaaf9ba2f968fa497abe6231cf4",
+  "words": 4746
+ },
+ {
+  "file": "Model_free_school_Lease_.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/5a808324e5274a2e8ab5091e/Model_free_school_Lease_.docx",
+  "title": "Free schools, UTCs and studio schools: model lease",
+  "publisher": "GOV.UK",
+  "sha256": "8ca6a07935217a8947f1ad63ce022f7162d432bd58dc02a50791db63ea5d3133",
+  "words": 10862
+ },
+ {
+  "file": "PFI_Amends_Master_-_Dec_2021.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/61c322ef8fa8f54c1ad6a55e/PFI_Amends_Master_-_Dec_2021.docx",
+  "title": "PFI amends to master funding agreement ",
+  "publisher": "GOV.UK",
+  "sha256": "6adf0abe08cda49dd54e1bfd10936345ea040788881aeb9dd8eb11e40b04368a",
+  "words": 782
+ },
+ {
+  "file": "PFI_amends_to_single_funding_agreement_-_mainstream.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/62ab1399d3bf7f0491e5846c/PFI_amends_to_single_funding_agreement_-_mainstream.docx",
+  "title": "PFI amends to single funding agreement: mainstream ",
+  "publisher": "GOV.UK",
+  "sha256": "15073c878ae5803216a824cf59a2b31264b898e4821979254e571167854c9c2b",
+  "words": 2977
+ },
+ {
+  "file": "PFI_amends_to_supplemental_funding_agreement_-_mainstream.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/62ab13a08fa8f503ac0e3444/PFI_amends_to_supplemental_funding_agreement_-_mainstream.docx",
+  "title": "PFI amends to supplemental funding agreement: mainstream ",
+  "publisher": "GOV.UK",
+  "sha256": "2a4becc60b81065214bde2bf8ec68693434cc178f941334de755cff781e8093a",
+  "words": 3036
+ },
+ {
+  "file": "RM1557.11-G-Cloud-11-Call-off-contract.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/5ec394ef86650c279626e61b/RM1557.11-G-Cloud-11-Call-off-contract.docx",
+  "title": "G-Cloud 11 call-off contract",
+  "publisher": "GOV.UK",
+  "sha256": "0bf35468c61642950d5ab7b22fb0f186bcab60ffeb1a30d9f99896f96e275161",
+  "words": 23059
+ },
+ {
+  "file": "Rural_Connected_Communities_-_template_Grant_Agreement.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/5d5fc274e5274a1711fbe60b/Rural_Connected_Communities_-_template_Grant_Agreement.DOCX",
+  "title": "Rural Connected Communities - Template Grant Funding Agreement",
+  "publisher": "GOV.UK",
+  "sha256": "bc05ce230677c51effccc0448cd278b38f9659f29a4260453f820b85889a62ba",
+  "words": 26835
+ },
+ {
+  "file": "Template_-_Access_Agreement_to_conduct_a_fire_risk_assessment_on_a_building_covered_by_the.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/68dfd03a49e17d00a56ffdb8/Template_-_Access_Agreement_to_conduct_a_fire_risk_assessment_on_a_building_covered_by_the_Developer_Remediation_Contract.docx",
+  "title": "Template: Access Agreement to conduct a fire risk assessment on a building covered by the Developer Remediation Contract",
+  "publisher": "GOV.UK",
+  "sha256": "075965cc3659dfc800381031d588d797f09f9c47eb754566223e79c21619f92a",
+  "words": 1801
+ },
+ {
+  "file": "UKSA_Low_Value_GFA_draft_KP.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/6127956ae90e07054a62c5cb/UKSA_Low_Value_GFA_draft_KP.docx",
+  "title": "UKSA Low Value GFA",
+  "publisher": "GOV.UK",
+  "sha256": "2d3aed5172d526678ab2319214b8439f08429d610b1e9c96d0384fc20385d4b9",
+  "words": 6992
+ },
+ {
+  "file": "UK_ROK_-_Grant_Agreement_template.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/62dec1a6e90e0766b1996098/UK_ROK_-_Grant_Agreement_template.docx",
+  "title": "UK/Republic of Korea Open RAN R&D collaboration: grant funding agreement template",
+  "publisher": "GOV.UK",
+  "sha256": "073e2ce5107e2298cd485306674b51eaf275173b2b41ea0302dcaa76f2014655",
+  "words": 29170
+ },
+ {
+  "file": "UK_ROK_-_Participation_Agreement.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/62e119b6e90e0766aa16b353/UK_ROK_-_Participation_Agreement.docx",
+  "title": "UK/Republic of Korea Open RAN R&D collaboration: participation agreement",
+  "publisher": "GOV.UK",
+  "sha256": "a51fa10635e3d9451a5400f92b58c6ffc2b8a6267e9988d4d48b0b0cd79b2538",
+  "words": 933
+ },
+ {
+  "file": "form-6000.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6000",
+  "title": "Loan Documentation Requirements",
+  "publisher": "Fannie Mae",
+  "sha256": "26ad6d9bca925397ac468f5b5f5503c54150c769f11259f3913fd59d4c8c1f88",
+  "words": 7799
+ },
+ {
+  "file": "form-6001bda.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6001bda",
+  "title": "Form 6001.BDA",
+  "publisher": "Fannie Mae",
+  "sha256": "42404a3f15f8c213d5a909ce6d22e7cd102567693023761ffb62cdeb91b31d90",
+  "words": 7103
+ },
+ {
+  "file": "form-6001nr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6001nr",
+  "title": "Form 6001.NR",
+  "publisher": "Fannie Mae",
+  "sha256": "8ff9e8c1fef3b508675ae173a9197e82596ccdc7d3c2785fce30873907db2b75",
+  "words": 34048
+ },
+ {
+  "file": "form-6001nrdst.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6001nrdst",
+  "title": "Form 6001.NR.DST",
+  "publisher": "Fannie Mae",
+  "sha256": "659a2ad0672d6555166f4394dd6b5a2e1429a9fea8bd04fe39889f24e92eb322",
+  "words": 44294
+ },
+ {
+  "file": "form-6001nrml.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6001nrml",
+  "title": "Form 6001.NR.ML",
+  "publisher": "Fannie Mae",
+  "sha256": "49eda37031297aa2d012a3af13c40ac7fca741295e04b6d814b7b4be56c943a1",
+  "words": 42707
+ },
+ {
+  "file": "form-6001nrsrs.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6001nrsrs",
+  "title": "Form 6001.NR.SRS",
+  "publisher": "Fannie Mae",
+  "sha256": "a86c9a92dccef5ea2aec2a645fb4b9648dd16bdc17e698176f0bc9039947e02c",
+  "words": 44957
+ },
+ {
+  "file": "form-6001r.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6001r",
+  "title": "Form 6001.R",
+  "publisher": "Fannie Mae",
+  "sha256": "14a4b9178e4ddf9677344e62c06f53724640eef96248885c5010431611fc6b41",
+  "words": 32887
+ },
+ {
+  "file": "form-6010armd.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6010armd",
+  "title": "Form 6010.AR.MD",
+  "publisher": "Fannie Mae",
+  "sha256": "cecfd64b09e4cb6adc5e6ac4531ed5d0db8fa364a27cc93f88dcc32e1727a0dd",
+  "words": 1800
+ },
+ {
+  "file": "form-6010arva.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6010arva",
+  "title": "Form 6010.AR.VA",
+  "publisher": "Fannie Mae",
+  "sha256": "e46aead2f2d0733f33bf2a3ed27acefa584fae38410fba7c20363ac780e74442",
+  "words": 1983
+ },
+ {
+  "file": "form-6010carfl.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6010carfl",
+  "title": "Form 6010.CAR.FL",
+  "publisher": "Fannie Mae",
+  "sha256": "ee03a3165b9fe2ac4eafd8cafe735b85b642ab4d6c30c6dba35e8bf0c8820cdd",
+  "words": 1956
+ },
+ {
+  "file": "form-6010pr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6010pr",
+  "title": "Form 6010.PR",
+  "publisher": "Fannie Mae",
+  "sha256": "0f7149487559801623760ddc96180d0f4ef61479d631033e4ad7b9558453f5dd",
+  "words": 733
+ },
+ {
+  "file": "form-6015.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6015",
+  "title": "Form 6015",
+  "publisher": "Fannie Mae",
+  "sha256": "ad5b2c74fb9b90953bd52baae25c0a502bec1708ef16af019b7756c83fdbd54a",
+  "words": 8136
+ },
+ {
+  "file": "form-6018.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6018",
+  "title": "Form 6018",
+  "publisher": "Fannie Mae",
+  "sha256": "cffd45e964f43b065747830c14dad042bd9a9bd4440d37e854838cae899a8903",
+  "words": 8987
+ },
+ {
+  "file": "form-6020.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6020",
+  "title": "Form 6020",
+  "publisher": "Fannie Mae",
+  "sha256": "6bb0ea7da61c56a1f1592a5ffdb67cefa5e3851b4a4addd6ace4fde8fe7d8211",
+  "words": 8110
+ },
+ {
+  "file": "form-6022cl.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6022cl",
+  "title": "Form 6022.CL",
+  "publisher": "Fannie Mae",
+  "sha256": "0966e9bfe5ddd03445c350c246f7a2dad0681e1a3058ff0cbb9de2ec7ea30265",
+  "words": 10689
+ },
+ {
+  "file": "form-6022ml-cl.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6022ml-cl",
+  "title": "Form 6022.ML-CL",
+  "publisher": "Fannie Mae",
+  "sha256": "a07cc3d1aae48bf3e12f925c04e47cc230e2e12ddf39d77dd19909a9ecc4f0b3",
+  "words": 11235
+ },
+ {
+  "file": "form-6022ml.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6022ml",
+  "title": "Form 6022.ML",
+  "publisher": "Fannie Mae",
+  "sha256": "0342101bff1f3c7b8c80c02b588edc3a7feb1e3dc384d3b281f2f70747456fa1",
+  "words": 9727
+ },
+ {
+  "file": "form-6025ak.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025ak",
+  "title": "Form 6025.AK",
+  "publisher": "Fannie Mae",
+  "sha256": "454745a4beb5e97c1cc590d5ee891610ea6ff7e1bbcc9b52a454a34ec27320e8",
+  "words": 8151
+ },
+ {
+  "file": "form-6025al.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025al",
+  "title": "Form 6025.AL",
+  "publisher": "Fannie Mae",
+  "sha256": "1b9fa5c8c93d4a0d7f00b317297c3b8b270fee3aef47db9e33f6dda7c11362c5",
+  "words": 8322
+ },
+ {
+  "file": "form-6025az.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025az",
+  "title": "Form 6025.AZ",
+  "publisher": "Fannie Mae",
+  "sha256": "e571b192de742ef014245383194e5935ad4ce827be4fda6c93f53d518dc18bde",
+  "words": 8306
+ },
+ {
+  "file": "form-6025ca.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025ca",
+  "title": "Form 6025.CA",
+  "publisher": "Fannie Mae",
+  "sha256": "9a564226555c404f07ba57c81d01f1f7788f913f17e8133356c852475e11b871",
+  "words": 9904
+ },
+ {
+  "file": "form-6025co.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025co",
+  "title": "Form 6025.CO",
+  "publisher": "Fannie Mae",
+  "sha256": "c3caed8be267fbdd4d761b3642a5f8c6e4ec35e7ec6ea1a543f3d06731afe3b0",
+  "words": 8085
+ },
+ {
+  "file": "form-6025ct.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025ct",
+  "title": "Form 6025.CT",
+  "publisher": "Fannie Mae",
+  "sha256": "2499099c8c4201c1e64bdce8c2d4d5f62b45a408c977785d4ea640ea9d051aa5",
+  "words": 8521
+ },
+ {
+  "file": "form-6025dc.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025dc",
+  "title": "Form 6025.DC",
+  "publisher": "Fannie Mae",
+  "sha256": "0b84b452b49e7139f4ec7798a70bc37329ebb8d6d8bc8c86a185f3ac6e18e8b0",
+  "words": 8335
+ },
+ {
+  "file": "form-6025fl.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025fl",
+  "title": "Form 6025.FL",
+  "publisher": "Fannie Mae",
+  "sha256": "8b1a5004830bc548b8492623b17d5970ac2e3cc5b950a194ecad057b70f522b3",
+  "words": 8728
+ },
+ {
+  "file": "form-6025flar.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025flar",
+  "title": "Form 6025.FL.AR",
+  "publisher": "Fannie Mae",
+  "sha256": "de7a2b4c18e13979254c97f600e83228fcde48d1f4bcee9ca8174c08afe51a6a",
+  "words": 9099
+ },
+ {
+  "file": "form-6025ga.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025ga",
+  "title": "Form 6025.GA",
+  "publisher": "Fannie Mae",
+  "sha256": "fe39383423f17d72ead56b628103b60fc58cf2d83e1faf8981c8d150a6036626",
+  "words": 9095
+ },
+ {
+  "file": "form-6025il.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025il",
+  "title": "Form 6025.IL",
+  "publisher": "Fannie Mae",
+  "sha256": "363f6c202171cdde2500cf9adda8ca1a6bbc51e7b5b5405924b1a78afea9e8b4",
+  "words": 8634
+ },
+ {
+  "file": "form-6025ma.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025ma",
+  "title": "Form 6025.MA",
+  "publisher": "Fannie Mae",
+  "sha256": "dd76f8514cf20c95ffaa04d54c757db9fb2a4a73b57d1464c9bb3d8bcd447dc5",
+  "words": 8093
+ },
+ {
+  "file": "form-6025md.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025md",
+  "title": "Form 6025.MD",
+  "publisher": "Fannie Mae",
+  "sha256": "c8915ef03feecaad9fef0ce5667628e371cb67909b6b74119aa7e9380835be1e",
+  "words": 9195
+ },
+ {
+  "file": "form-6025mdar.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025mdar",
+  "title": "Form 6025.MD.AR",
+  "publisher": "Fannie Mae",
+  "sha256": "93f18c4c34fbecf18ec20df5ba0e2787c4edd8fced381c4808d00547f8ef4485",
+  "words": 9543
+ },
+ {
+  "file": "form-6025nj.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025nj",
+  "title": "Form 6025.NJ",
+  "publisher": "Fannie Mae",
+  "sha256": "f743801a6f6e6240184c34328f0e4903731573eaaa0cab3361e278f0c9adcbef",
+  "words": 8035
+ },
+ {
+  "file": "form-6025ny.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025ny",
+  "title": "Form 6025.NY",
+  "publisher": "Fannie Mae",
+  "sha256": "03968252c6782b2911f28a6eb8afe041d90eaa9ba7af62baef85813a5cd715ea",
+  "words": 8869
+ },
+ {
+  "file": "form-6025pa.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025pa",
+  "title": "Form 6025.PA",
+  "publisher": "Fannie Mae",
+  "sha256": "8dc64e1a6f77f79606ebcd726031406eec9f0e7829cbed70f5a45849ba50a00a",
+  "words": 8995
+ },
+ {
+  "file": "form-6025tx.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025tx",
+  "title": "Form 6025.TX",
+  "publisher": "Fannie Mae",
+  "sha256": "51ebd94a7063dd8dff3a5052e0682a863a585088df76c04c34718d3f00003f17",
+  "words": 11235
+ },
+ {
+  "file": "form-6025va.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025va",
+  "title": "Form 6025.VA",
+  "publisher": "Fannie Mae",
+  "sha256": "3ecb5a248363a6e8452d831fc37a166d65a7144d8f21da4889e93fbc2c335814",
+  "words": 8321
+ },
+ {
+  "file": "form-6025vaar.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025vaar",
+  "title": "Form 6025.VA.AR",
+  "publisher": "Fannie Mae",
+  "sha256": "17be1694c4a79172163825c9aef0f28a57b5e6f5acd1118a9075108030d82d16",
+  "words": 9177
+ },
+ {
+  "file": "form-6025wa.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6025wa",
+  "title": "Form 6025.WA",
+  "publisher": "Fannie Mae",
+  "sha256": "cb319fe0fd966f65e4fed853544025b26a1d3034615a84c821b3a815d5c7313e",
+  "words": 8375
+ },
+ {
+  "file": "form-6101arm-55-sofr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101arm-55-sofr",
+  "title": "Form 6101.ARM 5/5 (SOFR)",
+  "publisher": "Fannie Mae",
+  "sha256": "951345439590466ca78103c6179bbbb958fe919686473506e4bf19ee9a934e71",
+  "words": 9855
+ },
+ {
+  "file": "form-6101arm-76-sofr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101arm-76-sofr",
+  "title": "Form 6101.ARM 7/6 (SOFR)",
+  "publisher": "Fannie Mae",
+  "sha256": "4d3f3db38c6bb447b6e48fd87f66385dd17f2c948d460419fe83001b78b54a49",
+  "words": 9058
+ },
+ {
+  "file": "form-6101fr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101fr",
+  "title": "Form 6101.FR",
+  "publisher": "Fannie Mae",
+  "sha256": "30ab95d623bf0ba5084a93aa5cbde80d796fc30c09f13b54f59ce5f6dc3a1cb7",
+  "words": 6957
+ },
+ {
+  "file": "form-6101frdst.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101frdst",
+  "title": "Form 6101.FR.DST",
+  "publisher": "Fannie Mae",
+  "sha256": "c975aa4f6d0ade17755be9c95d759113c2d3ace97703fc62074e860a0b3c8dde",
+  "words": 7990
+ },
+ {
+  "file": "form-6101frml.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101frml",
+  "title": "Form 6101.FR.ML",
+  "publisher": "Fannie Mae",
+  "sha256": "6f76c477035e95373a8071b1a79df4b2b7599b1e3979b9bdad344ff9d9a80516",
+  "words": 8021
+ },
+ {
+  "file": "form-6101frsrs.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101frsrs",
+  "title": "Form 6101.FR.SRS",
+  "publisher": "Fannie Mae",
+  "sha256": "2806c99ee1eefc13b1e6a58cadb2e5c89dde131135a9fd0fb722130402c2a8e1",
+  "words": 8843
+ },
+ {
+  "file": "form-6101hyarm-sofr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101hyarm-sofr",
+  "title": "Form 6101.HYARM (SOFR)",
+  "publisher": "Fannie Mae",
+  "sha256": "3bff2655ccae7bff6163bfa0a77d4d9d9d7b32cc1086f168f6684a6b81a8af9c",
+  "words": 8122
+ },
+ {
+  "file": "form-6101sarm-sofr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6101sarm-sofr",
+  "title": "Form 6101.SARM (SOFR)",
+  "publisher": "Fannie Mae",
+  "sha256": "70d86a2e66de313c19188ce99fdf93a3b5b032160989bfe89fcc12e4e930a24b",
+  "words": 9074
+ },
+ {
+  "file": "form-6102fr.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6102fr",
+  "title": "Form 6102.FR",
+  "publisher": "Fannie Mae",
+  "sha256": "9b1e3171fa33680510684e9edc5a548bec551587d5f830f8f08cc8bf999079c0",
+  "words": 1250
+ },
+ {
+  "file": "form-6102frml.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6102frml",
+  "title": "Form 6102.FR.ML",
+  "publisher": "Fannie Mae",
+  "sha256": "db11c53158f18a20fb5acb27662fb94f51844ac257c5addc5d973558d866f2e1",
+  "words": 1282
+ },
+ {
+  "file": "form-6401.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6401",
+  "title": "Form 6401",
+  "publisher": "Fannie Mae",
+  "sha256": "068c180688b3ed8c4faa7326ded9ef93594dec7c4f2fb805b77fb11ec545dbeb",
+  "words": 3788
+ },
+ {
+  "file": "form-6401dst.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6401dst",
+  "title": "Form 6401.DST",
+  "publisher": "Fannie Mae",
+  "sha256": "c664040aa6cb1871fb733c53e2a109ba395ce39ed53ae12b34683d452c254bf6",
+  "words": 3834
+ },
+ {
+  "file": "form-6402.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6402",
+  "title": "Form 6402",
+  "publisher": "Fannie Mae",
+  "sha256": "4688573c61ff3533440793227f6de0cc069e734d6752fa8920d912a9abb890e7",
+  "words": 469
+ },
+ {
+  "file": "form-6407.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6407",
+  "title": "Form 6407",
+  "publisher": "Fannie Mae",
+  "sha256": "b76653f4ff2e8d620b71c86a99ec5cd201b8b85d03c061cde9e4add7ab94dcbe",
+  "words": 1352
+ },
+ {
+  "file": "form-6411.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6411",
+  "title": "Form 6411",
+  "publisher": "Fannie Mae",
+  "sha256": "ab0691816dd5af69bb0f14cc4e88c4e301bd31b2fd7eafd8bb8dd1b346dfef54",
+  "words": 1112
+ },
+ {
+  "file": "form-6412.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6412",
+  "title": "Form 6412",
+  "publisher": "Fannie Mae",
+  "sha256": "f62f017ad6e690878df150e871f7f03bc099f85a83cc078fcd75e85379b07668",
+  "words": 1245
+ },
+ {
+  "file": "form-6421.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6421",
+  "title": "Form 6421",
+  "publisher": "Fannie Mae",
+  "sha256": "ac964f5ffcb3cbfd6732fa1b351e79c3fc6155e136ef62a2cca1fdc8740c4f35",
+  "words": 1513
+ },
+ {
+  "file": "form-6446srs.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6446srs",
+  "title": "Form 6446.SRS",
+  "publisher": "Fannie Mae",
+  "sha256": "5e3a584ef8bc6cc393c64f6a25e225a378dd4249148918e132d0a3e72ed689d1",
+  "words": 12485
+ },
+ {
+  "file": "form-6447srs.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6447srs",
+  "title": "Form 6447.SRS",
+  "publisher": "Fannie Mae",
+  "sha256": "38790a383df4b685f1eda260453b09b673332c54936eb2eecef63b8b4a12601a",
+  "words": 4000
+ },
+ {
+  "file": "form-6469ml.docx",
+  "source": "https://multifamily.fanniemae.com/media/document/docx/form-6469ml",
+  "title": "Form 6469.ML",
+  "publisher": "Fannie Mae",
+  "sha256": "96152d5c84363805c47271eb0b19cf1eb6653a170f66199eb8d0b78453205fbe",
+  "words": 1339
+ },
+ {
+  "file": "hpr-stream-2-wave-2-annex-13-data-sharing-agreement-template.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/65365fa40b5392000da92b7d/hpr-stream-2-wave-2-annex-13-data-sharing-agreement-template.docx",
+  "title": "Annex 13 – Data sharing agreement template",
+  "publisher": "GOV.UK",
+  "sha256": "234695468d3799153e249bd5bc3165aafce3f4f9017425026edc7ed0efdb0999",
+  "words": 3551
+ },
+ {
+  "file": "sustainable-warmth-mou-draft.docx",
+  "source": "https://assets.publishing.service.gov.uk/media/60c8a7ece90e0743acb7a1ed/sustainable-warmth-mou-draft.docx",
+  "title": "Sustainable Warmth competition: draft memorandum of understanding",
+  "publisher": "GOV.UK",
+  "sha256": "48a91ac3b3156ae63e5362c5a80cfd20b2ba8ea6edb35070cfad5bd5160acf1b",
+  "words": 20678
+ }
+]
