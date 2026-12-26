@@ -273,6 +273,10 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
             if is_p_node(&container.children[ni], scope) {
                 let removed = container.children.remove(i);
                 if let XmlNode::Element(src_p) = removed {
+                    let src_sect_pr = src_p
+                        .first_w_child("pPr")
+                        .and_then(|ppr| ppr.first_w_child("sectPr"))
+                        .cloned();
                     let src_children: Vec<XmlNode> = src_p
                         .children
                         .into_iter()
@@ -286,6 +290,9 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
                         .collect();
                     // Index shifted by -1 because we removed i < ni.
                     if let XmlNode::Element(dst_p) = &mut container.children[ni - 1] {
+                        if let Some(sp) = src_sect_pr {
+                            preserve_sect_pr(dst_p, sp);
+                        }
                         let dst_scope = scope.push_element(dst_p);
                         let insert_pos = dst_p
                             .children
@@ -323,6 +330,10 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
             if merged_into_wrapper {
                 let removed = container.children.remove(i);
                 if let XmlNode::Element(src_p) = removed {
+                    let src_sect_pr = src_p
+                        .first_w_child("pPr")
+                        .and_then(|ppr| ppr.first_w_child("sectPr"))
+                        .cloned();
                     let src_children: Vec<XmlNode> = src_p
                         .children
                         .into_iter()
@@ -337,6 +348,9 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
                     if let XmlNode::Element(blk) = &mut container.children[ni - 1] {
                         let bscope = scope.push_element(blk);
                         if let Some(dst_p) = find_first_p_in_wrapper_mut(blk, &bscope) {
+                            if let Some(sp) = src_sect_pr {
+                                preserve_sect_pr(dst_p, sp);
+                            }
                             let insert_pos = dst_p
                                 .children
                                 .iter()
@@ -357,11 +371,16 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
         let kept = match &container.children[i] {
             XmlNode::Element(p) => {
                 let ps = scope.push_element(p);
-                p.child_elements().any(|c| {
-                    let (cns, cl) = ps.resolve_tag(&c.tag);
-                    !(is_word_ns(cns)
-                        && (cl == "pPr" || is_removed_wrapper(cl) || is_between_paragraphs(cl)))
-                })
+                let has_sect = p
+                    .first_w_child("pPr")
+                    .and_then(|ppr| ppr.first_w_child("sectPr"))
+                    .is_some();
+                has_sect
+                    || p.child_elements().any(|c| {
+                        let (cns, cl) = ps.resolve_tag(&c.tag);
+                        !(is_word_ns(cns)
+                            && (cl == "pPr" || is_removed_wrapper(cl) || is_between_paragraphs(cl)))
+                    })
             }
             _ => true,
         };
@@ -374,6 +393,23 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
             if next_is_tbl || prev_is_p {
                 container.children.remove(i);
             }
+        }
+    }
+
+    // 3. OOXML invariant: a w:tc must end with a w:p element (e.g. if an emptied nested w:tbl was dropped).
+    let (cns, cl) = scope.resolve_tag(&container.tag);
+    if is_word_ns(cns) && cl == "tc" {
+        let ends_with_p = container
+            .children
+            .last()
+            .is_some_and(|n| is_p_node(n, scope));
+        if !ends_with_p {
+            let pfx = if container.prefix().is_empty() {
+                "w"
+            } else {
+                container.prefix()
+            };
+            container.children.push(XmlNode::Element(XmlElement::w(pfx, "p")));
         }
     }
 }
@@ -442,7 +478,12 @@ fn unwrap_and_strip_content(parent: &mut XmlElement, parent_scope: &NsScope) {
                     }
                 }
                 let el_scope = parent_scope.push_element(&el);
+                let had_children = !el.children.is_empty();
                 unwrap_and_strip_content(&mut el, &el_scope);
+                let (ens, elocal) = el_scope.resolve_tag(&el.tag);
+                if is_word_ns(ens) && elocal == "hyperlink" && had_children && el.children.is_empty() {
+                    continue;
+                }
                 parent.children.push(XmlNode::Element(el));
             }
             other => parent.children.push(other),
@@ -450,9 +491,55 @@ fn unwrap_and_strip_content(parent: &mut XmlElement, parent_scope: &NsScope) {
     }
 }
 
+fn preserve_sect_pr(dst_p: &mut XmlElement, sp: XmlElement) {
+    let has_dst_sect = dst_p
+        .first_w_child("pPr")
+        .and_then(|ppr| ppr.first_w_child("sectPr"))
+        .is_some();
+    if !has_dst_sect {
+        if let Some(dst_ppr) = dst_p.first_w_child_mut("pPr") {
+            crate::xml_tree::insert_ppr_child(dst_ppr, sp);
+        } else {
+            let mut ppr = XmlElement::w(
+                if dst_p.prefix().is_empty() { "w" } else { dst_p.prefix() },
+                "pPr",
+            );
+            crate::xml_tree::insert_ppr_child(&mut ppr, sp);
+            dst_p.children.insert(0, XmlNode::Element(ppr));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_sect_pr_when_merging_into_sdt_wrapper() {
+        let xml = format!(
+            r#"<w:document xmlns:w="{W_NS}"><w:body>
+            <w:p><w:pPr><w:rPr><w:del w:id="1"/></w:rPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr><w:r><w:t xml:space="preserve">Lead </w:t></w:r></w:p>
+            <w:sdt><w:sdtContent><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:sdtContent></w:sdt>
+            </w:body></w:document>"#
+        );
+        let mut doc = XmlDoc::parse(&xml).unwrap();
+        accept_in_doc(&mut doc);
+        let sdt_p = doc
+            .root
+            .first_child("body")
+            .unwrap()
+            .first_child("sdt")
+            .unwrap()
+            .first_child("sdtContent")
+            .unwrap()
+            .first_child("p")
+            .unwrap();
+        assert_eq!(sdt_p.word_text(), "Lead Body");
+        assert!(sdt_p
+            .first_w_child("pPr")
+            .and_then(|ppr| ppr.first_w_child("sectPr"))
+            .is_some());
+    }
 
     #[test]
     fn ignores_drawingml_move_to_and_comments() {
@@ -476,7 +563,7 @@ mod tests {
     fn joins_paragraphs_on_deleted_mark_and_drops_deleted_rows_and_tables() {
         let xml = format!(
             r#"<w:document xmlns:w="{W_NS}"><w:body>
-            <w:p><w:pPr><w:rPr><w:del w:id="1"/></w:rPr></w:pPr><w:r><w:t>Hello </w:t></w:r><w:del><w:r><w:delText>OLD</w:delText></w:r></w:del></w:p>
+            <w:p><w:pPr><w:rPr><w:del w:id="1"/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:del><w:r><w:delText>OLD</w:delText></w:r></w:del></w:p>
             <w:p><w:r><w:t>world</w:t></w:r></w:p>
             <w:tbl><w:tr><w:trPr><w:del w:id="2"/></w:trPr><w:tc><w:p><w:r><w:t>gone</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
             </w:body></w:document>"#

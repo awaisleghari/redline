@@ -1,5 +1,6 @@
-use crate::styles::StyleSheet;
+use crate::styles::{EffectiveRunFormat, StyleSheet};
 use crate::xml_tree::{XmlElement, XmlNode};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkCtx {
@@ -49,6 +50,7 @@ pub struct Token {
     pub kind: TokenKind,
     pub rpr: Option<XmlElement>,
     pub fmt_bits: u16,
+    pub eff_fmt: EffectiveRunFormat,
     pub link: Option<LinkCtx>,
     pub leading_markers: Vec<XmlNode>,
     pub trailing_markers: Vec<XmlNode>,
@@ -70,7 +72,7 @@ impl Token {
             TokenKind::Text(s) => s.clone(),
             TokenKind::Tab => "\t".to_string(),
             TokenKind::Break(_) | TokenKind::Cr => "\n".to_string(),
-            TokenKind::NoBreakHyphen => "-".to_string(),
+            TokenKind::NoBreakHyphen => "\u{2011}".to_string(),
             TokenKind::SoftHyphen => "\u{00ad}".to_string(),
             TokenKind::FootnoteRef(id) => format!("\u{e001}fn:{id}"),
             TokenKind::EndnoteRef(id) => format!("\u{e001}en:{id}"),
@@ -103,18 +105,138 @@ pub struct ParsedParagraph {
     pub tail_markers: Vec<XmlNode>,
 }
 
+/// Pre-scan a paragraph to decide whether complex fields can be buffered atomically.
+/// When a field spans multiple paragraphs (unclosed `begin` or stray `end`) OR contains
+/// a `<w:hyperlink>` (like a Word TOC), stream mode keeps field markers and hyperlinks intact.
+fn should_stream_fields(nodes: &[XmlNode]) -> bool {
+    let mut depth: isize = 0;
+    let mut needs_stream = false;
+    scan_fields_rec(nodes, &mut depth, &mut needs_stream);
+    needs_stream || depth != 0
+}
+
+fn scan_fields_rec(nodes: &[XmlNode], depth: &mut isize, needs_stream: &mut bool) {
+    if *needs_stream {
+        return;
+    }
+    for node in nodes {
+        let XmlNode::Element(el) = node else {
+            continue;
+        };
+        let local = el.local();
+        if local == "pPr" {
+            continue;
+        }
+        if local == "hyperlink" {
+            if *depth > 0 {
+                *needs_stream = true;
+                return;
+            }
+            scan_fields_rec(&el.children, depth, needs_stream);
+            continue;
+        }
+        if local == "sdt" {
+            if let Some(sc) = el.first_child("sdtContent") {
+                scan_fields_rec(&sc.children, depth, needs_stream);
+            }
+            continue;
+        }
+        if matches!(local, "smartTag" | "customXml") {
+            scan_fields_rec(&el.children, depth, needs_stream);
+            continue;
+        }
+        if local == "r" {
+            for c in el.child_elements() {
+                if c.local() == "fldChar" {
+                    match c.get_w_attr("fldCharType") {
+                        Some("begin") => *depth += 1,
+                        Some("end") => {
+                            *depth -= 1;
+                            if *depth < 0 {
+                                *needs_stream = true;
+                                return;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Build a deterministic visual fingerprint for drawings/pictures/AlternateContent nodes
+/// using referenced media content hashes, extents (`cx`/`cy`), VML style, and embedded text.
+fn drawing_fingerprint(el: &XmlElement, media_hashes: &HashMap<String, String>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    collect_drawing_sig(el, media_hashes, &mut parts);
+    let txt = el.text_content();
+    if !txt.is_empty() {
+        parts.push(format!("txt={txt}"));
+    }
+    format!("\u{e003}{}:{}", el.local(), parts.join("|"))
+}
+
+fn collect_drawing_sig(
+    el: &XmlElement,
+    media_hashes: &HashMap<String, String>,
+    parts: &mut Vec<String>,
+) {
+    let local = el.local();
+    if local == "extent" || local == "ext" {
+        if let (Some(cx), Some(cy)) = (el.get_attr("cx"), el.get_attr("cy")) {
+            parts.push(format!("ext={cx}x{cy}"));
+        }
+    }
+    if matches!(local, "shape" | "rect" | "imagedata") {
+        if let Some(st) = el.get_attr("style") {
+            parts.push(format!("style={st}"));
+        }
+    }
+    for (k, v) in &el.attrs {
+        if k.starts_with("r:") && !v.is_empty() {
+            if let Some(h) = media_hashes.get(v.as_str()) {
+                parts.push(format!("{k}=#{h}"));
+            } else {
+                parts.push(format!("{k}={v}"));
+            }
+        }
+    }
+    for c in el.child_elements() {
+        collect_drawing_sig(c, media_hashes, parts);
+    }
+}
+
+fn is_drawing_like(el: &XmlElement) -> bool {
+    let local = el.local();
+    if matches!(local, "drawing" | "pict" | "object") {
+        return true;
+    }
+    if local == "AlternateContent" {
+        return el.child_elements().any(has_drawing_descendant);
+    }
+    false
+}
+
+fn has_drawing_descendant(el: &XmlElement) -> bool {
+    matches!(el.local(), "drawing" | "pict" | "object" | "blip" | "imagedata")
+        || el.child_elements().any(has_drawing_descendant)
+}
+
 /// Tokenize a paragraph's content (excluding `w:pPr`) into legal-aware atomic tokens.
 pub fn tokenize_paragraph<F>(
     p: &XmlElement,
     styles: &StyleSheet,
     para_style: Option<&str>,
     resolve_rel_target: &F,
+    media_hashes: &HashMap<String, String>,
 ) -> ParsedParagraph
 where
     F: Fn(&str) -> String,
 {
     let mut parsed = ParsedParagraph::default();
     let mut pending_markers: Vec<XmlNode> = Vec::new();
+    let stream_fields = should_stream_fields(&p.children);
     let mut field_depth: usize = 0;
     let mut field_buf: Vec<XmlNode> = Vec::new();
     let mut field_link: Option<LinkCtx> = None;
@@ -125,6 +247,8 @@ where
         para_style,
         None,
         resolve_rel_target,
+        media_hashes,
+        stream_fields,
         &mut parsed.tokens,
         &mut pending_markers,
         &mut field_depth,
@@ -171,6 +295,8 @@ fn walk_children<F>(
     para_style: Option<&str>,
     link_ctx: Option<&LinkCtx>,
     resolve_rel_target: &F,
+    media_hashes: &HashMap<String, String>,
+    stream_fields: bool,
     tokens: &mut Vec<Token>,
     pending_markers: &mut Vec<XmlNode>,
     field_depth: &mut usize,
@@ -188,7 +314,7 @@ fn walk_children<F>(
             continue;
         }
         if is_zero_width_marker(local) {
-            if *field_depth > 0 {
+            if !stream_fields && *field_depth > 0 {
                 field_buf.push(XmlNode::Element(el.clone()));
             } else {
                 pending_markers.push(XmlNode::Element(el.clone()));
@@ -214,6 +340,8 @@ fn walk_children<F>(
                 para_style,
                 Some(&ctx),
                 resolve_rel_target,
+                media_hashes,
+                stream_fields,
                 tokens,
                 pending_markers,
                 field_depth,
@@ -230,6 +358,8 @@ fn walk_children<F>(
                     para_style,
                     link_ctx,
                     resolve_rel_target,
+                    media_hashes,
+                    stream_fields,
                     tokens,
                     pending_markers,
                     field_depth,
@@ -243,6 +373,7 @@ fn walk_children<F>(
             // Keep simple fields atomic so instr attributes and results stay together.
             let key = format!("\u{e002}fldSimple:{}", el.get_w_attr("instr").unwrap_or(""));
             let full_key = format!("{key}:{}", el.word_text());
+            let eff_fmt = styles.effective_format(None, para_style);
             push_token(
                 tokens,
                 pending_markers,
@@ -254,7 +385,8 @@ fn walk_children<F>(
                         has_textbox: false,
                     },
                     rpr: None,
-                    fmt_bits: styles.format_bits(None, para_style),
+                    fmt_bits: eff_fmt.bits,
+                    eff_fmt,
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -269,6 +401,8 @@ fn walk_children<F>(
                 para_style,
                 link_ctx,
                 resolve_rel_target,
+                media_hashes,
+                stream_fields,
                 tokens,
                 pending_markers,
                 field_depth,
@@ -283,6 +417,8 @@ fn walk_children<F>(
                 styles,
                 para_style,
                 link_ctx,
+                media_hashes,
+                stream_fields,
                 tokens,
                 pending_markers,
                 field_depth,
@@ -291,28 +427,32 @@ fn walk_children<F>(
             );
             continue;
         }
-        // Any other inline element (m:oMath, w:object, w:drawing, etc.) kept atomic.
-        let key = format!("\u{e003}{}:{}", el.tag, el.text_content());
+        // Any other inline element (m:oMath, w:object, w:drawing, mc:AlternateContent, etc.) kept atomic.
         let has_tb = has_txbx_content(el);
-        if *field_depth > 0 {
+        let key = if has_tb {
+            format!("\u{e004}tb:{}", el.word_text())
+        } else if is_drawing_like(el) {
+            drawing_fingerprint(el, media_hashes)
+        } else {
+            format!("\u{e003}{}:{}", el.tag, el.text_content())
+        };
+        if !stream_fields && *field_depth > 0 {
             field_buf.push(XmlNode::Element(el.clone()));
         } else {
+            let eff_fmt = styles.effective_format(None, para_style);
             push_token(
                 tokens,
                 pending_markers,
                 Token {
-                    key: if has_tb {
-                        format!("\u{e004}tb:{}", el.word_text())
-                    } else {
-                        key.clone()
-                    },
+                    key: key.clone(),
                     kind: TokenKind::Atomic {
                         key,
                         el: el.clone(),
                         has_textbox: has_tb,
                     },
                     rpr: None,
-                    fmt_bits: styles.format_bits(None, para_style),
+                    fmt_bits: eff_fmt.bits,
+                    eff_fmt,
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -350,6 +490,7 @@ fn flush_field(
             kind: TokenKind::Field { key: sig, runs },
             rpr: None,
             fmt_bits: 0,
+            eff_fmt: EffectiveRunFormat::default(),
             link: field_link.clone(),
             leading_markers: Vec::new(),
             trailing_markers: Vec::new(),
@@ -363,6 +504,8 @@ fn process_run(
     styles: &StyleSheet,
     para_style: Option<&str>,
     link_ctx: Option<&LinkCtx>,
+    media_hashes: &HashMap<String, String>,
+    stream_fields: bool,
     tokens: &mut Vec<Token>,
     pending_markers: &mut Vec<XmlNode>,
     field_depth: &mut usize,
@@ -370,12 +513,61 @@ fn process_run(
     field_link: &mut Option<LinkCtx>,
 ) {
     let rpr = run.first_child("rPr").cloned();
-    let fmt_bits = styles.format_bits(rpr.as_ref(), para_style);
+    let eff_fmt = styles.effective_format(rpr.as_ref(), para_style);
+    let fmt_bits = eff_fmt.bits;
     let r_prefix = if run.prefix().is_empty() {
         "w"
     } else {
         run.prefix()
     };
+
+    if stream_fields {
+        for child in run.child_elements() {
+            if child.local() == "rPr" {
+                continue;
+            }
+            if matches!(child.local(), "fldChar" | "instrText" | "delInstrText") {
+                let key = if child.local() == "fldChar" {
+                    format!(
+                        "\u{e002}fldChar:{}",
+                        child.get_w_attr("fldCharType").unwrap_or("")
+                    )
+                } else {
+                    format!("\u{e002}instr:{}", child.text_content())
+                };
+                push_token(
+                    tokens,
+                    pending_markers,
+                    Token {
+                        key: key.clone(),
+                        kind: TokenKind::Atomic {
+                            key,
+                            el: child.clone(),
+                            has_textbox: false,
+                        },
+                        rpr: rpr.clone(),
+                        fmt_bits,
+                        eff_fmt: eff_fmt.clone(),
+                        link: link_ctx.cloned(),
+                        leading_markers: Vec::new(),
+                        trailing_markers: Vec::new(),
+                    },
+                );
+            } else {
+                emit_run_child(
+                    child,
+                    &rpr,
+                    fmt_bits,
+                    &eff_fmt,
+                    link_ctx,
+                    media_hashes,
+                    tokens,
+                    pending_markers,
+                );
+            }
+        }
+        return;
+    }
 
     // Check whether this run contains any fldChar (Word complex field begin/separate/end).
     let has_fld_char = run.child_elements().any(|c| c.local() == "fldChar");
@@ -421,7 +613,9 @@ fn process_run(
                     child,
                     &rpr,
                     fmt_bits,
+                    &eff_fmt,
                     link_ctx,
+                    media_hashes,
                     tokens,
                     pending_markers,
                 );
@@ -434,15 +628,27 @@ fn process_run(
         if child.local() == "rPr" {
             continue;
         }
-        emit_run_child(child, &rpr, fmt_bits, link_ctx, tokens, pending_markers);
+        emit_run_child(
+            child,
+            &rpr,
+            fmt_bits,
+            &eff_fmt,
+            link_ctx,
+            media_hashes,
+            tokens,
+            pending_markers,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_run_child(
     child: &XmlElement,
     rpr: &Option<XmlElement>,
     fmt_bits: u16,
+    eff_fmt: &EffectiveRunFormat,
     link_ctx: Option<&LinkCtx>,
+    media_hashes: &HashMap<String, String>,
     tokens: &mut Vec<Token>,
     pending_markers: &mut Vec<XmlNode>,
 ) {
@@ -458,6 +664,7 @@ fn emit_run_child(
                         kind: TokenKind::Text(piece),
                         rpr: rpr.clone(),
                         fmt_bits,
+                        eff_fmt: eff_fmt.clone(),
                         link: link_ctx.cloned(),
                         leading_markers: Vec::new(),
                         trailing_markers: Vec::new(),
@@ -474,6 +681,7 @@ fn emit_run_child(
                     kind: TokenKind::Tab,
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -490,6 +698,7 @@ fn emit_run_child(
                     kind: TokenKind::Break(child.clone()),
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -505,6 +714,7 @@ fn emit_run_child(
                     kind: TokenKind::Cr,
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -516,10 +726,11 @@ fn emit_run_child(
                 tokens,
                 pending_markers,
                 Token {
-                    key: "-".to_string(),
+                    key: "\u{e001}nbh".to_string(),
                     kind: TokenKind::NoBreakHyphen,
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -531,10 +742,11 @@ fn emit_run_child(
                 tokens,
                 pending_markers,
                 Token {
-                    key: "\u{00ad}".to_string(),
+                    key: "\u{e001}shy".to_string(),
                     kind: TokenKind::SoftHyphen,
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -551,6 +763,7 @@ fn emit_run_child(
                     kind: TokenKind::FootnoteRef(id),
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -567,6 +780,7 @@ fn emit_run_child(
                     kind: TokenKind::EndnoteRef(id),
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
@@ -582,8 +796,8 @@ fn emit_run_child(
                 format!("\u{e004}tb:{}", child.word_text())
             } else if other == "commentReference" {
                 format!("\u{e001}cm:{}", child.get_w_attr("id").unwrap_or(""))
-            } else if other == "drawing" || other == "pict" {
-                format!("\u{e003}{other}:{}", child.text_content())
+            } else if is_drawing_like(child) {
+                drawing_fingerprint(child, media_hashes)
             } else {
                 format!("\u{e003}{other}:{}", child.attrs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
             };
@@ -599,6 +813,7 @@ fn emit_run_child(
                     },
                     rpr: rpr.clone(),
                     fmt_bits,
+                    eff_fmt: eff_fmt.clone(),
                     link: link_ctx.cloned(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),

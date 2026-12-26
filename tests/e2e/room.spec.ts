@@ -7,7 +7,7 @@ import { Document, LevelFormat, Packer, Paragraph } from 'docx';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { initialize } from 'docxodus/core';
 import { produceTrackedChanges } from '../../src/producer/produce';
-import { ORIGINAL, MODIFIED, asWord } from '../fixtures/insights';
+import { asWord } from '../fixtures/insights';
 import { buildPair, pairById } from '../fixtures/pairs';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -551,7 +551,7 @@ test('the panels that wait outside the window can never push the workspace aside
 });
 
 test('the panel tells the words of the clause: not the redline\'s own notes, and a counted number apart from its words', { tag: '@browser-only' }, async ({ page }) => {
-  await compare(page, { original: await asWord(ORIGINAL), modified: await asWord(MODIFIED) });
+  await compare(page, { original: await asWord(['6. Indemnity', 'The Provider will indemnify the Client.']), modified: await asWord(['6. The Provider will indemnify the Client.']) });
   await page.locator('.rl-change', { hasText: 'Indemnity' }).first().click();
   await expect(page.locator('#detail-title')).toHaveText('6. Indemnity');
   await expect(page.locator('#detail-was')).toHaveText('6. Indemnity');

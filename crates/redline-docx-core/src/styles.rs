@@ -11,20 +11,87 @@ pub const FMT_HIDDEN: u16 = 32;
 pub const FMT_STRIKE: u16 = 64;
 pub const FMT_DSTRIKE: u16 = 128;
 
+pub const XFMT_OUTLINE: u16 = 1;
+pub const XFMT_SHADOW: u16 = 2;
+pub const XFMT_EMBOSS: u16 = 4;
+pub const XFMT_IMPRINT: u16 = 8;
+
+/// Normalized canonical representation of an XML element's attributes (sorted, ignoring `w:rsid*`).
+fn canonical_attrs(el: &XmlElement) -> Vec<(String, String)> {
+    let mut attrs: Vec<(String, String)> = el
+        .attrs
+        .iter()
+        .filter(|(k, _)| {
+            let l = crate::xml_tree::local_name(k);
+            !l.starts_with("rsid")
+        })
+        .map(|(k, v)| (crate::xml_tree::local_name(k).to_string(), v.clone()))
+        .collect();
+    attrs.sort();
+    attrs
+}
+
+fn canonical_prop_sig(el: &XmlElement) -> String {
+    let attrs = canonical_attrs(el);
+    attrs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// Complete effective character formatting resolved across direct `rPr` -> `rStyle` -> `pStyle` -> `docDefaults`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EffectiveRunFormat {
+    pub bits: u16,
+    pub extra_bits: u16,
+    pub u_val: Option<String>,
+    pub color: Option<String>,
+    pub highlight: Option<String>,
+    pub sz: Option<String>,
+    pub sz_cs: Option<String>,
+    pub r_fonts: Option<String>,
+    pub vert_align: Option<String>,
+    pub shd: Option<String>,
+    pub spacing: Option<String>,
+    pub position: Option<String>,
+    pub bdr: Option<String>,
+    pub em: Option<String>,
+    pub effect: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Stated {
     mask: u16,
     value: u16,
-    has_color: bool,
-    color: Option<String>,
+    extra_mask: u16,
+    extra_value: u16,
     has_u_val: bool,
     u_val: Option<String>,
+    has_color: bool,
+    color: Option<String>,
     has_sz: bool,
     sz: Option<String>,
+    has_sz_cs: bool,
+    sz_cs: Option<String>,
     has_highlight: bool,
     highlight: Option<String>,
     has_fonts: bool,
     fonts_sig: Option<String>,
+    has_vert_align: bool,
+    vert_align: Option<String>,
+    has_shd: bool,
+    shd: Option<String>,
+    has_spacing: bool,
+    spacing: Option<String>,
+    has_position: bool,
+    position: Option<String>,
+    has_bdr: bool,
+    bdr: Option<String>,
+    has_em: bool,
+    em: Option<String>,
+    has_effect: bool,
+    effect: Option<String>,
 }
 
 fn is_on(el: &XmlElement) -> bool {
@@ -48,7 +115,12 @@ fn parse_stated(rpr: Option<&XmlElement>) -> Stated {
             "i" => FMT_ITALIC,
             "u" => {
                 s.has_u_val = true;
-                s.u_val = prop.get_w_attr("val").map(String::from);
+                let v = prop.get_w_attr("val").map(|x| x.to_ascii_lowercase());
+                s.u_val = match v.as_deref() {
+                    Some("none") => None,
+                    Some(other) => Some(other.to_string()),
+                    None => Some("single".to_string()),
+                };
                 FMT_UNDERLINE
             }
             "caps" => FMT_CAPS,
@@ -56,14 +128,41 @@ fn parse_stated(rpr: Option<&XmlElement>) -> Stated {
             "vanish" => FMT_HIDDEN,
             "strike" => FMT_STRIKE,
             "dstrike" => FMT_DSTRIKE,
+            "outline" => {
+                s.extra_mask |= XFMT_OUTLINE;
+                if is_on(prop) { s.extra_value |= XFMT_OUTLINE; } else { s.extra_value &= !XFMT_OUTLINE; }
+                0
+            }
+            "shadow" => {
+                s.extra_mask |= XFMT_SHADOW;
+                if is_on(prop) { s.extra_value |= XFMT_SHADOW; } else { s.extra_value &= !XFMT_SHADOW; }
+                0
+            }
+            "emboss" => {
+                s.extra_mask |= XFMT_EMBOSS;
+                if is_on(prop) { s.extra_value |= XFMT_EMBOSS; } else { s.extra_value &= !XFMT_EMBOSS; }
+                0
+            }
+            "imprint" => {
+                s.extra_mask |= XFMT_IMPRINT;
+                if is_on(prop) { s.extra_value |= XFMT_IMPRINT; } else { s.extra_value &= !XFMT_IMPRINT; }
+                0
+            }
             "color" => {
                 s.has_color = true;
-                let themed = prop.get_w_attr("themeColor").is_some();
-                s.color = if themed {
-                    None
+                let val = prop.get_w_attr("val").map(|v| v.to_ascii_uppercase());
+                let theme = prop.get_w_attr("themeColor").map(String::from);
+                if theme.is_none() && matches!(val.as_deref(), None | Some("AUTO")) {
+                    s.color = None;
                 } else {
-                    prop.get_w_attr("val").map(|v| v.to_ascii_uppercase())
-                };
+                    s.color = Some(format!(
+                        "{}|{}|{}|{}",
+                        val.unwrap_or_default(),
+                        theme.unwrap_or_default(),
+                        prop.get_w_attr("themeTint").unwrap_or(""),
+                        prop.get_w_attr("themeShade").unwrap_or("")
+                    ));
+                }
                 0
             }
             "sz" => {
@@ -71,14 +170,76 @@ fn parse_stated(rpr: Option<&XmlElement>) -> Stated {
                 s.sz = prop.get_w_attr("val").map(String::from);
                 0
             }
+            "szCs" => {
+                s.has_sz_cs = true;
+                s.sz_cs = prop.get_w_attr("val").map(String::from);
+                0
+            }
             "highlight" => {
                 s.has_highlight = true;
-                s.highlight = prop.get_w_attr("val").map(String::from);
+                let v = prop.get_w_attr("val").map(|x| x.to_ascii_lowercase());
+                s.highlight = if v.as_deref() == Some("none") { None } else { v };
                 0
             }
             "rFonts" => {
                 s.has_fonts = true;
-                s.fonts_sig = prop.get_w_attr("ascii").map(String::from);
+                let sig = canonical_prop_sig(prop);
+                s.fonts_sig = if sig.is_empty() { None } else { Some(sig) };
+                0
+            }
+            "vertAlign" => {
+                s.has_vert_align = true;
+                let v = prop.get_w_attr("val").map(|x| x.to_ascii_lowercase());
+                s.vert_align = if matches!(v.as_deref(), None | Some("baseline")) { None } else { v };
+                0
+            }
+            "shd" => {
+                s.has_shd = true;
+                let sig = canonical_prop_sig(prop);
+                let fill = prop.get_w_attr("fill").map(|v| v.to_ascii_uppercase());
+                let val = prop.get_w_attr("val").map(|v| v.to_ascii_lowercase());
+                if (val.as_deref() == Some("clear") || val.is_none())
+                    && matches!(fill.as_deref(), None | Some("AUTO"))
+                    && prop.get_w_attr("themeFill").is_none()
+                {
+                    s.shd = None;
+                } else {
+                    s.shd = Some(sig);
+                }
+                0
+            }
+            "spacing" => {
+                s.has_spacing = true;
+                let v = prop.get_w_attr("val").map(String::from);
+                s.spacing = if v.as_deref() == Some("0") { None } else { v };
+                0
+            }
+            "position" => {
+                s.has_position = true;
+                let v = prop.get_w_attr("val").map(String::from);
+                s.position = if v.as_deref() == Some("0") { None } else { v };
+                0
+            }
+            "bdr" => {
+                s.has_bdr = true;
+                let v = prop.get_w_attr("val").map(|x| x.to_ascii_lowercase());
+                s.bdr = if matches!(v.as_deref(), None | Some("none") | Some("nil")) {
+                    None
+                } else {
+                    Some(canonical_prop_sig(prop))
+                };
+                0
+            }
+            "em" => {
+                s.has_em = true;
+                let v = prop.get_w_attr("val").map(|x| x.to_ascii_lowercase());
+                s.em = if matches!(v.as_deref(), None | Some("none")) { None } else { v };
+                0
+            }
+            "effect" => {
+                s.has_effect = true;
+                let v = prop.get_w_attr("val").map(|x| x.to_ascii_lowercase());
+                s.effect = if matches!(v.as_deref(), None | Some("none")) { None } else { v };
                 0
             }
             _ => 0,
@@ -210,6 +371,52 @@ impl StyleSheet {
         bits
     }
 
+    /// Resolve full effective visible character formatting across direct `rPr` -> `rStyle` -> `pStyle` -> `docDefaults`.
+    pub fn effective_format(&self, rpr: Option<&XmlElement>, para_style: Option<&str>) -> EffectiveRunFormat {
+        let char_style = rpr
+            .and_then(|r| r.first_child("rStyle"))
+            .and_then(|e| e.get_w_attr("val"));
+        let direct = parse_stated(rpr);
+        let mut out = EffectiveRunFormat::default();
+        let mut decided = 0u16;
+        let mut x_decided = 0u16;
+        let (mut d_u, mut d_col, mut d_hl, mut d_sz, mut d_szcs) = (false, false, false, false, false);
+        let (mut d_fonts, mut d_va, mut d_shd, mut d_sp, mut d_pos) = (false, false, false, false, false);
+        let (mut d_bdr, mut d_em, mut d_eff) = (false, false, false);
+
+        let mut apply = |s: &Stated| {
+            let fresh = s.mask & !decided;
+            out.bits |= s.value & fresh;
+            decided |= s.mask;
+            let xfresh = s.extra_mask & !x_decided;
+            out.extra_bits |= s.extra_value & xfresh;
+            x_decided |= s.extra_mask;
+            if !d_u && s.has_u_val { d_u = true; out.u_val = s.u_val.clone(); }
+            if !d_col && s.has_color { d_col = true; out.color = s.color.clone(); }
+            if !d_hl && s.has_highlight { d_hl = true; out.highlight = s.highlight.clone(); }
+            if !d_sz && s.has_sz { d_sz = true; out.sz = s.sz.clone(); }
+            if !d_szcs && s.has_sz_cs { d_szcs = true; out.sz_cs = s.sz_cs.clone(); }
+            if !d_fonts && s.has_fonts { d_fonts = true; out.r_fonts = s.fonts_sig.clone(); }
+            if !d_va && s.has_vert_align { d_va = true; out.vert_align = s.vert_align.clone(); }
+            if !d_shd && s.has_shd { d_shd = true; out.shd = s.shd.clone(); }
+            if !d_sp && s.has_spacing { d_sp = true; out.spacing = s.spacing.clone(); }
+            if !d_pos && s.has_position { d_pos = true; out.position = s.position.clone(); }
+            if !d_bdr && s.has_bdr { d_bdr = true; out.bdr = s.bdr.clone(); }
+            if !d_em && s.has_em { d_em = true; out.em = s.em.clone(); }
+            if !d_eff && s.has_effect { d_eff = true; out.effect = s.effect.clone(); }
+        };
+
+        apply(&direct);
+        for st in self.chain(char_style) {
+            apply(&st.stated);
+        }
+        for st in self.chain(para_style.or(self.default_para_style.as_deref())) {
+            apply(&st.stated);
+        }
+        apply(&self.defaults);
+        out
+    }
+
     pub fn effective_num_pr(&self, ppr: Option<&XmlElement>) -> Option<(String, String)> {
         if let Some(num_pr) = ppr.and_then(|p| p.first_child("numPr")) {
             let nid = num_pr
@@ -245,6 +452,13 @@ const TOGGLE_PROPS: &[(u16, &str)] = &[
     (FMT_HIDDEN, "vanish"),
     (FMT_STRIKE, "strike"),
     (FMT_DSTRIKE, "dstrike"),
+];
+
+const EXTRA_TOGGLE_PROPS: &[(u16, &str)] = &[
+    (XFMT_OUTLINE, "outline"),
+    (XFMT_SHADOW, "shadow"),
+    (XFMT_EMBOSS, "emboss"),
+    (XFMT_IMPRINT, "imprint"),
 ];
 
 /// Ensure `rpr` explicitly matches `desired_bits` when rendered under `target_styles` and
@@ -285,36 +499,95 @@ pub fn materialize_format_overrides(
     }
 }
 
-/// Build an `rPr` snapshot representing `orig_rpr` + explicit toggle bits from `orig_bits`
+/// Build an `rPr` snapshot representing `orig_rpr` + explicit overrides from `orig_fmt`
 /// suitable for embedding inside `<w:rPrChange w:id="..." w:author="..." w:date="..."><w:rPr>...</w:rPr></w:rPrChange>`.
 pub fn build_old_rpr_snapshot(
     prefix: &str,
     orig_rpr: Option<&XmlElement>,
-    orig_bits: u16,
-    mod_bits: u16,
+    orig_fmt: &EffectiveRunFormat,
+    mod_fmt: &EffectiveRunFormat,
 ) -> XmlElement {
     let mut snap = orig_rpr
         .cloned()
         .unwrap_or_else(|| XmlElement::w(prefix, "rPr"));
     // Never nest rPrChange inside rPrChange/rPr.
     snap.remove_child_elements(|c| c.local() == "rPrChange");
-    let diff = orig_bits ^ mod_bits;
+    let diff = orig_fmt.bits ^ mod_fmt.bits;
     for &(bit, name) in TOGGLE_PROPS {
         if diff & bit != 0 && snap.first_child(name).is_none() {
-            let want_on = (orig_bits & bit) != 0;
+            let want_on = (orig_fmt.bits & bit) != 0;
             let mut prop = XmlElement::w(prefix, name);
             if name == "u" {
-                prop.set_attr(format!("{prefix}:val"), if want_on { "single" } else { "none" });
+                prop.set_attr(format!("{prefix}:val"), if want_on { orig_fmt.u_val.as_deref().unwrap_or("single") } else { "none" });
             } else if !want_on {
                 prop.set_attr(format!("{prefix}:val"), "0");
             }
             insert_rpr_child(&mut snap, prop);
         }
     }
+    let xdiff = orig_fmt.extra_bits ^ mod_fmt.extra_bits;
+    for &(bit, name) in EXTRA_TOGGLE_PROPS {
+        if xdiff & bit != 0 && snap.first_child(name).is_none() {
+            let mut prop = XmlElement::w(prefix, name);
+            if (orig_fmt.extra_bits & bit) == 0 {
+                prop.set_attr(format!("{prefix}:val"), "0");
+            }
+            insert_rpr_child(&mut snap, prop);
+        }
+    }
+    // Materialize explicit reset values for non-toggle properties added in `modified` so Reject All clears them.
+    if orig_fmt.vert_align != mod_fmt.vert_align && snap.first_child("vertAlign").is_none() {
+        let mut el = XmlElement::w(prefix, "vertAlign");
+        el.set_attr(format!("{prefix}:val"), orig_fmt.vert_align.as_deref().unwrap_or("baseline"));
+        insert_rpr_child(&mut snap, el);
+    }
+    if orig_fmt.highlight != mod_fmt.highlight && snap.first_child("highlight").is_none() {
+        let mut el = XmlElement::w(prefix, "highlight");
+        el.set_attr(format!("{prefix}:val"), orig_fmt.highlight.as_deref().unwrap_or("none"));
+        insert_rpr_child(&mut snap, el);
+    }
+    if orig_fmt.color != mod_fmt.color && snap.first_child("color").is_none() {
+        let mut el = XmlElement::w(prefix, "color");
+        if let Some(ref c) = orig_fmt.color {
+            let mut parts = c.split('|');
+            let val = parts.next().unwrap_or("auto");
+            let theme_color = parts.next().unwrap_or("");
+            let theme_tint = parts.next().unwrap_or("");
+            let theme_shade = parts.next().unwrap_or("");
+            el.set_attr(format!("{prefix}:val"), if val.is_empty() { "auto" } else { val });
+            if !theme_color.is_empty() {
+                el.set_attr(format!("{prefix}:themeColor"), theme_color);
+            }
+            if !theme_tint.is_empty() {
+                el.set_attr(format!("{prefix}:themeTint"), theme_tint);
+            }
+            if !theme_shade.is_empty() {
+                el.set_attr(format!("{prefix}:themeShade"), theme_shade);
+            }
+        } else {
+            el.set_attr(format!("{prefix}:val"), "auto");
+        }
+        insert_rpr_child(&mut snap, el);
+    }
+    if orig_fmt.sz != mod_fmt.sz && snap.first_child("sz").is_none() {
+        if let Some(ref sz) = orig_fmt.sz {
+            let mut el = XmlElement::w(prefix, "sz");
+            el.set_attr(format!("{prefix}:val"), sz);
+            insert_rpr_child(&mut snap, el);
+        }
+    }
+    if orig_fmt.sz_cs != mod_fmt.sz_cs && snap.first_child("szCs").is_none() {
+        if let Some(ref sz) = orig_fmt.sz_cs {
+            let mut el = XmlElement::w(prefix, "szCs");
+            el.set_attr(format!("{prefix}:val"), sz);
+            insert_rpr_child(&mut snap, el);
+        }
+    }
+    crate::xml_tree::canonicalize_rpr(&mut snap, false);
     snap
 }
 
-/// Strip `rPr`, `sectPr`, `pPrChange`, and `rPrChange` from a `w:pPr` clone for comparison
+/// Strip `rPr`, `sectPr`, and `pPrChange` from a `w:pPr` clone for layout comparison
 /// or `w:pPrChange/w:pPr` snapshot.
 pub fn layout_ppr_snapshot(prefix: &str, ppr: Option<&XmlElement>) -> XmlElement {
     let mut snap = XmlElement::w(prefix, "pPr");
@@ -331,10 +604,44 @@ pub fn layout_ppr_snapshot(prefix: &str, ppr: Option<&XmlElement>) -> XmlElement
     snap
 }
 
+/// Snapshot a `w:pPr` including `w:sectPr` (without nested `sectPrChange` / `pPrChange` / `rPr`).
+pub fn ppr_snapshot_with_sect(prefix: &str, ppr: Option<&XmlElement>) -> XmlElement {
+    let mut snap = layout_ppr_snapshot(prefix, ppr);
+    if let Some(sp) = ppr.and_then(|p| p.first_child("sectPr")) {
+        let mut clean = clean_sect_pr(sp);
+        clean.remove_child_elements(|c| c.local() == "sectPrChange");
+        crate::xml_tree::insert_ppr_child(&mut snap, clean);
+    }
+    snap
+}
+
 pub fn ppr_layout_equal(a: Option<&XmlElement>, b: Option<&XmlElement>) -> bool {
     let sa = layout_ppr_snapshot("w", a);
     let sb = layout_ppr_snapshot("w", b);
     sa.children == sb.children
+}
+
+pub fn clean_sect_pr(sect: &XmlElement) -> XmlElement {
+    let mut out = sect.clone();
+    out.attrs.retain(|(k, _)| !crate::xml_tree::local_name(k).starts_with("rsid"));
+    out.remove_child_elements(|c| c.local() == "sectPrChange");
+    out
+}
+
+/// Compare two `w:sectPr` elements for visible section property changes (page size, orientation,
+/// margins, columns, section break type, titlePg, etc.), ignoring `headerReference`, `footerReference`,
+/// `sectPrChange`, and `w:rsid*` attributes.
+pub fn sect_pr_equal(a: &XmlElement, b: &XmlElement) -> bool {
+    fn sig(sect: &XmlElement) -> Vec<(String, Vec<(String, String)>)> {
+        let mut items: Vec<(String, Vec<(String, String)>)> = sect
+            .child_elements()
+            .filter(|c| !matches!(c.local(), "headerReference" | "footerReference" | "sectPrChange"))
+            .map(|c| (c.local().to_string(), canonical_attrs(c)))
+            .collect();
+        items.sort();
+        items
+    }
+    sig(a) == sig(b)
 }
 
 #[cfg(test)]

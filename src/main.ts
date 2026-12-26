@@ -2326,12 +2326,14 @@ async function create(): Promise<void> {
     const comparisonId = nextComparisonId++;
     stopCreateClock = startCreateClock(Math.max(original.mainTextBytes, modified.mainTextBytes));
     const result = await runComparison(original.bytes, modified.bytes, details, {
-      produce: (a, b) => producer.compare(a, b),
+      produce: (a, b) => producer.compare(a, b, 'rust'),
+      fallbackProduce: (a, b) => producer.compare(a, b, 'docxodus'),
       makeStatic: (tracked, source, info) => producer.makeStatic(tracked, source, info),
       checkTracked: (input) => checker.checkTrackedChanges(input, comparisonId),
       checkStatic: (input) => checker.checkStaticRedline(input, comparisonId),
     });
     status.dataset.engineMs = String(Math.round(result.engineMs));
+    status.dataset.usedFallback = String(Boolean(result.usedFallback));
     await show(result, names, when);
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_CREATING_MS - (performance.now() - started))));
     outcome = () => {

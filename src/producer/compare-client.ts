@@ -3,10 +3,10 @@
  * from two uploads, and the static redline from the tracked-changes file.
  */
 import type { UploadInspection } from './inspect-upload';
-import type { ProducerRequest, ProducerResponse } from './protocol';
+import type { CompareEngine, ProducerRequest, ProducerResponse } from './protocol';
 import type { ScrubDocxOptions, ScrubDocxReport, ScrubDocxResult } from './scrub-docx';
 
-export type { ScrubDocxOptions, ScrubDocxReport, ScrubDocxResult, UploadInspection };
+export type { CompareEngine, ScrubDocxOptions, ScrubDocxReport, ScrubDocxResult, UploadInspection };
 
 export interface CompareResult {
   /** The tracked-changes Word file. */
@@ -57,20 +57,25 @@ export class CompareClient {
   }
 
   private attach(worker: Worker): Worker {
-    worker.onmessage = (event: MessageEvent<ProducerResponse>) => {
-      if (this.worker !== worker) return;
-      const response = event.data;
-      const waiting = this.pending.get(response.id);
-      if (!waiting) return;
-      this.pending.delete(response.id);
-      if (response.type === 'failed') waiting.reject(new Error(response.message));
-      else waiting.resolve(response);
-    };
     const handleCrash = (message: string): void => {
       if (this.worker !== worker) return;
       this.worker = undefined;
       worker.terminate();
       this.rejectAll(new Error(message));
+    };
+    worker.onmessage = (event: MessageEvent<ProducerResponse>) => {
+      if (this.worker !== worker) return;
+      const response = event.data;
+      if (response.type === 'failed' && response.fatal) {
+        // Poisoned WASM instance: terminate worker so the next call respawns a clean one.
+        handleCrash(response.message);
+        return;
+      }
+      const waiting = this.pending.get(response.id);
+      if (!waiting) return;
+      this.pending.delete(response.id);
+      if (response.type === 'failed') waiting.reject(new Error(response.message));
+      else waiting.resolve(response);
     };
     worker.onerror = (event) => handleCrash(event.message || 'The compare engine stopped unexpectedly.');
     worker.onmessageerror = () => handleCrash('The compare engine returned an unreadable reply.');
@@ -108,9 +113,9 @@ export class CompareClient {
   }
 
   /** The worker receives its own copies; the caller's bytes stay usable (the Checker needs them). */
-  async compare(original: Uint8Array, modified: Uint8Array): Promise<CompareResult> {
+  async compare(original: Uint8Array, modified: Uint8Array, engine: CompareEngine = 'rust'): Promise<CompareResult> {
     const response = await this.send(
-      (id) => ({ type: 'compare', id, original: copy(original), modified: copy(modified) }),
+      (id) => ({ type: 'compare', id, original: copy(original), modified: copy(modified), engine }),
       (request) => (request.type === 'compare' ? [request.original, request.modified] : []),
     );
     if (response.type !== 'compared') throw new Error('The compare engine gave an unexpected reply.');

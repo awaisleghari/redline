@@ -14,12 +14,21 @@ pub enum ChangeMode {
     MoveTo,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelInfo {
+    pub target: String,
+    pub rel_type: String,
+    pub external: bool,
+}
+
 #[derive(Debug)]
 pub struct DiffContext<'a> {
     pub orig_styles: &'a StyleSheet,
     pub mod_styles: &'a StyleSheet,
-    pub orig_rels: &'a HashMap<String, String>,
-    pub mod_rels: &'a HashMap<String, String>,
+    pub orig_rels: &'a HashMap<String, RelInfo>,
+    pub mod_rels: &'a HashMap<String, RelInfo>,
+    pub orig_media_hashes: &'a HashMap<String, String>,
+    pub mod_media_hashes: &'a HashMap<String, String>,
     /// Map from `orig` numId -> `out` numId (applied ONLY to deleted paragraphs from orig).
     pub num_id_map: &'a HashMap<String, String>,
     /// Map from `orig` footnote id -> (new_out_id, is_deleted) collected during body diff.
@@ -28,20 +37,23 @@ pub struct DiffContext<'a> {
     /// Remapped ids for deleted `orig` notes that collided with `mod` note ids.
     pub orig_footnote_remap: HashMap<String, String>,
     pub orig_endnote_remap: HashMap<String, String>,
-    /// Link rels imported from `orig` into the current part: (target, anchor) -> rId.
-    pub imported_link_rels: HashMap<String, String>,
-    pub new_link_rels_to_add: Vec<(String, String, bool)>,
+    /// Link rels imported from `orig` into the current part: (rel_type, external, target) -> rId.
+    pub imported_link_rels: HashMap<(String, bool, String), String>,
+    pub new_link_rels_to_add: Vec<(String, String, String, bool)>,
     pub used_rel_ids: HashSet<String>,
-    /// Original document paragraphs whose `w:del` / `w:ins` wraps imported `r:*` subtrees.
+    /// Original document part name for resource imports.
     pub orig_part_name: String,
 }
 
 impl<'a> DiffContext<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         orig_styles: &'a StyleSheet,
         mod_styles: &'a StyleSheet,
-        orig_rels: &'a HashMap<String, String>,
-        mod_rels: &'a HashMap<String, String>,
+        orig_rels: &'a HashMap<String, RelInfo>,
+        mod_rels: &'a HashMap<String, RelInfo>,
+        orig_media_hashes: &'a HashMap<String, String>,
+        mod_media_hashes: &'a HashMap<String, String>,
         num_id_map: &'a HashMap<String, String>,
         used_rel_ids: HashSet<String>,
         orig_part_name: String,
@@ -51,6 +63,8 @@ impl<'a> DiffContext<'a> {
             mod_styles,
             orig_rels,
             mod_rels,
+            orig_media_hashes,
+            mod_media_hashes,
             num_id_map,
             footnote_pairs: Vec::new(),
             endnote_pairs: Vec::new(),
@@ -64,11 +78,11 @@ impl<'a> DiffContext<'a> {
     }
 
     pub fn resolve_orig_rel(&self, rid: &str) -> String {
-        self.orig_rels.get(rid).cloned().unwrap_or_default()
+        self.orig_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default()
     }
 
     pub fn resolve_mod_rel(&self, rid: &str) -> String {
-        self.mod_rels.get(rid).cloned().unwrap_or_default()
+        self.mod_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default()
     }
 
     pub fn ensure_orig_link_rid(&mut self, link: &LinkCtx) -> Option<String> {
@@ -76,13 +90,26 @@ impl<'a> DiffContext<'a> {
         if link.target.is_empty() {
             return Some(orig_rid.to_string());
         }
-        // Check if modified already has a rel pointing to the exact same target.
-        for (rid, target) in self.mod_rels {
-            if target == &link.target {
+        let orig_info = self.orig_rels.get(orig_rid);
+        let rel_type = orig_info
+            .map(|r| r.rel_type.clone())
+            .unwrap_or_else(|| {
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+                    .to_string()
+            });
+        let is_ext = orig_info.map(|r| r.external).unwrap_or_else(|| {
+            link.target.contains("://")
+                || link.target.starts_with("mailto:")
+                || link.target.starts_with("tel:")
+        });
+        // Check if modified already has a rel with identical type, TargetMode, and target.
+        for (rid, info) in self.mod_rels {
+            if info.rel_type == rel_type && info.external == is_ext && info.target == link.target {
                 return Some(rid.clone());
             }
         }
-        if let Some(existing) = self.imported_link_rels.get(&link.target) {
+        let key = (rel_type.clone(), is_ext, link.target.clone());
+        if let Some(existing) = self.imported_link_rels.get(&key) {
             return Some(existing.clone());
         }
         let mut n = 1usize;
@@ -94,13 +121,9 @@ impl<'a> DiffContext<'a> {
             }
             n += 1;
         };
-        let is_ext = link.target.contains("://")
-            || link.target.starts_with("mailto:")
-            || link.target.starts_with("tel:");
         self.new_link_rels_to_add
-            .push((new_rid.clone(), link.target.clone(), is_ext));
-        self.imported_link_rels
-            .insert(link.target.clone(), new_rid.clone());
+            .push((new_rid.clone(), link.target.clone(), rel_type, is_ext));
+        self.imported_link_rels.insert(key, new_rid.clone());
         Some(new_rid)
     }
 
@@ -176,8 +199,8 @@ fn token_to_run(
         TokenKind::Atomic { el, .. } => {
             if el.local() == "fldSimple" || el.prefix() == "m" {
                 let mut cloned = el.clone();
-                // Keep tracked-change wrapper INSIDE w:fldSimple so w:delText is always inside w:del!
                 if el.local() == "fldSimple" {
+                    // Keep tracked-change wrapper INSIDE w:fldSimple so w:delText is always inside w:del!
                     match mode {
                         ChangeMode::Delete => {
                             let mut kids = std::mem::take(&mut cloned.children);
@@ -210,8 +233,33 @@ fn token_to_run(
                         }
                         ChangeMode::Normal => {}
                     }
+                    return Some(cloned);
                 }
-                return Some(cloned);
+                // Wrap m:oMath directly in w:ins / w:del / w:moveFrom / w:moveTo (never inside w:r).
+                let wrapped = match mode {
+                    ChangeMode::Delete => {
+                        let mut w = ids.make_wrapper("del", AUTHOR_DELETED);
+                        w.children.push(XmlNode::Element(cloned));
+                        w
+                    }
+                    ChangeMode::Insert => {
+                        let mut w = ids.make_wrapper("ins", AUTHOR_INSERTED);
+                        w.children.push(XmlNode::Element(cloned));
+                        w
+                    }
+                    ChangeMode::MoveFrom => {
+                        let mut w = ids.make_wrapper("moveFrom", crate::diff::ids::AUTHOR_MOVED);
+                        w.children.push(XmlNode::Element(cloned));
+                        w
+                    }
+                    ChangeMode::MoveTo => {
+                        let mut w = ids.make_wrapper("moveTo", crate::diff::ids::AUTHOR_MOVED);
+                        w.children.push(XmlNode::Element(cloned));
+                        w
+                    }
+                    ChangeMode::Normal => cloned,
+                };
+                return Some(wrapped);
             }
             let mut cloned = el.clone();
             if in_del {
@@ -420,8 +468,12 @@ impl ParagraphBuilder {
         // Handle non-text inline tokens.
         self.flush_text(ids);
         if let Some(el) = token_to_run(tok, mode, rpr.as_ref(), ids) {
-            // `w:fldSimple` / `m:oMath` live directly inside `w:p`, not inside `w:ins`/`w:del` wrapper if invalid.
-            if el.local() == "fldSimple" || el.prefix() == "m" {
+            // `w:fldSimple` / `m:oMath` live directly inside `w:p`, not inside an extra `w:ins`/`w:del` wrapper.
+            if el.local() == "fldSimple"
+                || el.prefix() == "m"
+                || (matches!(el.local(), "ins" | "del" | "moveFrom" | "moveTo")
+                    && el.child_elements().any(|c| c.prefix() == "m"))
+            {
                 self.flush_wrapper(ids);
                 self.open_link_children.push(XmlNode::Element(el));
             } else {
@@ -448,8 +500,13 @@ pub fn emit_whole_paragraph_content(
 ) -> Vec<XmlNode> {
     let styles = if is_orig { ctx.orig_styles } else { ctx.mod_styles };
     let rels = if is_orig { ctx.orig_rels } else { ctx.mod_rels };
-    let resolver = |rid: &str| rels.get(rid).cloned().unwrap_or_default();
-    let parsed = tokenize_paragraph(p, styles, target_para_style, &resolver);
+    let media_hashes = if is_orig {
+        ctx.orig_media_hashes
+    } else {
+        ctx.mod_media_hashes
+    };
+    let resolver = |rid: &str| rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
+    let parsed = tokenize_paragraph(p, styles, target_para_style, &resolver, media_hashes);
 
     let mut b = ParagraphBuilder::new();
     for tok in &parsed.tokens {
@@ -491,10 +548,11 @@ pub fn emit_whole_paragraph_content(
 /// Diff two matched paragraphs inline and return the new child nodes (excluding `w:pPr`).
 /// Handles:
 /// - Legal-aware Myers diff + anti-confetti smoothing
-/// - Formatting-only changes via `<w:rPrChange>` (preserving exact original formatting for Reject All!)
+/// - Full formatting-only changes via `<w:rPrChange>` (preserving exact original formatting for Reject All!)
 /// - Hyperlink add/remove/retarget (never wrapping `w:hyperlink` inside `w:ins`/`w:del`)
 /// - Inside-text-box diffing (`w:txbxContent` synced across Choice & Fallback)
 /// - Balanced comment/bookmark markers from `modified`
+#[allow(clippy::too_many_arguments)]
 pub fn diff_paragraph_inline(
     orig_p: &XmlElement,
     mod_p: &XmlElement,
@@ -504,11 +562,23 @@ pub fn diff_paragraph_inline(
     ids: &mut IdGen,
     diff_txbx: &mut dyn FnMut(&XmlElement, &XmlElement, &mut DiffContext<'_>, &mut IdGen) -> Vec<XmlNode>,
 ) -> Vec<XmlNode> {
-    let orig_resolver = |rid: &str| ctx.orig_rels.get(rid).cloned().unwrap_or_default();
-    let mod_resolver = |rid: &str| ctx.mod_rels.get(rid).cloned().unwrap_or_default();
+    let orig_resolver = |rid: &str| ctx.orig_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
+    let mod_resolver = |rid: &str| ctx.mod_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
 
-    let orig_parsed = tokenize_paragraph(orig_p, ctx.orig_styles, orig_para_style, &orig_resolver);
-    let mod_parsed = tokenize_paragraph(mod_p, ctx.mod_styles, mod_para_style, &mod_resolver);
+    let orig_parsed = tokenize_paragraph(
+        orig_p,
+        ctx.orig_styles,
+        orig_para_style,
+        &orig_resolver,
+        ctx.orig_media_hashes,
+    );
+    let mod_parsed = tokenize_paragraph(
+        mod_p,
+        ctx.mod_styles,
+        mod_para_style,
+        &mod_resolver,
+        ctx.mod_media_hashes,
+    );
 
     let orig_keys: Vec<&str> = orig_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
     let mod_keys: Vec<&str> = mod_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
@@ -596,7 +666,7 @@ pub fn diff_paragraph_inline(
                     }
 
                     // Check effective visible formatting difference -> emit real w:rPrChange!
-                    let rpr = if !mt0.is_whitespace() && ot0.fmt_bits != mt0.fmt_bits {
+                    let rpr = if !mt0.is_whitespace() && ot0.eff_fmt != mt0.eff_fmt {
                         let mut new_rpr = mt0
                             .rpr
                             .clone()
@@ -605,11 +675,12 @@ pub fn diff_paragraph_inline(
                         let old_snap = build_old_rpr_snapshot(
                             &ids.prefix,
                             ot0.rpr.as_ref(),
-                            ot0.fmt_bits,
-                            mt0.fmt_bits,
+                            &ot0.eff_fmt,
+                            &mt0.eff_fmt,
                         );
                         rpr_change.children.push(XmlNode::Element(old_snap));
                         insert_rpr_child(&mut new_rpr, rpr_change);
+                        crate::xml_tree::canonicalize_rpr(&mut new_rpr, false);
                         Some(new_rpr)
                     } else {
                         mt0.rpr.clone()
@@ -698,6 +769,7 @@ pub fn diff_paragraph_inline(
                             },
                             rpr: new_slice[0].rpr.clone(),
                             fmt_bits: new_slice[0].fmt_bits,
+                            eff_fmt: new_slice[0].eff_fmt.clone(),
                             link: new_slice[0].link.clone(),
                             leading_markers: Vec::new(),
                             trailing_markers: Vec::new(),
@@ -739,6 +811,191 @@ pub fn diff_paragraph_inline(
                     b.push_token(tok, ChangeMode::Insert, tok.rpr.clone(), tok.link.clone(), ids);
                 }
             }
+        }
+    }
+
+    for m in &mod_parsed.tail_markers {
+        b.push_raw_marker(m.clone(), ids);
+    }
+    b.finish(ids)
+}
+
+/// Emit the origin side of an edited moved paragraph: unchanged words as sibling `w:moveFrom`
+/// and deleted/replaced original words as sibling `w:del` (never nested inside `w:moveTo`).
+#[allow(clippy::too_many_arguments)]
+pub fn diff_paragraph_moved_from(
+    orig_p: &XmlElement,
+    mod_p: &XmlElement,
+    orig_para_style: Option<&str>,
+    mod_para_style: Option<&str>,
+    ctx: &mut DiffContext<'_>,
+    ids: &mut IdGen,
+) -> Vec<XmlNode> {
+    let orig_resolver = |rid: &str| ctx.orig_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
+    let mod_resolver = |rid: &str| ctx.mod_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
+
+    let orig_parsed = tokenize_paragraph(
+        orig_p,
+        ctx.orig_styles,
+        orig_para_style,
+        &orig_resolver,
+        ctx.orig_media_hashes,
+    );
+    let mod_parsed = tokenize_paragraph(
+        mod_p,
+        ctx.mod_styles,
+        mod_para_style,
+        &mod_resolver,
+        ctx.mod_media_hashes,
+    );
+
+    let orig_keys: Vec<&str> = orig_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
+    let mod_keys: Vec<&str> = mod_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
+
+    let ops = smooth_anti_confetti(
+        &orig_parsed.tokens,
+        &mod_parsed.tokens,
+        capture_diff_slices(Algorithm::Myers, &orig_keys, &mod_keys),
+    );
+
+    let mut b = ParagraphBuilder::new();
+    for op in ops {
+        match op {
+            DiffOp::Equal { old_index, len, .. } => {
+                for ot in &orig_parsed.tokens[old_index..old_index + len] {
+                    let rpr = materialize_format_overrides(
+                        &ids.prefix,
+                        ot.rpr.as_ref(),
+                        ot.fmt_bits,
+                        ctx.mod_styles,
+                        mod_para_style,
+                    );
+                    let mut olink = ot.link.clone();
+                    if let Some(ref mut l) = olink {
+                        l.r_id = ctx.ensure_orig_link_rid(l);
+                    }
+                    b.push_token(ot, ChangeMode::MoveFrom, rpr, olink, ids);
+                }
+            }
+            DiffOp::Delete {
+                old_index,
+                old_len,
+                ..
+            }
+            | DiffOp::Replace {
+                old_index,
+                old_len,
+                ..
+            } => {
+                for ot in &orig_parsed.tokens[old_index..old_index + old_len] {
+                    if let TokenKind::FootnoteRef(oid) = &ot.kind {
+                        ctx.footnote_pairs.push((Some(oid.clone()), None));
+                    } else if let TokenKind::EndnoteRef(oid) = &ot.kind {
+                        ctx.endnote_pairs.push((Some(oid.clone()), None));
+                    }
+                    let rpr = materialize_format_overrides(
+                        &ids.prefix,
+                        ot.rpr.as_ref(),
+                        ot.fmt_bits,
+                        ctx.mod_styles,
+                        mod_para_style,
+                    );
+                    let mut olink = ot.link.clone();
+                    if let Some(ref mut l) = olink {
+                        l.r_id = ctx.ensure_orig_link_rid(l);
+                    }
+                    b.push_token(ot, ChangeMode::Delete, rpr, olink, ids);
+                }
+            }
+            DiffOp::Insert { .. } => {}
+        }
+    }
+    b.finish(ids)
+}
+
+/// Emit the destination side of an edited moved paragraph: unchanged words as sibling `w:moveTo`
+/// and inserted/replaced modified words as sibling `w:ins`.
+#[allow(clippy::too_many_arguments)]
+pub fn diff_paragraph_moved_to(
+    orig_p: &XmlElement,
+    mod_p: &XmlElement,
+    orig_para_style: Option<&str>,
+    mod_para_style: Option<&str>,
+    ctx: &mut DiffContext<'_>,
+    ids: &mut IdGen,
+) -> Vec<XmlNode> {
+    let orig_resolver = |rid: &str| ctx.orig_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
+    let mod_resolver = |rid: &str| ctx.mod_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
+
+    let orig_parsed = tokenize_paragraph(
+        orig_p,
+        ctx.orig_styles,
+        orig_para_style,
+        &orig_resolver,
+        ctx.orig_media_hashes,
+    );
+    let mod_parsed = tokenize_paragraph(
+        mod_p,
+        ctx.mod_styles,
+        mod_para_style,
+        &mod_resolver,
+        ctx.mod_media_hashes,
+    );
+
+    let orig_keys: Vec<&str> = orig_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
+    let mod_keys: Vec<&str> = mod_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
+
+    let ops = smooth_anti_confetti(
+        &orig_parsed.tokens,
+        &mod_parsed.tokens,
+        capture_diff_slices(Algorithm::Myers, &orig_keys, &mod_keys),
+    );
+
+    let mut b = ParagraphBuilder::new();
+    for op in ops {
+        match op {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => {
+                for off in 0..len {
+                    let ot = &orig_parsed.tokens[old_index + off];
+                    let mt = &mod_parsed.tokens[new_index + off];
+                    for m in &mt.leading_markers {
+                        b.push_raw_marker(m.clone(), ids);
+                    }
+                    if let (TokenKind::FootnoteRef(oid), TokenKind::FootnoteRef(mid)) = (&ot.kind, &mt.kind) {
+                        ctx.footnote_pairs.push((Some(oid.clone()), Some(mid.clone())));
+                    } else if let (TokenKind::EndnoteRef(oid), TokenKind::EndnoteRef(mid)) = (&ot.kind, &mt.kind) {
+                        ctx.endnote_pairs.push((Some(oid.clone()), Some(mid.clone())));
+                    }
+                    b.push_token(mt, ChangeMode::MoveTo, mt.rpr.clone(), mt.link.clone(), ids);
+                }
+            }
+            DiffOp::Insert {
+                new_index,
+                new_len,
+                ..
+            }
+            | DiffOp::Replace {
+                new_index,
+                new_len,
+                ..
+            } => {
+                for mt in &mod_parsed.tokens[new_index..new_index + new_len] {
+                    for m in &mt.leading_markers {
+                        b.push_raw_marker(m.clone(), ids);
+                    }
+                    if let TokenKind::FootnoteRef(mid) = &mt.kind {
+                        ctx.footnote_pairs.push((None, Some(mid.clone())));
+                    } else if let TokenKind::EndnoteRef(mid) = &mt.kind {
+                        ctx.endnote_pairs.push((None, Some(mid.clone())));
+                    }
+                    b.push_token(mt, ChangeMode::Insert, mt.rpr.clone(), mt.link.clone(), ids);
+                }
+            }
+            DiffOp::Delete { .. } => {}
         }
     }
 
@@ -795,49 +1052,49 @@ fn replace_txbx(
 }
 
 /// Smooth tiny isolated equalities (like a single space or comma) sandwiched between
-/// Replace/Delete+Insert hunks so legal edits read cleanly without choppy confetti.
+/// Replace hunks so runs of 3+ adjacent changed words coalesce cleanly without confetti.
 fn smooth_anti_confetti(orig: &[Token], modi: &[Token], ops: Vec<DiffOp>) -> Vec<DiffOp> {
+    let _ = orig;
     let mut out: Vec<DiffOp> = Vec::with_capacity(ops.len());
-    let mut i = 0;
-    while i < ops.len() {
-        if i + 2 < ops.len() {
-            let (a, mid, c) = (&ops[i], &ops[i + 1], &ops[i + 2]);
-            let is_tiny_eq = matches!(mid, DiffOp::Equal { new_index, len, .. } if *len == 1 && {
-                let t = &modi[*new_index];
+    for op in ops {
+        out.push(op);
+        while out.len() >= 3 {
+            let len = out.len();
+            let (a, mid, c) = (out[len - 3], out[len - 2], out[len - 1]);
+            let is_tiny_eq = matches!(mid, DiffOp::Equal { new_index, len: ml, .. } if ml == 1 && {
+                let t = &modi[new_index];
                 matches!(t.kind, TokenKind::Text(ref s) if s.chars().count() == 1 && !s.chars().next().unwrap().is_alphanumeric())
             });
-            let both_changes = matches!(a, DiffOp::Replace { .. }) && matches!(c, DiffOp::Replace { .. });
-            if is_tiny_eq && both_changes {
-                if let (
-                    DiffOp::Replace {
-                        old_index: oa,
-                        old_len: ola,
-                        new_index: na,
-                        new_len: nla,
-                    },
-                    DiffOp::Equal { len: ml, .. },
-                    DiffOp::Replace {
-                        old_len: olc,
-                        new_len: nlc,
-                        ..
-                    },
-                ) = (a, mid, c)
-                {
-                    let _ = orig;
-                    let merged = DiffOp::Replace {
-                        old_index: *oa,
-                        old_len: *ola + *ml + *olc,
-                        new_index: *na,
-                        new_len: *nla + *ml + *nlc,
-                    };
-                    out.push(merged);
-                    i += 3;
-                    continue;
-                }
+            if !is_tiny_eq {
+                break;
+            }
+            if let (
+                DiffOp::Replace {
+                    old_index: oa,
+                    old_len: ola,
+                    new_index: na,
+                    new_len: nla,
+                },
+                DiffOp::Equal { len: ml, .. },
+                DiffOp::Replace {
+                    old_len: olc,
+                    new_len: nlc,
+                    ..
+                },
+            ) = (a, mid, c)
+            {
+                let merged = DiffOp::Replace {
+                    old_index: oa,
+                    old_len: ola + ml + olc,
+                    new_index: na,
+                    new_len: nla + ml + nlc,
+                };
+                out.truncate(len - 3);
+                out.push(merged);
+            } else {
+                break;
             }
         }
-        out.push(ops[i]);
-        i += 1;
     }
     out
 }

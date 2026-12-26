@@ -47,6 +47,8 @@ type Files = { original: Uint8Array; modified: Uint8Array; output: Uint8Array };
 export interface FlowDependencies {
   /** The Producer: make the tracked-changes file. */
   produce: (original: Uint8Array, modified: Uint8Array) => Promise<{ trackedChanges: Uint8Array; engineMs: number }>;
+  /** Optional fallback Producer (used during Pillar 3 PR 2 cutover when primary fails or is withheld). */
+  fallbackProduce?: (original: Uint8Array, modified: Uint8Array) => Promise<{ trackedChanges: Uint8Array; engineMs: number }>;
   /** The Producer: make the static redline from the tracked-changes file. */
   makeStatic: (trackedChanges: Uint8Array, original: Uint8Array, details: ComparisonDetails) => Promise<{ staticRedline: Uint8Array; counts: ChangeCounts }>;
   /** The Checker: review each output against the two uploads. */
@@ -66,6 +68,8 @@ export interface FlowResult {
   /** The Producer's change counts. Present only when the static redline was released (the Checker has then confirmed them). */
   counts?: ChangeCounts;
   engineMs: number;
+  /** True when the fallback engine produced the returned result (never counted as primary success). */
+  usedFallback?: boolean;
 }
 
 /** Thrown when the Producer cannot compare the documents at all; there is then nothing to check. */
@@ -185,14 +189,13 @@ export async function runChangedPages(staticRedline: Uint8Array, pdf: Uint8Array
   return { ...reviewed, pages: { kept: made.kept.length, total: made.total } };
 }
 
-export async function runComparison(original: Uint8Array, modified: Uint8Array, details: ComparisonDetails, deps: FlowDependencies): Promise<FlowResult> {
-  let produced: { trackedChanges: Uint8Array; engineMs: number };
-  try {
-    produced = await deps.produce(original, modified);
-  } catch (error) {
-    throw new ProducerError(reason(error));
-  }
-
+async function evaluateProduced(
+  original: Uint8Array,
+  modified: Uint8Array,
+  details: ComparisonDetails,
+  produced: { trackedChanges: Uint8Array; engineMs: number },
+  deps: FlowDependencies,
+): Promise<FlowResult> {
   const trackedPromise = (async (): Promise<Reviewed> => {
     let trackedReport: CheckReport;
     try {
@@ -220,8 +223,41 @@ export async function runComparison(original: Uint8Array, modified: Uint8Array, 
   })();
 
   const [tracked, { staticRedline, counts }] = await Promise.all([trackedPromise, staticPromise]);
-
   return { tracked, staticRedline, counts, engineMs: produced.engineMs };
+}
+
+const releasedCount = (result: FlowResult): number =>
+  (result.tracked.file ? 1 : 0) + (result.staticRedline.file ? 1 : 0);
+
+export async function runComparison(original: Uint8Array, modified: Uint8Array, details: ComparisonDetails, deps: FlowDependencies): Promise<FlowResult> {
+  let primary: FlowResult | undefined;
+  let primaryError: unknown;
+  try {
+    const produced = await deps.produce(original, modified);
+    primary = await evaluateProduced(original, modified, details, produced, deps);
+  } catch (error) {
+    primaryError = error;
+  }
+
+  if (primary && (!deps.fallbackProduce || releasedCount(primary) === 2)) {
+    return deps.fallbackProduce ? { ...primary, usedFallback: false } : primary;
+  }
+
+  if (!deps.fallbackProduce) {
+    throw new ProducerError(reason(primaryError));
+  }
+
+  try {
+    const fallbackProduced = await deps.fallbackProduce(original, modified);
+    const fallback = await evaluateProduced(original, modified, details, fallbackProduced, deps);
+    if (!primary || releasedCount(fallback) > releasedCount(primary)) {
+      return { ...fallback, usedFallback: true };
+    }
+    return { ...primary, usedFallback: false };
+  } catch (fallbackError) {
+    if (primary) return { ...primary, usedFallback: false };
+    throw new ProducerError(reason(primaryError ?? fallbackError));
+  }
 }
 
 export interface PdfFlowInput {

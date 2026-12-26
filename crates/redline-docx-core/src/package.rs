@@ -417,7 +417,8 @@ impl DocxPackage {
                 src_rel.target.clone()
             } else {
                 let src_target_part = resolve_target(src_part, &src_rel.target);
-                let dst_target_part = self.copy_missing_part(src_pkg, &src_target_part)?;
+                let mut visited = BTreeMap::new();
+                let dst_target_part = self.copy_missing_part(src_pkg, &src_target_part, &mut visited)?;
                 relative_target(dst_part, &dst_target_part)
             };
 
@@ -436,25 +437,14 @@ impl DocxPackage {
         Ok(())
     }
 
-    fn copy_missing_part(&mut self, src_pkg: &DocxPackage, src_part: &str) -> Result<String, String> {
-        let Some(src_bytes) = src_pkg.get(src_part) else {
-            return Ok(src_part.to_string());
-        };
-        if let Some(existing) = self.get(src_part) {
-            if existing == src_bytes {
-                return Ok(self.resolve_name(src_part).unwrap_or_else(|| src_part.to_string()));
-            }
-        } else {
-            self.set(src_part, src_bytes.to_vec());
-            self.copy_content_type(src_pkg, src_part, src_part)?;
-            return Ok(src_part.to_string());
+    pub fn unique_part_name(&self, preferred: &str) -> String {
+        if !self.has(preferred) {
+            return preferred.to_string();
         }
-
-        // Collision with different bytes: pick unique filename in same directory.
-        let (dir, file) = src_part.rsplit_once('/').unwrap_or(("", src_part));
+        let (dir, file) = preferred.rsplit_once('/').unwrap_or(("", preferred));
         let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
         let mut idx = 1usize;
-        let dest = loop {
+        loop {
             let fname = if ext.is_empty() {
                 format!("{stem}_orig{idx}")
             } else {
@@ -462,13 +452,77 @@ impl DocxPackage {
             };
             let cand = if dir.is_empty() { fname } else { format!("{dir}/{fname}") };
             if !self.has(&cand) {
-                break cand;
+                return cand;
             }
             idx += 1;
+        }
+    }
+
+    fn copy_missing_part(
+        &mut self,
+        src_pkg: &DocxPackage,
+        src_part: &str,
+        visited: &mut BTreeMap<String, String>,
+    ) -> Result<String, String> {
+        let Some(src_bytes) = src_pkg.get(src_part) else {
+            return Ok(src_part.to_string());
         };
+        let norm_src = src_pkg.resolve_name(src_part).unwrap_or_else(|| src_part.to_string());
+        if let Some(prev_dest) = visited.get(&norm_src) {
+            return Ok(prev_dest.clone());
+        }
+        let dest = if let Some(existing) = self.get(src_part) {
+            if existing == src_bytes {
+                let resolved = self.resolve_name(src_part).unwrap_or_else(|| src_part.to_string());
+                visited.insert(norm_src, resolved.clone());
+                return Ok(resolved);
+            }
+            self.unique_part_name(src_part)
+        } else {
+            src_part.to_string()
+        };
+        visited.insert(norm_src, dest.clone());
+
         self.set(&dest, src_bytes.to_vec());
         self.copy_content_type(src_pkg, src_part, &dest)?;
+
+        // Recursively copy any sub-part relationships and their target parts (e.g. charts/diagrams/embeddings).
+        let sub_rels = src_pkg.relationships(src_part);
+        if !sub_rels.is_empty() {
+            let mut new_sub_rels = Vec::with_capacity(sub_rels.len());
+            for rel in sub_rels {
+                if rel.external {
+                    new_sub_rels.push(rel);
+                } else {
+                    let child_src = resolve_target(src_part, &rel.target);
+                    let child_dst = self.copy_missing_part(src_pkg, &child_src, visited)?;
+                    new_sub_rels.push(Relationship {
+                        id: rel.id,
+                        rel_type: rel.rel_type,
+                        target: relative_target(&dest, &child_dst),
+                        external: false,
+                    });
+                }
+            }
+            self.set_relationships(&dest, &new_sub_rels);
+        }
         Ok(dest)
+    }
+
+    /// Map each internal relationship id of `part` to a deterministic content fingerprint
+    /// (length + two-seed 64-bit FNV-1a hash) so swapped images/media are detected.
+    pub fn media_hash_map(&self, part: &str) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        for rel in self.relationships(part) {
+            if rel.external {
+                continue;
+            }
+            let target = resolve_target(part, &rel.target);
+            if let Some(bytes) = self.get(&target) {
+                map.insert(rel.id, content_fingerprint(bytes));
+            }
+        }
+        map
     }
 
     fn copy_content_type(&mut self, src_pkg: &DocxPackage, src_part: &str, dst_part: &str) -> Result<(), String> {
@@ -479,6 +533,18 @@ impl DocxPackage {
         }
         Ok(())
     }
+}
+
+pub fn content_fingerprint(bytes: &[u8]) -> String {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for &b in bytes {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 = h2.wrapping_mul(0x100000001b3);
+        h2 ^= b as u64;
+    }
+    format!("{}:{h1:016x}{h2:016x}", bytes.len())
 }
 
 pub fn relative_target(from_part: &str, to_part: &str) -> String {
