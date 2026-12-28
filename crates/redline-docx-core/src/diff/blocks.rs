@@ -8,7 +8,7 @@ use crate::numbering::remap_ppr_num_id;
 use crate::styles::{clean_sect_pr, layout_ppr_snapshot, ppr_layout_equal, sect_pr_equal};
 use crate::xml_tree::{canonicalize_ppr, insert_ppr_child, insert_sectpr_child, XmlElement, XmlNode};
 use similar::{capture_diff_slices, Algorithm, DiffOp};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 const PARA_PAIR_MIN_SIM: f64 = 0.35;
 const EDITED_MOVE_MIN_SIM: f64 = 0.75;
@@ -554,7 +554,7 @@ pub fn diff_blocks_inner(
 
     // 3. Emit XML nodes from plan, keeping modified leading markers attached to each block.
     let mut out: Vec<XmlNode> = Vec::new();
-    let mut emitted_mod_markers: HashSet<usize> = HashSet::new();
+    let mut emitted_mod_markers: BTreeSet<usize> = BTreeSet::new();
     let mut flush_mod_markers = |mi: usize, out: &mut Vec<XmlNode>| {
         if emitted_mod_markers.insert(mi) {
             if let Some(ms) = mod_leading_others.get(mi) {
@@ -848,10 +848,10 @@ fn detect_moves(
     }
 
     let del_origs: Vec<usize> = del_cands.iter().map(|c| c.0).collect();
-    let mut del_used: HashSet<usize> = HashSet::new();
-    let mut ins_used: HashSet<usize> = HashSet::new();
-    let mut move_from_by_oi: HashMap<usize, (Option<usize>, String)> = HashMap::new(); // (mod_idx if edited, name)
-    let mut move_to_by_mi: HashMap<usize, (Option<usize>, String)> = HashMap::new(); // (orig_idx if edited, name)
+    let mut del_used: BTreeSet<usize> = BTreeSet::new();
+    let mut ins_used: BTreeSet<usize> = BTreeSet::new();
+    let mut move_from_by_oi: BTreeMap<usize, (Option<usize>, String)> = BTreeMap::new(); // (mod_idx if edited, name)
+    let mut move_to_by_mi: BTreeMap<usize, (Option<usize>, String)> = BTreeMap::new(); // (orig_idx if edited, name)
 
     // Pass A: exact contiguous multi-paragraph runs (shared move name).
     for di in 0..del_origs.len() {
@@ -1106,7 +1106,19 @@ fn emit_single_block(
         Block::Sdt(s) => {
             out.push(XmlNode::Element(mark_whole_sdt(s, mode, ctx, ids, is_orig)?));
         }
-        Block::Other(n) => out.push(n.clone()),
+        Block::Other(n) => {
+            if is_orig {
+                if let XmlNode::Element(el) = n {
+                    if matches!(
+                        el.local(),
+                        "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd"
+                    ) {
+                        return Ok(());
+                    }
+                }
+            }
+            out.push(n.clone());
+        }
     }
     Ok(())
 }
@@ -1360,6 +1372,13 @@ fn try_emit_para_split(
     if !sep.is_empty() {
         let mut del = ids.make_wrapper("del", AUTHOR_DELETED);
         let mut r = XmlElement::w(&ids.prefix, "r");
+        if let Some(rpr) = orig
+            .first_child("r")
+            .and_then(|r| r.first_child("rPr"))
+            .cloned()
+        {
+            r.children.push(XmlNode::Element(rpr));
+        }
         r.children.push(XmlNode::Element(ids.make_text_el("delText", sep)));
         del.children.push(XmlNode::Element(r));
         p0.children.push(XmlNode::Element(del));
@@ -1466,14 +1485,13 @@ fn try_emit_para_join(
     if !sep.is_empty() {
         let mut ins = ids.make_wrapper("ins", AUTHOR_INSERTED);
         let mut r = XmlElement::w(&ids.prefix, "r");
-        if let Some(rpr) = o0
+        if let Some(rpr) = mod_p
             .first_child("r")
             .and_then(|r| r.first_child("rPr"))
+            .or_else(|| o0.first_child("r").and_then(|r| r.first_child("rPr")))
             .cloned()
         {
-            if !deleted_tail.is_empty() {
-                r.children.push(XmlNode::Element(rpr));
-            }
+            r.children.push(XmlNode::Element(rpr));
         }
         r.children.push(XmlNode::Element(ids.make_text_el("t", sep)));
         ins.children.push(XmlNode::Element(r));
@@ -1528,9 +1546,9 @@ mod tests {
         ];
 
         let styles = StyleSheet::default();
-        let rels = HashMap::new();
-        let media = HashMap::new();
-        let num_map = HashMap::new();
+        let rels = BTreeMap::new();
+        let media = BTreeMap::new();
+        let num_map = BTreeMap::new();
         let mut ctx = DiffContext {
             orig_styles: &styles,
             mod_styles: &styles,
@@ -1541,11 +1559,13 @@ mod tests {
             num_id_map: &num_map,
             footnote_pairs: Vec::new(),
             endnote_pairs: Vec::new(),
-            orig_footnote_remap: HashMap::new(),
-            orig_endnote_remap: HashMap::new(),
-            imported_link_rels: HashMap::new(),
+            move_from_footnote_ids: BTreeSet::new(),
+            move_from_endnote_ids: BTreeSet::new(),
+            orig_footnote_remap: BTreeMap::new(),
+            orig_endnote_remap: BTreeMap::new(),
+            imported_link_rels: BTreeMap::new(),
             new_link_rels_to_add: Vec::new(),
-            used_rel_ids: HashSet::new(),
+            used_rel_ids: BTreeSet::new(),
             orig_part_name: "word/document.xml".to_string(),
         };
         let mut ids = IdGen::new(Some("2026-12-23T00:00:00Z"), "w");
@@ -1606,9 +1626,9 @@ mod tests {
         let modi = vec![make_para("6. The Provider will indemnify the Client.")];
 
         let styles = StyleSheet::default();
-        let rels = HashMap::new();
-        let media = HashMap::new();
-        let num_map = HashMap::new();
+        let rels = BTreeMap::new();
+        let media = BTreeMap::new();
+        let num_map = BTreeMap::new();
         let mut ctx = DiffContext {
             orig_styles: &styles,
             mod_styles: &styles,
@@ -1619,11 +1639,13 @@ mod tests {
             num_id_map: &num_map,
             footnote_pairs: Vec::new(),
             endnote_pairs: Vec::new(),
-            orig_footnote_remap: HashMap::new(),
-            orig_endnote_remap: HashMap::new(),
-            imported_link_rels: HashMap::new(),
+            move_from_footnote_ids: BTreeSet::new(),
+            move_from_endnote_ids: BTreeSet::new(),
+            orig_footnote_remap: BTreeMap::new(),
+            orig_endnote_remap: BTreeMap::new(),
+            imported_link_rels: BTreeMap::new(),
             new_link_rels_to_add: Vec::new(),
-            used_rel_ids: HashSet::new(),
+            used_rel_ids: BTreeSet::new(),
             orig_part_name: "word/document.xml".to_string(),
         };
         let mut ids = IdGen::new(Some("2026-12-23T00:00:00Z"), "w");

@@ -3,86 +3,119 @@ use crate::diff::ids::{IdGen, AUTHOR_DELETED, AUTHOR_INSERTED, AUTHOR_MOVED};
 use crate::diff::inline::{emit_whole_paragraph_content, set_para_mark_change, ChangeMode, DiffContext};
 use crate::xml_tree::{canonicalize_ppr, insert_tcpr_child, insert_trpr_child, XmlElement, XmlNode};
 use similar::{capture_diff_slices, Algorithm, DiffOp};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 struct RowCell {
     tc: XmlElement,
-    /// When the `w:tc` was wrapped in a `w:sdt`, keep a shell clone (with empty `w:sdtContent`)
-    /// so we write the content control back intact.
-    sdt_shell: Option<XmlElement>,
+    /// Nested `<w:sdt>`/`<w:customXml>` shells (outermost first) wrapping this `w:tc`,
+    /// with empty `w:sdtContent`/body so we write the wrapper back intact.
+    sdt_shells: Vec<XmlElement>,
 }
 
 impl RowCell {
     fn wrap_output(&self, emitted_tc: XmlElement) -> XmlElement {
-        if let Some(ref shell) = self.sdt_shell {
+        let mut cur = emitted_tc;
+        for shell in self.sdt_shells.iter().rev() {
             let mut out = shell.clone();
-            if let Some(sc) = out.first_child_mut("sdtContent") {
-                sc.children = vec![XmlNode::Element(emitted_tc)];
+            if out.local() == "sdt" {
+                if let Some(sc) = out.first_child_mut("sdtContent") {
+                    sc.children = vec![XmlNode::Element(cur)];
+                }
+            } else {
+                out.children.retain(|n| matches!(n, XmlNode::Element(e) if e.local() == "customXmlPr"));
+                out.children.push(XmlNode::Element(cur));
             }
-            out
-        } else {
-            emitted_tc
+            cur = out;
+        }
+        cur
+    }
+}
+
+fn strip_sdt_id(shell: &mut XmlElement) {
+    if shell.local() == "sdt" {
+        if let Some(pr) = shell.first_child_mut("sdtPr") {
+            pr.remove_child_elements(|c| c.local() == "id");
         }
     }
 }
 
-/// Extract cells from a `w:tr`, transparently reading through `w:sdt/w:sdtContent` and preserving wrappers.
-fn extract_row_cells(row: &XmlElement) -> Vec<RowCell> {
-    let mut cells = Vec::new();
-    for el in row.child_elements() {
+fn collect_row_cells_rec(
+    container: &XmlElement,
+    shells: &mut Vec<(XmlElement, bool)>,
+    out: &mut Vec<RowCell>,
+) {
+    for el in container.child_elements() {
         match el.local() {
-            "tc" => cells.push(RowCell {
-                tc: el.clone(),
-                sdt_shell: None,
-            }),
+            "tc" => {
+                let my_shells = shells
+                    .iter_mut()
+                    .map(|(shell, emitted)| {
+                        let mut cloned = shell.clone();
+                        if *emitted {
+                            strip_sdt_id(&mut cloned);
+                        }
+                        *emitted = true;
+                        cloned
+                    })
+                    .collect();
+                out.push(RowCell {
+                    tc: el.clone(),
+                    sdt_shells: my_shells,
+                });
+            }
             "sdt" => {
                 if let Some(sc) = el.first_child("sdtContent") {
-                    let mut tc_i = 0usize;
-                    for inner in sc.child_elements() {
-                        if inner.local() == "tc" {
-                            let mut shell = el.clone();
-                            if let Some(ssc) = shell.first_child_mut("sdtContent") {
-                                ssc.children.clear();
-                            }
-                            if tc_i > 0 {
-                                if let Some(pr) = shell.first_child_mut("sdtPr") {
-                                    pr.remove_child_elements(|c| c.local() == "id");
-                                }
-                            }
-                            tc_i += 1;
-                            cells.push(RowCell {
-                                tc: inner.clone(),
-                                sdt_shell: Some(shell),
-                            });
-                        }
+                    let mut shell = el.clone();
+                    if let Some(ssc) = shell.first_child_mut("sdtContent") {
+                        ssc.children.clear();
                     }
+                    shells.push((shell, false));
+                    collect_row_cells_rec(sc, shells, out);
+                    shells.pop();
                 }
+            }
+            "customXml" => {
+                let mut shell = el.clone();
+                shell.children.retain(|n| matches!(n, XmlNode::Element(e) if e.local() == "customXmlPr"));
+                shells.push((shell, false));
+                collect_row_cells_rec(el, shells, out);
+                shells.pop();
             }
             _ => {}
         }
     }
+}
+
+/// Extract cells from a `w:tr`, transparently recursing through nested `w:sdt`/`w:customXml` and preserving wrappers.
+fn extract_row_cells(row: &XmlElement) -> Vec<RowCell> {
+    let mut cells = Vec::new();
+    let mut shells = Vec::new();
+    collect_row_cells_rec(row, &mut shells, &mut cells);
     cells
 }
 
-/// Unwrap any `w:sdt` directly wrapping `w:tr` rows inside a `w:tbl`.
-pub fn extract_table_rows(tbl: &XmlElement) -> Vec<XmlElement> {
-    let mut rows = Vec::new();
-    for el in tbl.child_elements() {
+fn collect_table_rows_rec(container: &XmlElement, rows: &mut Vec<XmlElement>) {
+    for el in container.child_elements() {
         match el.local() {
             "tr" => rows.push(el.clone()),
             "sdt" => {
                 if let Some(sc) = el.first_child("sdtContent") {
-                    for inner in sc.child_elements() {
-                        if inner.local() == "tr" {
-                            rows.push(inner.clone());
-                        }
-                    }
+                    collect_table_rows_rec(sc, rows);
                 }
+            }
+            "customXml" => {
+                collect_table_rows_rec(el, rows);
             }
             _ => {}
         }
     }
+}
+
+/// Recursively unwrap any `w:sdt`/`w:customXml` wrappers (including repeating sections) around `w:tr` rows inside a `w:tbl`.
+pub fn extract_table_rows(tbl: &XmlElement) -> Vec<XmlElement> {
+    let mut rows = Vec::new();
+    collect_table_rows_rec(tbl, &mut rows);
     rows
 }
 
@@ -209,12 +242,23 @@ fn mark_cell_contents(
                                     &el, mode, ctx, ids, is_orig,
                                 )?));
                             }
+                            XmlNode::Element(el)
+                                if is_orig
+                                    && matches!(
+                                        el.local(),
+                                        "bookmarkStart"
+                                            | "bookmarkEnd"
+                                            | "commentRangeStart"
+                                            | "commentRangeEnd"
+                                    ) => {}
                             other => sc.children.push(other),
                         }
                     }
                 }
                 cell.children.push(XmlNode::Element(cloned));
             }
+            "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd"
+                if is_orig => {}
             _ => {
                 cell.children.push(XmlNode::Element(child.clone()));
             }
@@ -295,6 +339,9 @@ fn mark_whole_row_with_move(
         ("ins", if mode == ChangeMode::MoveTo { AUTHOR_MOVED } else { AUTHOR_INSERTED })
     };
 
+    if let Some(tbl_pr_ex) = row.first_child("tblPrEx") {
+        out.children.push(XmlNode::Element(tbl_pr_ex.clone()));
+    }
     let mut trpr = row
         .first_child("trPr")
         .cloned()
@@ -304,7 +351,7 @@ fn mark_whole_row_with_move(
     out.children.push(XmlNode::Element(trpr));
 
     for el in row.child_elements() {
-        if el.local() == "trPr" {
+        if matches!(el.local(), "tblPrEx" | "trPr") {
             continue;
         }
         if el.local() == "tc" {
@@ -330,6 +377,13 @@ fn mark_whole_row_with_move(
                 sc.children = new_kids;
             }
             out.children.push(XmlNode::Element(cloned));
+        } else if is_orig
+            && matches!(
+                el.local(),
+                "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd"
+            )
+        {
+            continue;
         } else {
             out.children.push(XmlNode::Element(el.clone()));
         }
@@ -550,6 +604,9 @@ fn diff_table_with_col_alignment(
                     let mcells = extract_row_cells(mrow);
                     let mut out_tr = XmlElement::new(mrow.tag.clone());
                     out_tr.attrs = mrow.attrs.clone();
+                    if let Some(tbl_pr_ex) = mrow.first_child("tblPrEx") {
+                        out_tr.children.push(XmlNode::Element(tbl_pr_ex.clone()));
+                    }
                     if let Some(trpr) = mrow.first_child("trPr") {
                         out_tr.children.push(XmlNode::Element(trpr.clone()));
                     }
@@ -597,6 +654,9 @@ fn diff_table_with_col_alignment(
                     let ocells = extract_row_cells(orow);
                     let mut out_tr = XmlElement::new(orow.tag.clone());
                     out_tr.attrs = orow.attrs.clone();
+                    if let Some(tbl_pr_ex) = orow.first_child("tblPrEx") {
+                        out_tr.children.push(XmlNode::Element(tbl_pr_ex.clone()));
+                    }
                     let mut trpr = orow
                         .first_child("trPr")
                         .cloned()
@@ -626,6 +686,9 @@ fn diff_table_with_col_alignment(
                     let mcells = extract_row_cells(mrow);
                     let mut out_tr = XmlElement::new(mrow.tag.clone());
                     out_tr.attrs = mrow.attrs.clone();
+                    if let Some(tbl_pr_ex) = mrow.first_child("tblPrEx") {
+                        out_tr.children.push(XmlNode::Element(tbl_pr_ex.clone()));
+                    }
                     let mut trpr = mrow
                         .first_child("trPr")
                         .cloned()
@@ -656,6 +719,9 @@ fn diff_table_with_col_alignment(
                     let ocells = extract_row_cells(orow);
                     let mut out_tr = XmlElement::new(orow.tag.clone());
                     out_tr.attrs = orow.attrs.clone();
+                    if let Some(tbl_pr_ex) = orow.first_child("tblPrEx") {
+                        out_tr.children.push(XmlNode::Element(tbl_pr_ex.clone()));
+                    }
                     let mut trpr = orow
                         .first_child("trPr")
                         .cloned()
@@ -679,6 +745,9 @@ fn diff_table_with_col_alignment(
                     let mcells = extract_row_cells(mrow);
                     let mut out_tr = XmlElement::new(mrow.tag.clone());
                     out_tr.attrs = mrow.attrs.clone();
+                    if let Some(tbl_pr_ex) = mrow.first_child("tblPrEx") {
+                        out_tr.children.push(XmlNode::Element(tbl_pr_ex.clone()));
+                    }
                     let mut trpr = mrow
                         .first_child("trPr")
                         .cloned()
@@ -884,9 +953,9 @@ pub fn diff_table(
             _ => None,
         })
         .collect();
-    let mut ins_used: HashSet<usize> = HashSet::new();
-    let mut row_moves_from: HashMap<usize, String> = HashMap::new();
-    let mut row_moves_to: HashMap<usize, String> = HashMap::new();
+    let mut ins_used: BTreeSet<usize> = BTreeSet::new();
+    let mut row_moves_from: BTreeMap<usize, String> = BTreeMap::new();
+    let mut row_moves_to: BTreeMap<usize, String> = BTreeMap::new();
     for &(dpos, oi) in &del_pos {
         let og = row_grid_signature(&orig_rows[oi]);
         for (ii, &(ipos, mi)) in ins_pos.iter().enumerate() {
@@ -1013,6 +1082,9 @@ fn diff_matched_row(
 ) -> Result<XmlElement, String> {
     let mut out = XmlElement::new(mrow.tag.clone());
     out.attrs = mrow.attrs.clone();
+    if let Some(tbl_pr_ex) = mrow.first_child("tblPrEx") {
+        out.children.push(XmlNode::Element(tbl_pr_ex.clone()));
+    }
     if let Some(trpr) = mrow.first_child("trPr") {
         out.children.push(XmlNode::Element(trpr.clone()));
     }
@@ -1023,6 +1095,26 @@ fn diff_matched_row(
         out.children.push(XmlNode::Element(mc.wrap_output(diffed)));
     }
     Ok(out)
+}
+
+fn ends_with_p_block(node: &XmlNode) -> bool {
+    let XmlNode::Element(el) = node else {
+        return false;
+    };
+    match el.local() {
+        "p" => true,
+        "sdt" => el
+            .first_child("sdtContent")
+            .and_then(|sc| sc.children.iter().rev().find(|n| matches!(n, XmlNode::Element(_))))
+            .is_some_and(ends_with_p_block),
+        "customXml" => el
+            .children
+            .iter()
+            .rev()
+            .find(|n| matches!(n, XmlNode::Element(e) if e.local() != "customXmlPr"))
+            .is_some_and(ends_with_p_block),
+        _ => false,
+    }
 }
 
 fn diff_cell(
@@ -1050,8 +1142,12 @@ fn diff_cell(
         .collect();
     let mut diffed = diff_blocks_inner(&o_blocks, &m_blocks, ctx, ids, true)?;
 
-    // OOXML requirement: a w:tc must end with a w:p element.
-    let ends_with_p = matches!(diffed.last(), Some(XmlNode::Element(e)) if e.local() == "p");
+    // OOXML requirement: a w:tc must end with a w:p (or w:sdt/w:customXml wrapping a w:p).
+    let ends_with_p = diffed
+        .iter()
+        .rev()
+        .find(|n| matches!(n, XmlNode::Element(_)))
+        .is_some_and(ends_with_p_block);
     if !ends_with_p {
         let mut p = XmlElement::w(&ids.prefix, "p");
         let mut ppr = XmlElement::w(&ids.prefix, "pPr");

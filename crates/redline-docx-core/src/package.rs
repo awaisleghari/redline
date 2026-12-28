@@ -511,8 +511,8 @@ impl DocxPackage {
 
     /// Map each internal relationship id of `part` to a deterministic content fingerprint
     /// (length + two-seed 64-bit FNV-1a hash) so swapped images/media are detected.
-    pub fn media_hash_map(&self, part: &str) -> std::collections::HashMap<String, String> {
-        let mut map = std::collections::HashMap::new();
+    pub fn media_hash_map(&self, part: &str) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
         for rel in self.relationships(part) {
             if rel.external {
                 continue;

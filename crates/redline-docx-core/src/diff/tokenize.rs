@@ -1,9 +1,12 @@
 use crate::styles::{EffectiveRunFormat, StyleSheet};
 use crate::xml_tree::{XmlElement, XmlNode};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkCtx {
+    /// Monotonic per-paragraph `<w:hyperlink>` element instance id so two adjacent
+    /// links to the same destination stay separate `<w:hyperlink>` elements.
+    pub instance_id: usize,
     /// Original `r:id` attribute if present (used for rel lookup / preservation).
     pub r_id: Option<String>,
     /// Resolved target URL or internal path (used to compare whether two links point to the same place).
@@ -18,6 +21,18 @@ impl LinkCtx {
     pub fn identity_key(&self) -> String {
         format!("{}#{}", self.target, self.anchor.as_deref().unwrap_or(""))
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdtCtx {
+    /// Monotonic per-paragraph `<w:sdt>` element instance id.
+    pub instance_id: usize,
+    /// Number of enclosing `<w:hyperlink>` elements when this `<w:sdt>` was opened.
+    pub link_depth: usize,
+    /// Cloned `<w:sdt>` shell (keeping attrs, `w:sdtPr`, `w:sdtEndPr`, and empty `w:sdtContent`).
+    pub shell: XmlElement,
+    /// Stable identity key (tag / alias / id) used to pair deleted tokens back into a surviving SDT.
+    pub identity: String,
 }
 
 #[derive(Debug, Clone)]
@@ -51,20 +66,27 @@ pub struct Token {
     pub rpr: Option<XmlElement>,
     pub fmt_bits: u16,
     pub eff_fmt: EffectiveRunFormat,
-    pub link: Option<LinkCtx>,
+    pub link_stack: Vec<LinkCtx>,
+    pub sdt_stack: Vec<SdtCtx>,
     pub leading_markers: Vec<XmlNode>,
     pub trailing_markers: Vec<XmlNode>,
 }
 
 impl Token {
     pub fn link_key(&self) -> &str {
-        self.link.as_ref().map_or("", |l| l.target.as_str())
+        self.link_stack.last().map_or("", |l| l.target.as_str())
     }
 
     pub fn link_identity(&self) -> String {
-        self.link
-            .as_ref()
-            .map_or_else(String::new, LinkCtx::identity_key)
+        if self.link_stack.is_empty() {
+            String::new()
+        } else {
+            self.link_stack
+                .iter()
+                .map(LinkCtx::identity_key)
+                .collect::<Vec<_>>()
+                .join("\u{e005}")
+        }
     }
 
     pub fn display_text(&self) -> String {
@@ -150,6 +172,12 @@ fn scan_fields_rec(nodes: &[XmlNode], depth: &mut isize, needs_stream: &mut bool
                 if c.local() == "fldChar" {
                     match c.get_w_attr("fldCharType") {
                         Some("begin") => *depth += 1,
+                        Some("separate") => {
+                            if *depth <= 0 {
+                                *needs_stream = true;
+                                return;
+                            }
+                        }
                         Some("end") => {
                             *depth -= 1;
                             if *depth < 0 {
@@ -167,7 +195,7 @@ fn scan_fields_rec(nodes: &[XmlNode], depth: &mut isize, needs_stream: &mut bool
 
 /// Build a deterministic visual fingerprint for drawings/pictures/AlternateContent nodes
 /// using referenced media content hashes, extents (`cx`/`cy`), VML style, and embedded text.
-fn drawing_fingerprint(el: &XmlElement, media_hashes: &HashMap<String, String>) -> String {
+fn drawing_fingerprint(el: &XmlElement, media_hashes: &BTreeMap<String, String>) -> String {
     let mut parts: Vec<String> = Vec::new();
     collect_drawing_sig(el, media_hashes, &mut parts);
     let txt = el.text_content();
@@ -179,7 +207,7 @@ fn drawing_fingerprint(el: &XmlElement, media_hashes: &HashMap<String, String>) 
 
 fn collect_drawing_sig(
     el: &XmlElement,
-    media_hashes: &HashMap<String, String>,
+    media_hashes: &BTreeMap<String, String>,
     parts: &mut Vec<String>,
 ) {
     let local = el.local();
@@ -229,7 +257,7 @@ pub fn tokenize_paragraph<F>(
     styles: &StyleSheet,
     para_style: Option<&str>,
     resolve_rel_target: &F,
-    media_hashes: &HashMap<String, String>,
+    media_hashes: &BTreeMap<String, String>,
 ) -> ParsedParagraph
 where
     F: Fn(&str) -> String,
@@ -239,13 +267,21 @@ where
     let stream_fields = should_stream_fields(&p.children);
     let mut field_depth: usize = 0;
     let mut field_buf: Vec<XmlNode> = Vec::new();
-    let mut field_link: Option<LinkCtx> = None;
+    let mut field_link: Vec<LinkCtx> = Vec::new();
+    let mut field_sdt: Vec<SdtCtx> = Vec::new();
+    let mut link_stack: Vec<LinkCtx> = Vec::new();
+    let mut sdt_stack: Vec<SdtCtx> = Vec::new();
+    let mut next_link_id: usize = 1;
+    let mut next_sdt_id: usize = 1;
 
     walk_children(
         &p.children,
         styles,
         para_style,
-        None,
+        &mut link_stack,
+        &mut sdt_stack,
+        &mut next_link_id,
+        &mut next_sdt_id,
         resolve_rel_target,
         media_hashes,
         stream_fields,
@@ -254,12 +290,20 @@ where
         &mut field_depth,
         &mut field_buf,
         &mut field_link,
+        &mut field_sdt,
     );
 
     // Flush any unclosed field safely as atomic.
     if !field_buf.is_empty() {
-        flush_field(&mut field_buf, &field_link, &mut parsed.tokens, &mut pending_markers);
+        flush_field(
+            &mut field_buf,
+            &field_link,
+            &field_sdt,
+            &mut parsed.tokens,
+            &mut pending_markers,
+        );
     }
+    parsed.tokens = coalesce_split_text_tokens(parsed.tokens);
     parsed.tail_markers = pending_markers;
     parsed
 }
@@ -288,20 +332,136 @@ fn is_container_wrapper(local: &str) -> bool {
     matches!(local, "smartTag" | "customXml" | "sdt" | "fldSimple")
 }
 
+fn sdt_shell_and_identity(sdt: &XmlElement) -> (XmlElement, String) {
+    let mut shell = sdt.clone();
+    if let Some(sc) = shell.first_child_mut("sdtContent") {
+        sc.children.clear();
+    }
+    let tag = sdt
+        .first_child("sdtPr")
+        .and_then(|pr| pr.first_child("tag"))
+        .and_then(|e| e.get_w_attr("val"))
+        .unwrap_or("");
+    let alias = sdt
+        .first_child("sdtPr")
+        .and_then(|pr| pr.first_child("alias"))
+        .and_then(|e| e.get_w_attr("val"))
+        .unwrap_or("");
+    let id = sdt
+        .first_child("sdtPr")
+        .and_then(|pr| pr.first_child("id"))
+        .and_then(|e| e.get_w_attr("val"))
+        .unwrap_or("");
+    let identity = if !tag.is_empty() {
+        format!("tag:{tag}")
+    } else if !alias.is_empty() {
+        format!("alias:{alias}")
+    } else if !id.is_empty() {
+        format!("id:{id}")
+    } else {
+        String::new()
+    };
+    (shell, identity)
+}
+
+fn rpr_canonical_sig(rpr: Option<&XmlElement>) -> Vec<(String, Vec<(String, String)>)> {
+    let Some(el) = rpr else {
+        return Vec::new();
+    };
+    let mut items: Vec<(String, Vec<(String, String)>)> = el
+        .child_elements()
+        .map(|c| {
+            let mut attrs: Vec<(String, String)> = c
+                .attrs
+                .iter()
+                .filter(|(k, _)| !crate::xml_tree::local_name(k).starts_with("rsid"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            attrs.sort();
+            (c.local().to_string(), attrs)
+        })
+        .collect();
+    items.sort();
+    items
+}
+
+fn coalesce_split_text_tokens(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if !matches!(tokens[i].kind, TokenKind::Text(_)) {
+            out.push(tokens[i].clone());
+            i += 1;
+            continue;
+        }
+        let base_sig = rpr_canonical_sig(tokens[i].rpr.as_ref());
+        let mut j = i + 1;
+        while j < tokens.len() {
+            let cur = &tokens[j];
+            if !matches!(cur.kind, TokenKind::Text(_)) || !cur.leading_markers.is_empty() {
+                break;
+            }
+            if cur.eff_fmt != tokens[i].eff_fmt
+                || cur.link_stack != tokens[i].link_stack
+                || cur.sdt_stack != tokens[i].sdt_stack
+                || rpr_canonical_sig(cur.rpr.as_ref()) != base_sig
+            {
+                break;
+            }
+            j += 1;
+        }
+        if j == i + 1 {
+            out.push(tokens[i].clone());
+            i = j;
+            continue;
+        }
+        let mut joined = String::new();
+        for t in &tokens[i..j] {
+            if let TokenKind::Text(ref s) = t.kind {
+                joined.push_str(s);
+            }
+        }
+        let pieces = split_legal_tokens(&joined);
+        for (idx, piece) in pieces.into_iter().enumerate() {
+            out.push(Token {
+                key: piece.clone(),
+                kind: TokenKind::Text(piece),
+                rpr: tokens[i].rpr.clone(),
+                fmt_bits: tokens[i].fmt_bits,
+                eff_fmt: tokens[i].eff_fmt.clone(),
+                link_stack: tokens[i].link_stack.clone(),
+                sdt_stack: tokens[i].sdt_stack.clone(),
+                leading_markers: if idx == 0 {
+                    tokens[i].leading_markers.clone()
+                } else {
+                    Vec::new()
+                },
+                trailing_markers: Vec::new(),
+            });
+        }
+        i = j;
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_children<F>(
     nodes: &[XmlNode],
     styles: &StyleSheet,
     para_style: Option<&str>,
-    link_ctx: Option<&LinkCtx>,
+    link_stack: &mut Vec<LinkCtx>,
+    sdt_stack: &mut Vec<SdtCtx>,
+    next_link_id: &mut usize,
+    next_sdt_id: &mut usize,
     resolve_rel_target: &F,
-    media_hashes: &HashMap<String, String>,
+    media_hashes: &BTreeMap<String, String>,
     stream_fields: bool,
     tokens: &mut Vec<Token>,
     pending_markers: &mut Vec<XmlNode>,
     field_depth: &mut usize,
     field_buf: &mut Vec<XmlNode>,
-    field_link: &mut Option<LinkCtx>,
+    field_link: &mut Vec<LinkCtx>,
+    field_sdt: &mut Vec<SdtCtx>,
 ) where
     F: Fn(&str) -> String,
 {
@@ -310,7 +470,7 @@ fn walk_children<F>(
             continue;
         };
         let local = el.local();
-        if local == "pPr" {
+        if matches!(local, "pPr" | "smartTagPr" | "customXmlPr") {
             continue;
         }
         if is_zero_width_marker(local) {
@@ -322,23 +482,29 @@ fn walk_children<F>(
             continue;
         }
         if local == "hyperlink" {
+            let instance_id = *next_link_id;
+            *next_link_id += 1;
             let r_id = el.get_r_attr("id").map(String::from);
             let target = r_id
                 .as_deref()
                 .map(resolve_rel_target)
                 .unwrap_or_default();
             let anchor = el.get_w_attr("anchor").map(String::from);
-            let ctx = LinkCtx {
+            link_stack.push(LinkCtx {
+                instance_id,
                 r_id,
                 target,
                 anchor,
                 attrs: el.attrs.clone(),
-            };
+            });
             walk_children(
                 &el.children,
                 styles,
                 para_style,
-                Some(&ctx),
+                link_stack,
+                sdt_stack,
+                next_link_id,
+                next_sdt_id,
                 resolve_rel_target,
                 media_hashes,
                 stream_fields,
@@ -347,16 +513,30 @@ fn walk_children<F>(
                 field_depth,
                 field_buf,
                 field_link,
+                field_sdt,
             );
+            link_stack.pop();
             continue;
         }
         if local == "sdt" {
             if let Some(sc) = el.first_child("sdtContent") {
+                let instance_id = *next_sdt_id;
+                *next_sdt_id += 1;
+                let (shell, identity) = sdt_shell_and_identity(el);
+                sdt_stack.push(SdtCtx {
+                    instance_id,
+                    link_depth: link_stack.len(),
+                    shell,
+                    identity,
+                });
                 walk_children(
                     &sc.children,
                     styles,
                     para_style,
-                    link_ctx,
+                    link_stack,
+                    sdt_stack,
+                    next_link_id,
+                    next_sdt_id,
                     resolve_rel_target,
                     media_hashes,
                     stream_fields,
@@ -365,13 +545,16 @@ fn walk_children<F>(
                     field_depth,
                     field_buf,
                     field_link,
+                    field_sdt,
                 );
+                sdt_stack.pop();
             }
             continue;
         }
         if local == "fldSimple" {
             // Keep simple fields atomic so instr attributes and results stay together.
-            let key = format!("\u{e002}fldSimple:{}", el.get_w_attr("instr").unwrap_or(""));
+            let instr = el.get_w_attr("instr").unwrap_or("");
+            let key = format!("\u{e002}fldSimple:{instr}");
             let full_key = format!("{key}:{}", el.word_text());
             let eff_fmt = styles.effective_format(None, para_style);
             push_token(
@@ -387,7 +570,8 @@ fn walk_children<F>(
                     rpr: None,
                     fmt_bits: eff_fmt.bits,
                     eff_fmt,
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.clone(),
+                    sdt_stack: sdt_stack.clone(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -399,7 +583,10 @@ fn walk_children<F>(
                 &el.children,
                 styles,
                 para_style,
-                link_ctx,
+                link_stack,
+                sdt_stack,
+                next_link_id,
+                next_sdt_id,
                 resolve_rel_target,
                 media_hashes,
                 stream_fields,
@@ -408,6 +595,7 @@ fn walk_children<F>(
                 field_depth,
                 field_buf,
                 field_link,
+                field_sdt,
             );
             continue;
         }
@@ -416,7 +604,8 @@ fn walk_children<F>(
                 el,
                 styles,
                 para_style,
-                link_ctx,
+                link_stack,
+                sdt_stack,
                 media_hashes,
                 stream_fields,
                 tokens,
@@ -424,6 +613,7 @@ fn walk_children<F>(
                 field_depth,
                 field_buf,
                 field_link,
+                field_sdt,
             );
             continue;
         }
@@ -453,7 +643,8 @@ fn walk_children<F>(
                     rpr: None,
                     fmt_bits: eff_fmt.bits,
                     eff_fmt,
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.clone(),
+                    sdt_stack: sdt_stack.clone(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -471,17 +662,38 @@ fn push_token(tokens: &mut Vec<Token>, pending_markers: &mut Vec<XmlNode>, mut t
 
 fn flush_field(
     field_buf: &mut Vec<XmlNode>,
-    field_link: &Option<LinkCtx>,
+    field_link: &[LinkCtx],
+    field_sdt: &[SdtCtx],
     tokens: &mut Vec<Token>,
     pending_markers: &mut Vec<XmlNode>,
 ) {
     let runs = std::mem::take(field_buf);
     let mut sig = String::from("\u{e002}field:");
+    let mut instr_acc = String::new();
+    let mut disp_acc = String::new();
+    let mut in_instr = true;
     for n in &runs {
         if let XmlNode::Element(e) = n {
-            sig.push_str(&e.text_content());
+            if e.first_child("fldChar")
+                .is_some_and(|fc| fc.get_w_attr("fldCharType") == Some("separate"))
+            {
+                in_instr = false;
+                continue;
+            }
+            if in_instr {
+                for c in e.child_elements() {
+                    if matches!(c.local(), "instrText" | "delInstrText") {
+                        instr_acc.push_str(&c.text_content());
+                    }
+                }
+            } else {
+                disp_acc.push_str(&e.text_content());
+            }
         }
     }
+    sig.push_str(&instr_acc);
+    sig.push('\u{e000}');
+    sig.push_str(&disp_acc);
     push_token(
         tokens,
         pending_markers,
@@ -491,7 +703,8 @@ fn flush_field(
             rpr: None,
             fmt_bits: 0,
             eff_fmt: EffectiveRunFormat::default(),
-            link: field_link.clone(),
+            link_stack: field_link.to_vec(),
+            sdt_stack: field_sdt.to_vec(),
             leading_markers: Vec::new(),
             trailing_markers: Vec::new(),
         },
@@ -503,14 +716,16 @@ fn process_run(
     run: &XmlElement,
     styles: &StyleSheet,
     para_style: Option<&str>,
-    link_ctx: Option<&LinkCtx>,
-    media_hashes: &HashMap<String, String>,
+    link_stack: &[LinkCtx],
+    sdt_stack: &[SdtCtx],
+    media_hashes: &BTreeMap<String, String>,
     stream_fields: bool,
     tokens: &mut Vec<Token>,
     pending_markers: &mut Vec<XmlNode>,
     field_depth: &mut usize,
     field_buf: &mut Vec<XmlNode>,
-    field_link: &mut Option<LinkCtx>,
+    field_link: &mut Vec<LinkCtx>,
+    field_sdt: &mut Vec<SdtCtx>,
 ) {
     let rpr = run.first_child("rPr").cloned();
     let eff_fmt = styles.effective_format(rpr.as_ref(), para_style);
@@ -548,7 +763,8 @@ fn process_run(
                         rpr: rpr.clone(),
                         fmt_bits,
                         eff_fmt: eff_fmt.clone(),
-                        link: link_ctx.cloned(),
+                        link_stack: link_stack.to_vec(),
+                        sdt_stack: sdt_stack.to_vec(),
                         leading_markers: Vec::new(),
                         trailing_markers: Vec::new(),
                     },
@@ -559,7 +775,8 @@ fn process_run(
                     &rpr,
                     fmt_bits,
                     &eff_fmt,
-                    link_ctx,
+                    link_stack,
+                    sdt_stack,
                     media_hashes,
                     tokens,
                     pending_markers,
@@ -587,7 +804,8 @@ fn process_run(
                 match child.get_w_attr("fldCharType") {
                     Some("begin") => {
                         if *field_depth == 0 {
-                            *field_link = link_ctx.cloned();
+                            *field_link = link_stack.to_vec();
+                            *field_sdt = sdt_stack.to_vec();
                         }
                         *field_depth += 1;
                         field_buf.push(XmlNode::Element(single));
@@ -598,8 +816,9 @@ fn process_run(
                             *field_depth -= 1;
                         }
                         if *field_depth == 0 {
-                            flush_field(field_buf, field_link, tokens, pending_markers);
-                            *field_link = None;
+                            flush_field(field_buf, field_link, field_sdt, tokens, pending_markers);
+                            field_link.clear();
+                            field_sdt.clear();
                         }
                     }
                     _ => {
@@ -614,7 +833,8 @@ fn process_run(
                     &rpr,
                     fmt_bits,
                     &eff_fmt,
-                    link_ctx,
+                    link_stack,
+                    sdt_stack,
                     media_hashes,
                     tokens,
                     pending_markers,
@@ -633,7 +853,8 @@ fn process_run(
             &rpr,
             fmt_bits,
             &eff_fmt,
-            link_ctx,
+            link_stack,
+            sdt_stack,
             media_hashes,
             tokens,
             pending_markers,
@@ -647,8 +868,9 @@ fn emit_run_child(
     rpr: &Option<XmlElement>,
     fmt_bits: u16,
     eff_fmt: &EffectiveRunFormat,
-    link_ctx: Option<&LinkCtx>,
-    media_hashes: &HashMap<String, String>,
+    link_stack: &[LinkCtx],
+    sdt_stack: &[SdtCtx],
+    media_hashes: &BTreeMap<String, String>,
     tokens: &mut Vec<Token>,
     pending_markers: &mut Vec<XmlNode>,
 ) {
@@ -665,7 +887,8 @@ fn emit_run_child(
                         rpr: rpr.clone(),
                         fmt_bits,
                         eff_fmt: eff_fmt.clone(),
-                        link: link_ctx.cloned(),
+                        link_stack: link_stack.to_vec(),
+                        sdt_stack: sdt_stack.to_vec(),
                         leading_markers: Vec::new(),
                         trailing_markers: Vec::new(),
                     },
@@ -682,7 +905,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -699,7 +923,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -715,7 +940,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -731,7 +957,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -747,7 +974,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -764,7 +992,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -781,7 +1010,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },
@@ -814,7 +1044,8 @@ fn emit_run_child(
                     rpr: rpr.clone(),
                     fmt_bits,
                     eff_fmt: eff_fmt.clone(),
-                    link: link_ctx.cloned(),
+                    link_stack: link_stack.to_vec(),
+                    sdt_stack: sdt_stack.to_vec(),
                     leading_markers: Vec::new(),
                     trailing_markers: Vec::new(),
                 },

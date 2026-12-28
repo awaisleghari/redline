@@ -74,7 +74,7 @@ function holds(paragraph: El): Record<Reading, boolean> {
         continue;
       }
       const name = c.localName ?? '';
-      if (name === 'pPr' || SILENT.has(name)) continue;
+      if (name === 'pPr' || name === 'sdtPr' || name === 'sdtEndPr' || name === 'smartTagPr' || name === 'customXmlPr' || SILENT.has(name)) continue;
       if (OLD_ONLY.has(name)) walk(c, inOld, false);
       else if (NEW_ONLY.has(name)) walk(c, false, inNew);
       else if (name === 'r') {

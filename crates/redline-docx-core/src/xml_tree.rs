@@ -632,8 +632,8 @@ pub fn set_text_xml_space(el: &mut XmlElement, text: &str) {
 }
 
 /// Extract declared `prefix -> uri` bindings on a single element (`""` for default `xmlns`).
-pub fn element_ns_map(el: &XmlElement) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+pub fn element_ns_map(el: &XmlElement) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
     for (k, v) in &el.attrs {
         if k == "xmlns" {
             map.insert(String::new(), v.clone());
@@ -678,11 +678,11 @@ fn is_word_extension_prefix(prefix: &str) -> bool {
 /// conflicts with a different URI bound to the same prefix on `target_root`.
 pub fn remap_conflicting_prefixes(
     el: &mut XmlElement,
-    orig_ns: &HashMap<String, String>,
+    orig_ns: &std::collections::BTreeMap<String, String>,
     target_root: &mut XmlElement,
 ) {
     let target_ns = element_ns_map(target_root);
-    let mut renames: HashMap<String, String> = HashMap::new();
+    let mut renames: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (prefix, orig_uri) in orig_ns {
         if prefix.is_empty() || prefix == "xml" {
             continue;
@@ -704,7 +704,7 @@ pub fn remap_conflicting_prefixes(
     if renames.is_empty() {
         return;
     }
-    let mut used_renames = std::collections::HashSet::new();
+    let mut used_renames = std::collections::BTreeSet::new();
     apply_prefix_renames(el, &renames, &mut used_renames);
     for old_p in used_renames {
         let new_p = &renames[&old_p];
@@ -715,8 +715,8 @@ pub fn remap_conflicting_prefixes(
 
 fn apply_prefix_renames(
     el: &mut XmlElement,
-    renames: &HashMap<String, String>,
-    used: &mut std::collections::HashSet<String>,
+    renames: &std::collections::BTreeMap<String, String>,
+    used: &mut std::collections::BTreeSet<String>,
 ) {
     if let Some((p, local)) = el.tag.split_once(':') {
         if let Some(np) = renames.get(p) {

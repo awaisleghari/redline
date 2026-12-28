@@ -1,9 +1,9 @@
 use crate::diff::ids::{IdGen, AUTHOR_DELETED, AUTHOR_FORMATTING, AUTHOR_INSERTED};
-use crate::diff::tokenize::{tokenize_paragraph, LinkCtx, Token, TokenKind};
+use crate::diff::tokenize::{tokenize_paragraph, LinkCtx, SdtCtx, Token, TokenKind};
 use crate::styles::{build_old_rpr_snapshot, materialize_format_overrides, StyleSheet};
 use crate::xml_tree::{insert_rpr_child, needs_xml_space_preserve, XmlElement, XmlNode};
 use similar::{capture_diff_slices, Algorithm, DiffOp};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeMode {
@@ -25,22 +25,25 @@ pub struct RelInfo {
 pub struct DiffContext<'a> {
     pub orig_styles: &'a StyleSheet,
     pub mod_styles: &'a StyleSheet,
-    pub orig_rels: &'a HashMap<String, RelInfo>,
-    pub mod_rels: &'a HashMap<String, RelInfo>,
-    pub orig_media_hashes: &'a HashMap<String, String>,
-    pub mod_media_hashes: &'a HashMap<String, String>,
+    pub orig_rels: &'a BTreeMap<String, RelInfo>,
+    pub mod_rels: &'a BTreeMap<String, RelInfo>,
+    pub orig_media_hashes: &'a BTreeMap<String, String>,
+    pub mod_media_hashes: &'a BTreeMap<String, String>,
     /// Map from `orig` numId -> `out` numId (applied ONLY to deleted paragraphs from orig).
-    pub num_id_map: &'a HashMap<String, String>,
-    /// Map from `orig` footnote id -> (new_out_id, is_deleted) collected during body diff.
+    pub num_id_map: &'a BTreeMap<String, String>,
+    /// Map from `orig` footnote id -> `mod` footnote id collected during body diff.
     pub footnote_pairs: Vec<(Option<String>, Option<String>)>,
     pub endnote_pairs: Vec<(Option<String>, Option<String>)>,
+    /// Original note ids emitted inside `w:moveFrom` (need a cloned deleted copy if `mod` keeps the note).
+    pub move_from_footnote_ids: BTreeSet<String>,
+    pub move_from_endnote_ids: BTreeSet<String>,
     /// Remapped ids for deleted `orig` notes that collided with `mod` note ids.
-    pub orig_footnote_remap: HashMap<String, String>,
-    pub orig_endnote_remap: HashMap<String, String>,
+    pub orig_footnote_remap: BTreeMap<String, String>,
+    pub orig_endnote_remap: BTreeMap<String, String>,
     /// Link rels imported from `orig` into the current part: (rel_type, external, target) -> rId.
-    pub imported_link_rels: HashMap<(String, bool, String), String>,
+    pub imported_link_rels: BTreeMap<(String, bool, String), String>,
     pub new_link_rels_to_add: Vec<(String, String, String, bool)>,
-    pub used_rel_ids: HashSet<String>,
+    pub used_rel_ids: BTreeSet<String>,
     /// Original document part name for resource imports.
     pub orig_part_name: String,
 }
@@ -50,12 +53,12 @@ impl<'a> DiffContext<'a> {
     pub fn new(
         orig_styles: &'a StyleSheet,
         mod_styles: &'a StyleSheet,
-        orig_rels: &'a HashMap<String, RelInfo>,
-        mod_rels: &'a HashMap<String, RelInfo>,
-        orig_media_hashes: &'a HashMap<String, String>,
-        mod_media_hashes: &'a HashMap<String, String>,
-        num_id_map: &'a HashMap<String, String>,
-        used_rel_ids: HashSet<String>,
+        orig_rels: &'a BTreeMap<String, RelInfo>,
+        mod_rels: &'a BTreeMap<String, RelInfo>,
+        orig_media_hashes: &'a BTreeMap<String, String>,
+        mod_media_hashes: &'a BTreeMap<String, String>,
+        num_id_map: &'a BTreeMap<String, String>,
+        used_rel_ids: BTreeSet<String>,
         orig_part_name: String,
     ) -> Self {
         Self {
@@ -68,9 +71,11 @@ impl<'a> DiffContext<'a> {
             num_id_map,
             footnote_pairs: Vec::new(),
             endnote_pairs: Vec::new(),
-            orig_footnote_remap: HashMap::new(),
-            orig_endnote_remap: HashMap::new(),
-            imported_link_rels: HashMap::new(),
+            move_from_footnote_ids: BTreeSet::new(),
+            move_from_endnote_ids: BTreeSet::new(),
+            orig_footnote_remap: BTreeMap::new(),
+            orig_endnote_remap: BTreeMap::new(),
+            imported_link_rels: BTreeMap::new(),
             new_link_rels_to_add: Vec::new(),
             used_rel_ids,
             orig_part_name,
@@ -85,7 +90,7 @@ impl<'a> DiffContext<'a> {
         self.mod_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default()
     }
 
-    pub fn ensure_orig_link_rid(&mut self, link: &LinkCtx) -> Option<String> {
+    pub fn ensure_orig_link_rid(&mut self, link: &LinkCtx, preferred_rid: Option<&str>) -> Option<String> {
         let orig_rid = link.r_id.as_deref()?;
         if link.target.is_empty() {
             return Some(orig_rid.to_string());
@@ -102,7 +107,15 @@ impl<'a> DiffContext<'a> {
                 || link.target.starts_with("mailto:")
                 || link.target.starts_with("tel:")
         });
-        // Check if modified already has a rel with identical type, TargetMode, and target.
+        // Honor an adjacent surviving modified link's rId when it points to the exact same destination.
+        if let Some(prid) = preferred_rid {
+            if let Some(info) = self.mod_rels.get(prid) {
+                if info.rel_type == rel_type && info.external == is_ext && info.target == link.target {
+                    return Some(prid.to_string());
+                }
+            }
+        }
+        // Check if modified already has a rel with identical type, TargetMode, and target (deterministic BTreeMap order).
         for (rid, info) in self.mod_rels {
             if info.rel_type == rel_type && info.external == is_ext && info.target == link.target {
                 return Some(rid.clone());
@@ -127,7 +140,7 @@ impl<'a> DiffContext<'a> {
         Some(new_rid)
     }
 
-    pub fn next_free_note_id(&mut self, is_footnote: bool, used: &mut HashSet<i64>, orig_id: &str) -> String {
+    pub fn next_free_note_id(&mut self, is_footnote: bool, used: &mut BTreeSet<i64>, orig_id: &str) -> String {
         let existing_map = if is_footnote {
             &self.orig_footnote_remap
         } else {
@@ -136,12 +149,15 @@ impl<'a> DiffContext<'a> {
         if let Some(mapped) = existing_map.get(orig_id) {
             return mapped.clone();
         }
-        let next_id = used
+        let mut next_id = used
             .iter()
             .copied()
             .filter(|&v| v < i64::MAX)
             .max()
             .map_or(1, |v| v.saturating_add(1));
+        if used.contains(&next_id) {
+            next_id = (1i64..).find(|cand| !used.contains(cand)).unwrap_or(1);
+        }
         used.insert(next_id);
         let s = next_id.to_string();
         if is_footnote {
@@ -198,41 +214,8 @@ fn token_to_run(
         }
         TokenKind::Atomic { el, .. } => {
             if el.local() == "fldSimple" || el.prefix() == "m" {
-                let mut cloned = el.clone();
+                let cloned = el.clone();
                 if el.local() == "fldSimple" {
-                    // Keep tracked-change wrapper INSIDE w:fldSimple so w:delText is always inside w:del!
-                    match mode {
-                        ChangeMode::Delete => {
-                            let mut kids = std::mem::take(&mut cloned.children);
-                            for k in &mut kids {
-                                if let XmlNode::Element(e) = k {
-                                    convert_t_to_del_text(e, prefix);
-                                }
-                            }
-                            let mut w = ids.make_wrapper("del", AUTHOR_DELETED);
-                            w.children = kids;
-                            cloned.children = vec![XmlNode::Element(w)];
-                        }
-                        ChangeMode::Insert => {
-                            let kids = std::mem::take(&mut cloned.children);
-                            let mut w = ids.make_wrapper("ins", AUTHOR_INSERTED);
-                            w.children = kids;
-                            cloned.children = vec![XmlNode::Element(w)];
-                        }
-                        ChangeMode::MoveFrom => {
-                            let kids = std::mem::take(&mut cloned.children);
-                            let mut w = ids.make_wrapper("moveFrom", crate::diff::ids::AUTHOR_MOVED);
-                            w.children = kids;
-                            cloned.children = vec![XmlNode::Element(w)];
-                        }
-                        ChangeMode::MoveTo => {
-                            let kids = std::mem::take(&mut cloned.children);
-                            let mut w = ids.make_wrapper("moveTo", crate::diff::ids::AUTHOR_MOVED);
-                            w.children = kids;
-                            cloned.children = vec![XmlNode::Element(w)];
-                        }
-                        ChangeMode::Normal => {}
-                    }
                     return Some(cloned);
                 }
                 // Wrap m:oMath directly in w:ins / w:del / w:moveFrom / w:moveTo (never inside w:r).
@@ -300,27 +283,76 @@ pub fn convert_t_to_del_text(el: &mut XmlElement, prefix: &str) {
     }
 }
 
-/// Coalescing builder that merges adjacent text runs sharing the same `(ChangeMode, rPr, LinkCtx)`.
+fn wrap_sdt(ctx: SdtCtx, kids: Vec<XmlNode>) -> XmlNode {
+    let mut shell = ctx.shell;
+    if let Some(sc) = shell.first_child_mut("sdtContent") {
+        sc.children = kids;
+    }
+    XmlNode::Element(shell)
+}
+
+fn sdt_same(a: &SdtCtx, b: &SdtCtx) -> bool {
+    a.instance_id == b.instance_id && a.link_depth == b.link_depth && a.identity == b.identity
+}
+
+fn link_same(a: &LinkCtx, b: &LinkCtx) -> bool {
+    a.instance_id == b.instance_id && a.identity_key() == b.identity_key() && a.r_id == b.r_id
+}
+
+enum OpenContainer {
+    Sdt(SdtCtx, Vec<XmlNode>),
+    Link(LinkCtx, Vec<XmlNode>),
+}
+
+enum ContainerSpec<'a> {
+    Sdt(&'a SdtCtx),
+    Link(&'a LinkCtx),
+}
+
+impl OpenContainer {
+    fn matches(&self, spec: &ContainerSpec<'_>) -> bool {
+        match (self, spec) {
+            (OpenContainer::Sdt(a, _), ContainerSpec::Sdt(b)) => sdt_same(a, b),
+            (OpenContainer::Link(a, _), ContainerSpec::Link(b)) => link_same(a, b),
+            _ => false,
+        }
+    }
+
+    fn kids_mut(&mut self) -> &mut Vec<XmlNode> {
+        match self {
+            OpenContainer::Sdt(_, k) | OpenContainer::Link(_, k) => k,
+        }
+    }
+}
+
+/// Coalescing builder that preserves exact nesting of `<w:sdt>` and nested `<w:hyperlink>`
+/// elements while merging adjacent text runs sharing `(containers, ChangeMode, rPr)`.
 struct ParagraphBuilder {
     out: Vec<XmlNode>,
+    open_containers: Vec<OpenContainer>,
     open_mode: ChangeMode,
-    open_link: Option<LinkCtx>,
     open_rpr: Option<XmlElement>,
     open_text: String,
     open_wrapper_children: Vec<XmlNode>,
-    open_link_children: Vec<XmlNode>,
 }
 
 impl ParagraphBuilder {
     fn new() -> Self {
         Self {
             out: Vec::new(),
+            open_containers: Vec::new(),
             open_mode: ChangeMode::Normal,
-            open_link: None,
             open_rpr: None,
             open_text: String::new(),
             open_wrapper_children: Vec::new(),
-            open_link_children: Vec::new(),
+        }
+    }
+
+    fn push_container_node(&mut self, node: XmlNode) {
+        if let Some(top) = self.open_containers.last_mut() {
+            top.kids_mut().push(node);
+        } else {
+            self.out.push(node);
         }
     }
 
@@ -355,64 +387,111 @@ impl ParagraphBuilder {
             return;
         }
         let kids = std::mem::take(&mut self.open_wrapper_children);
-        let node = match self.open_mode {
+        match self.open_mode {
             ChangeMode::Normal => {
                 for k in kids {
-                    self.open_link_children.push(k);
+                    self.push_container_node(k);
                 }
-                return;
             }
             ChangeMode::Insert => {
                 let mut w = ids.make_wrapper("ins", AUTHOR_INSERTED);
                 w.children = kids;
-                XmlNode::Element(w)
+                self.push_container_node(XmlNode::Element(w));
             }
             ChangeMode::Delete => {
                 let mut w = ids.make_wrapper("del", AUTHOR_DELETED);
                 w.children = kids;
-                XmlNode::Element(w)
+                self.push_container_node(XmlNode::Element(w));
             }
             ChangeMode::MoveFrom => {
                 let mut w = ids.make_wrapper("moveFrom", crate::diff::ids::AUTHOR_MOVED);
                 w.children = kids;
-                XmlNode::Element(w)
+                self.push_container_node(XmlNode::Element(w));
             }
             ChangeMode::MoveTo => {
                 let mut w = ids.make_wrapper("moveTo", crate::diff::ids::AUTHOR_MOVED);
                 w.children = kids;
-                XmlNode::Element(w)
+                self.push_container_node(XmlNode::Element(w));
             }
-        };
-        self.open_link_children.push(node);
+        }
     }
 
-    fn flush_link(&mut self, ids: &mut IdGen) {
-        self.flush_wrapper(ids);
-        if self.open_link_children.is_empty() {
+    fn pop_container(&mut self, ids: &IdGen) {
+        let Some(top) = self.open_containers.pop() else {
             return;
+        };
+        let node = match top {
+            OpenContainer::Sdt(ctx, kids) => {
+                if kids.is_empty() {
+                    return;
+                }
+                wrap_sdt(ctx, kids)
+            }
+            OpenContainer::Link(link, kids) => {
+                if kids.is_empty() {
+                    return;
+                }
+                let mut h = XmlElement::w(&ids.prefix, "hyperlink");
+                h.attrs = link.attrs;
+                if let Some(rid) = link.r_id {
+                    h.set_attr("r:id", rid);
+                }
+                if let Some(anc) = link.anchor {
+                    h.set_attr(ids.qn("anchor"), anc);
+                }
+                h.children = kids;
+                XmlNode::Element(h)
+            }
+        };
+        self.push_container_node(node);
+    }
+
+    fn sync_containers(&mut self, sdts: &[SdtCtx], links: &[LinkCtx], ids: &mut IdGen) {
+        let mut target: Vec<ContainerSpec<'_>> = Vec::with_capacity(sdts.len() + links.len());
+        let max_depth = links.len();
+        for (d, link) in links.iter().enumerate() {
+            for s in sdts {
+                if s.link_depth.min(max_depth) == d {
+                    target.push(ContainerSpec::Sdt(s));
+                }
+            }
+            target.push(ContainerSpec::Link(link));
         }
-        let kids = std::mem::take(&mut self.open_link_children);
-        if let Some(link) = self.open_link.take() {
-            let mut h = XmlElement::w(&ids.prefix, "hyperlink");
-            h.attrs = link.attrs;
-            if let Some(rid) = link.r_id {
-                h.set_attr("r:id", rid);
+        for s in sdts {
+            if s.link_depth.min(max_depth) == max_depth {
+                target.push(ContainerSpec::Sdt(s));
             }
-            if let Some(anc) = link.anchor {
-                h.set_attr(ids.qn("anchor"), anc);
+        }
+        let common = self
+            .open_containers
+            .iter()
+            .zip(target.iter())
+            .take_while(|(open, spec)| open.matches(spec))
+            .count();
+        if common < self.open_containers.len() || target.len() > self.open_containers.len() {
+            self.flush_wrapper(ids);
+            while self.open_containers.len() > common {
+                self.pop_container(ids);
             }
-            h.children = kids;
-            self.out.push(XmlNode::Element(h));
-        } else {
-            self.out.extend(kids);
+            for spec in &target[common..] {
+                match spec {
+                    ContainerSpec::Sdt(s) => {
+                        self.open_containers
+                            .push(OpenContainer::Sdt((*s).clone(), Vec::new()));
+                    }
+                    ContainerSpec::Link(l) => {
+                        self.open_containers
+                            .push(OpenContainer::Link((*l).clone(), Vec::new()));
+                    }
+                }
+            }
         }
     }
 
     fn push_raw_marker(&mut self, marker: XmlNode, ids: &mut IdGen) {
         // Keep markers outside text coalescing so comment/bookmark boundaries stay exact.
         self.flush_wrapper(ids);
-        // Zero-width markers may live directly inside w:p (or w:hyperlink if already inside one).
-        self.open_link_children.push(marker);
+        self.push_container_node(marker);
     }
 
     fn push_token(
@@ -420,19 +499,14 @@ impl ParagraphBuilder {
         tok: &Token,
         mode: ChangeMode,
         rpr: Option<XmlElement>,
-        link: Option<LinkCtx>,
+        link_override: Option<&[LinkCtx]>,
+        sdt_override: Option<&[SdtCtx]>,
         ids: &mut IdGen,
     ) {
-        // Handle leading markers from modified/orig BEFORE the token.
-        let link_same = match (&self.open_link, &link) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.identity_key() == b.identity_key() && a.r_id == b.r_id,
-            _ => false,
-        };
-        if !link_same {
-            self.flush_link(ids);
-            self.open_link = link;
-        }
+        let sdts: &[SdtCtx] = sdt_override.unwrap_or(&tok.sdt_stack);
+        let links: &[LinkCtx] = link_override.unwrap_or(&tok.link_stack);
+        self.sync_containers(sdts, links, ids);
+
         if self.open_mode != mode {
             self.flush_wrapper(ids);
             self.open_mode = mode;
@@ -455,6 +529,81 @@ impl ParagraphBuilder {
             return;
         }
 
+        // Expand tracked w:fldSimple into a complex field inside w:ins/w:del/w:moveFrom/w:moveTo
+        // so w:instr stays inside the tracked-change wrapper (schema-valid in CT_RunTrackChange).
+        if mode != ChangeMode::Normal {
+            if let TokenKind::Atomic { el, .. } = &tok.kind {
+                if el.local() == "fldSimple" {
+                    self.flush_text(ids);
+                    let instr = el.get_w_attr("instr").unwrap_or("");
+                    let mut r_begin = XmlElement::w(&ids.prefix, "r");
+                    let mut fc_begin = XmlElement::w(&ids.prefix, "fldChar");
+                    fc_begin.set_attr(ids.qn("fldCharType"), "begin");
+                    if let Some(lock) = el.get_w_attr("fldLock") {
+                        fc_begin.set_attr(ids.qn("fldLock"), lock);
+                    }
+                    r_begin.children.push(XmlNode::Element(fc_begin));
+                    self.open_wrapper_children.push(XmlNode::Element(r_begin));
+
+                    let mut r_instr = XmlElement::w(&ids.prefix, "r");
+                    let instr_tag = if mode == ChangeMode::Delete {
+                        "delInstrText"
+                    } else {
+                        "instrText"
+                    };
+                    r_instr
+                        .children
+                        .push(XmlNode::Element(ids.make_text_el(instr_tag, instr)));
+                    self.open_wrapper_children.push(XmlNode::Element(r_instr));
+
+                    let mut r_sep = XmlElement::w(&ids.prefix, "r");
+                    let mut fc_sep = XmlElement::w(&ids.prefix, "fldChar");
+                    fc_sep.set_attr(ids.qn("fldCharType"), "separate");
+                    r_sep.children.push(XmlNode::Element(fc_sep));
+                    self.open_wrapper_children.push(XmlNode::Element(r_sep));
+
+                    fn push_fld_simple_kids(
+                        kids: &[XmlNode],
+                        mode: ChangeMode,
+                        prefix: &str,
+                        out: &mut Vec<XmlNode>,
+                    ) {
+                        for k in kids {
+                            match k {
+                                XmlNode::Element(e) if e.local() == "hyperlink" => {
+                                    // Unwrap hyperlink runs so w:hyperlink is never placed inside w:ins/w:del.
+                                    push_fld_simple_kids(&e.children, mode, prefix, out);
+                                }
+                                XmlNode::Element(e) => {
+                                    let mut cloned = e.clone();
+                                    if mode == ChangeMode::Delete {
+                                        convert_t_to_del_text(&mut cloned, prefix);
+                                    }
+                                    out.push(XmlNode::Element(cloned));
+                                }
+                                other => out.push(other.clone()),
+                            }
+                        }
+                    }
+                    push_fld_simple_kids(
+                        &el.children,
+                        mode,
+                        &ids.prefix,
+                        &mut self.open_wrapper_children,
+                    );
+
+                    let mut r_end = XmlElement::w(&ids.prefix, "r");
+                    let mut fc_end = XmlElement::w(&ids.prefix, "fldChar");
+                    fc_end.set_attr(ids.qn("fldCharType"), "end");
+                    r_end.children.push(XmlNode::Element(fc_end));
+                    self.open_wrapper_children.push(XmlNode::Element(r_end));
+
+                    self.open_rpr = None;
+                    return;
+                }
+            }
+        }
+
         // Handle plain text coalescing.
         if let TokenKind::Text(s) = &tok.kind {
             if self.open_rpr != rpr {
@@ -468,14 +617,14 @@ impl ParagraphBuilder {
         // Handle non-text inline tokens.
         self.flush_text(ids);
         if let Some(el) = token_to_run(tok, mode, rpr.as_ref(), ids) {
-            // `w:fldSimple` / `m:oMath` live directly inside `w:p`, not inside an extra `w:ins`/`w:del` wrapper.
+            // `w:fldSimple` / `m:oMath` live directly inside `w:p` / `w:sdtContent`, not inside an extra `w:ins`/`w:del` wrapper.
             if el.local() == "fldSimple"
                 || el.prefix() == "m"
                 || (matches!(el.local(), "ins" | "del" | "moveFrom" | "moveTo")
                     && el.child_elements().any(|c| c.prefix() == "m"))
             {
                 self.flush_wrapper(ids);
-                self.open_link_children.push(XmlNode::Element(el));
+                self.push_container_node(XmlNode::Element(el));
             } else {
                 self.open_wrapper_children.push(XmlNode::Element(el));
             }
@@ -484,8 +633,39 @@ impl ParagraphBuilder {
     }
 
     fn finish(mut self, ids: &mut IdGen) -> Vec<XmlNode> {
-        self.flush_link(ids);
+        self.flush_wrapper(ids);
+        while !self.open_containers.is_empty() {
+            self.pop_container(ids);
+        }
         self.out
+    }
+}
+
+fn record_note_ref(ctx: &mut DiffContext<'_>, tok: &Token, mode: ChangeMode) {
+    match &tok.kind {
+        TokenKind::FootnoteRef(id) => match mode {
+            ChangeMode::Delete => ctx.footnote_pairs.push((Some(id.clone()), None)),
+            ChangeMode::MoveFrom => {
+                ctx.move_from_footnote_ids.insert(id.clone());
+                ctx.footnote_pairs.push((Some(id.clone()), None));
+            }
+            ChangeMode::Insert | ChangeMode::MoveTo => {
+                ctx.footnote_pairs.push((None, Some(id.clone())));
+            }
+            ChangeMode::Normal => {}
+        },
+        TokenKind::EndnoteRef(id) => match mode {
+            ChangeMode::Delete => ctx.endnote_pairs.push((Some(id.clone()), None)),
+            ChangeMode::MoveFrom => {
+                ctx.move_from_endnote_ids.insert(id.clone());
+                ctx.endnote_pairs.push((Some(id.clone()), None));
+            }
+            ChangeMode::Insert | ChangeMode::MoveTo => {
+                ctx.endnote_pairs.push((None, Some(id.clone())));
+            }
+            ChangeMode::Normal => {}
+        },
+        _ => {}
     }
 }
 
@@ -518,6 +698,7 @@ pub fn emit_whole_paragraph_content(
         } else if matches!(&tok.kind, TokenKind::Atomic { el, .. } if el.local() == "commentReference") {
             continue;
         }
+        record_note_ref(ctx, tok, mode);
         let rpr = if is_orig && mode == ChangeMode::Delete {
             materialize_format_overrides(
                 &ids.prefix,
@@ -529,13 +710,13 @@ pub fn emit_whole_paragraph_content(
         } else {
             tok.rpr.clone()
         };
-        let mut link = tok.link.clone();
+        let mut links = tok.link_stack.clone();
         if is_orig {
-            if let Some(ref mut l) = link {
-                l.r_id = ctx.ensure_orig_link_rid(l);
+            for l in &mut links {
+                l.r_id = ctx.ensure_orig_link_rid(l, None);
             }
         }
-        b.push_token(tok, mode, rpr, link, ids);
+        b.push_token(tok, mode, rpr, Some(&links), None, ids);
     }
     if !is_orig {
         for m in &parsed.tail_markers {
@@ -565,13 +746,24 @@ pub fn diff_paragraph_inline(
     let orig_resolver = |rid: &str| ctx.orig_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
     let mod_resolver = |rid: &str| ctx.mod_rels.get(rid).map(|r| r.target.clone()).unwrap_or_default();
 
-    let orig_parsed = tokenize_paragraph(
+    let mut orig_parsed = tokenize_paragraph(
         orig_p,
         ctx.orig_styles,
         orig_para_style,
         &orig_resolver,
         ctx.orig_media_hashes,
     );
+    // Keep original and modified link/SDT instance_ids in disjoint namespaces so an unanchored
+    // deleted original wrapper can never accidentally merge into a surviving modified wrapper.
+    const ORIG_INSTANCE_BIT: usize = 1usize << (usize::BITS - 1);
+    for tok in &mut orig_parsed.tokens {
+        for l in &mut tok.link_stack {
+            l.instance_id |= ORIG_INSTANCE_BIT;
+        }
+        for s in &mut tok.sdt_stack {
+            s.instance_id |= ORIG_INSTANCE_BIT;
+        }
+    }
     let mod_parsed = tokenize_paragraph(
         mod_p,
         ctx.mod_styles,
@@ -583,75 +775,145 @@ pub fn diff_paragraph_inline(
     let orig_keys: Vec<&str> = orig_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
     let mod_keys: Vec<&str> = mod_parsed.tokens.iter().map(|t| t.key.as_str()).collect();
 
-    let ops = smooth_anti_confetti(
+    let mut ops = smooth_anti_confetti(
         &orig_parsed.tokens,
         &mod_parsed.tokens,
         capture_diff_slices(Algorithm::Myers, &orig_keys, &mod_keys),
     );
+    ops = expand_partial_word_edits(&orig_parsed.tokens, &mod_parsed.tokens, ops);
+    ops = split_link_mismatched_equals(&orig_parsed.tokens, &mod_parsed.tokens, ops);
+    ops = coalesce_link_runs(&orig_parsed.tokens, &mod_parsed.tokens, ops);
+
+    // Pre-compute neighboring surviving mod link/sdt hints for each op so edits inside a
+    // hyperlink or form field stay inside the single surviving wrapper.
+    let mut preferred_mod_link: Vec<Option<Vec<LinkCtx>>> = vec![None; ops.len()];
+    let mut preferred_mod_sdt: Vec<Option<Vec<SdtCtx>>> = vec![None; ops.len()];
+    for (idx, op) in ops.iter().enumerate() {
+        let Some((oi, ol, _, _)) = op_orig_range(op) else {
+            continue;
+        };
+        if ol == 0 {
+            continue;
+        }
+        let first_ot = &orig_parsed.tokens[oi];
+        let last_ot = &orig_parsed.tokens[oi + ol - 1];
+        let link_id = first_ot.link_identity();
+        let same_link_inst = |a: &Token, b: &Token| -> bool {
+            a.link_stack.len() == b.link_stack.len()
+                && a.link_stack.iter().zip(b.link_stack.iter()).all(|(x, y)| {
+                    x.instance_id == y.instance_id && x.identity_key() == y.identity_key()
+                })
+        };
+        let same_sdt_inst = |a: &Token, b: &Token| -> bool {
+            a.sdt_stack.len() == b.sdt_stack.len()
+                && a.sdt_stack.iter().zip(b.sdt_stack.iter()).all(|(x, y)| {
+                    x.instance_id == y.instance_id
+                        && x.link_depth == y.link_depth
+                        && x.identity == y.identity
+                })
+        };
+        if !link_id.is_empty() && same_link_inst(first_ot, last_ot) {
+            let mut found = None;
+            if idx > 0 {
+                if let DiffOp::Equal {
+                    old_index,
+                    new_index,
+                    len,
+                } = ops[idx - 1]
+                {
+                    if len > 0 {
+                        let ot_prev = &orig_parsed.tokens[old_index + len - 1];
+                        let mt = &mod_parsed.tokens[new_index + len - 1];
+                        if same_link_inst(ot_prev, first_ot) && mt.link_identity() == link_id {
+                            found = Some(mt.link_stack.clone());
+                        }
+                    }
+                }
+            }
+            if found.is_none() && idx + 1 < ops.len() {
+                if let DiffOp::Equal {
+                    old_index,
+                    new_index,
+                    len,
+                } = ops[idx + 1]
+                {
+                    if len > 0 {
+                        let ot_next = &orig_parsed.tokens[old_index];
+                        let mt = &mod_parsed.tokens[new_index];
+                        if same_link_inst(ot_next, last_ot) && mt.link_identity() == link_id {
+                            found = Some(mt.link_stack.clone());
+                        }
+                    }
+                }
+            }
+            preferred_mod_link[idx] = found;
+        }
+        if !first_ot.sdt_stack.is_empty() && same_sdt_inst(first_ot, last_ot) {
+            let mut found_sdt = None;
+            let orig_ids: Vec<&str> = first_ot
+                .sdt_stack
+                .iter()
+                .map(|s| s.identity.as_str())
+                .collect();
+            if idx > 0 {
+                if let DiffOp::Equal {
+                    old_index,
+                    new_index,
+                    len,
+                } = ops[idx - 1]
+                {
+                    if len > 0 {
+                        let ot_prev = &orig_parsed.tokens[old_index + len - 1];
+                        let mt = &mod_parsed.tokens[new_index + len - 1];
+                        let mod_ids: Vec<&str> =
+                            mt.sdt_stack.iter().map(|s| s.identity.as_str()).collect();
+                        if same_sdt_inst(ot_prev, first_ot)
+                            && mod_ids == orig_ids
+                            && orig_ids.iter().all(|s| !s.is_empty())
+                        {
+                            found_sdt = Some(mt.sdt_stack.clone());
+                        }
+                    }
+                }
+            }
+            if found_sdt.is_none() && idx + 1 < ops.len() {
+                if let DiffOp::Equal {
+                    old_index,
+                    new_index,
+                    len,
+                } = ops[idx + 1]
+                {
+                    if len > 0 {
+                        let ot_next = &orig_parsed.tokens[old_index];
+                        let mt = &mod_parsed.tokens[new_index];
+                        let mod_ids: Vec<&str> =
+                            mt.sdt_stack.iter().map(|s| s.identity.as_str()).collect();
+                        if same_sdt_inst(ot_next, last_ot)
+                            && mod_ids == orig_ids
+                            && orig_ids.iter().all(|s| !s.is_empty())
+                        {
+                            found_sdt = Some(mt.sdt_stack.clone());
+                        }
+                    }
+                }
+            }
+            preferred_mod_sdt[idx] = found_sdt;
+        }
+    }
 
     let mut b = ParagraphBuilder::new();
-    for op in ops {
+    for (op_idx, op) in ops.into_iter().enumerate() {
+        let pref_links = preferred_mod_link[op_idx].as_deref();
+        let pref_sdt = preferred_mod_sdt[op_idx].as_deref();
         match op {
             DiffOp::Equal {
                 old_index,
                 new_index,
                 len,
             } => {
-                let mut off = 0usize;
-                while off < len {
+                for off in 0..len {
                     let ot0 = &orig_parsed.tokens[old_index + off];
                     let mt0 = &mod_parsed.tokens[new_index + off];
-                    let old_link0 = ot0.link_identity();
-                    let new_link0 = mt0.link_identity();
-
-                    if old_link0 != new_link0 {
-                        // Group contiguous Equal tokens sharing the same (old_link -> new_link) change
-                        // so Accept All and Reject All each see ONE intact hyperlink span.
-                        let start_off = off;
-                        while off < len {
-                            let ot = &orig_parsed.tokens[old_index + off];
-                            let mt = &mod_parsed.tokens[new_index + off];
-                            if ot.link_identity() != old_link0 || mt.link_identity() != new_link0 {
-                                break;
-                            }
-                            off += 1;
-                        }
-                        // Preserve leading markers from modified before the link change.
-                        for k in start_off..off {
-                            let mt = &mod_parsed.tokens[new_index + k];
-                            for m in &mt.leading_markers {
-                                b.push_raw_marker(m.clone(), ids);
-                            }
-                        }
-                        // Emit full old-link span as deleted.
-                        for k in start_off..off {
-                            let ot = &orig_parsed.tokens[old_index + k];
-                            let mt = &mod_parsed.tokens[new_index + k];
-                            if let (TokenKind::FootnoteRef(oid), TokenKind::FootnoteRef(mid)) = (&ot.kind, &mt.kind) {
-                                ctx.footnote_pairs.push((Some(oid.clone()), Some(mid.clone())));
-                            } else if let (TokenKind::EndnoteRef(oid), TokenKind::EndnoteRef(mid)) = (&ot.kind, &mt.kind) {
-                                ctx.endnote_pairs.push((Some(oid.clone()), Some(mid.clone())));
-                            }
-                            let del_rpr = materialize_format_overrides(
-                                &ids.prefix,
-                                ot.rpr.as_ref(),
-                                ot.fmt_bits,
-                                ctx.mod_styles,
-                                mod_para_style,
-                            );
-                            let mut olink = ot.link.clone();
-                            if let Some(ref mut l) = olink {
-                                l.r_id = ctx.ensure_orig_link_rid(l);
-                            }
-                            b.push_token(ot, ChangeMode::Delete, del_rpr, olink, ids);
-                        }
-                        // Emit full new-link span as inserted.
-                        for k in start_off..off {
-                            let mt = &mod_parsed.tokens[new_index + k];
-                            b.push_token(mt, ChangeMode::Insert, mt.rpr.clone(), mt.link.clone(), ids);
-                        }
-                        continue;
-                    }
 
                     // Preserve modified's markers (bookmarks, commentRangeStart/End).
                     for m in &mt0.leading_markers {
@@ -666,7 +928,9 @@ pub fn diff_paragraph_inline(
                     }
 
                     // Check effective visible formatting difference -> emit real w:rPrChange!
-                    let rpr = if !mt0.is_whitespace() && ot0.eff_fmt != mt0.eff_fmt {
+                    let rpr = if !mt0.is_whitespace()
+                        && !ot0.eff_fmt.visible_eq(&mt0.eff_fmt, &mt0.display_text())
+                    {
                         let mut new_rpr = mt0
                             .rpr
                             .clone()
@@ -686,8 +950,7 @@ pub fn diff_paragraph_inline(
                         mt0.rpr.clone()
                     };
 
-                    b.push_token(mt0, ChangeMode::Normal, rpr, mt0.link.clone(), ids);
-                    off += 1;
+                    b.push_token(mt0, ChangeMode::Normal, rpr, None, None, ids);
                 }
             }
             DiffOp::Delete {
@@ -696,11 +959,7 @@ pub fn diff_paragraph_inline(
                 ..
             } => {
                 for tok in &orig_parsed.tokens[old_index..old_index + old_len] {
-                    if let TokenKind::FootnoteRef(oid) = &tok.kind {
-                        ctx.footnote_pairs.push((Some(oid.clone()), None));
-                    } else if let TokenKind::EndnoteRef(oid) = &tok.kind {
-                        ctx.endnote_pairs.push((Some(oid.clone()), None));
-                    }
+                    record_note_ref(ctx, tok, ChangeMode::Delete);
                     let del_rpr = materialize_format_overrides(
                         &ids.prefix,
                         tok.rpr.as_ref(),
@@ -708,11 +967,17 @@ pub fn diff_paragraph_inline(
                         ctx.mod_styles,
                         mod_para_style,
                     );
-                    let mut olink = tok.link.clone();
-                    if let Some(ref mut l) = olink {
-                        l.r_id = ctx.ensure_orig_link_rid(l);
+                    let mut olinks = tok.link_stack.clone();
+                    for (depth, l) in olinks.iter_mut().enumerate() {
+                        let pref = pref_links
+                            .and_then(|pls| pls.get(depth))
+                            .filter(|pl| pl.identity_key() == l.identity_key());
+                        l.r_id = ctx.ensure_orig_link_rid(l, pref.and_then(|pl| pl.r_id.as_deref()));
+                        if let Some(pl) = pref {
+                            l.instance_id = pl.instance_id;
+                        }
                     }
-                    b.push_token(tok, ChangeMode::Delete, del_rpr, olink, ids);
+                    b.push_token(tok, ChangeMode::Delete, del_rpr, Some(&olinks), pref_sdt, ids);
                 }
             }
             DiffOp::Insert {
@@ -724,12 +989,8 @@ pub fn diff_paragraph_inline(
                     for m in &tok.leading_markers {
                         b.push_raw_marker(m.clone(), ids);
                     }
-                    if let TokenKind::FootnoteRef(mid) = &tok.kind {
-                        ctx.footnote_pairs.push((None, Some(mid.clone())));
-                    } else if let TokenKind::EndnoteRef(mid) = &tok.kind {
-                        ctx.endnote_pairs.push((None, Some(mid.clone())));
-                    }
-                    b.push_token(tok, ChangeMode::Insert, tok.rpr.clone(), tok.link.clone(), ids);
+                    record_note_ref(ctx, tok, ChangeMode::Insert);
+                    b.push_token(tok, ChangeMode::Insert, tok.rpr.clone(), None, None, ids);
                 }
             }
             DiffOp::Replace {
@@ -738,9 +999,9 @@ pub fn diff_paragraph_inline(
                 new_index,
                 new_len,
             } => {
-                // Check for aligned text-box pairs inside this replace hunk -> diff INSIDE w:txbxContent!
                 let old_slice = &orig_parsed.tokens[old_index..old_index + old_len];
                 let new_slice = &mod_parsed.tokens[new_index..new_index + new_len];
+                // Check for aligned text-box pairs inside this replace hunk -> diff INSIDE w:txbxContent!
                 if old_len == 1 && new_len == 1 {
                     if let (
                         TokenKind::Atomic {
@@ -770,22 +1031,100 @@ pub fn diff_paragraph_inline(
                             rpr: new_slice[0].rpr.clone(),
                             fmt_bits: new_slice[0].fmt_bits,
                             eff_fmt: new_slice[0].eff_fmt.clone(),
-                            link: new_slice[0].link.clone(),
+                            link_stack: new_slice[0].link_stack.clone(),
+                            sdt_stack: new_slice[0].sdt_stack.clone(),
                             leading_markers: Vec::new(),
                             trailing_markers: Vec::new(),
                         };
-                        b.push_token(&merged_tok, ChangeMode::Normal, new_slice[0].rpr.clone(), new_slice[0].link.clone(), ids);
+                        b.push_token(
+                            &merged_tok,
+                            ChangeMode::Normal,
+                            new_slice[0].rpr.clone(),
+                            None,
+                            None,
+                            ids,
+                        );
                         continue;
                     }
                 }
 
-                // Ordinary replace: emit deletions then insertions (trimming shared outer markers cleanly).
-                for tok in old_slice {
-                    if let TokenKind::FootnoteRef(oid) = &tok.kind {
-                        ctx.footnote_pairs.push((Some(oid.clone()), None));
-                    } else if let TokenKind::EndnoteRef(oid) = &tok.kind {
-                        ctx.endnote_pairs.push((Some(oid.clone()), None));
+                // Same concatenated plain text across different run splits (e.g. `10`+`sup(6)` vs `106`):
+                // emit matching pieces with real `<w:rPrChange>` instead of del/ins.
+                if try_emit_same_text_replace(old_slice, new_slice, &mut b, ids) {
+                    continue;
+                }
+
+                // Pair matching footnotes/endnotes in a pure link-change Replace so their bodies stay paired.
+                if old_len == new_len
+                    && old_slice
+                        .iter()
+                        .zip(new_slice.iter())
+                        .all(|(o, m)| o.key == m.key)
+                {
+                    for (ot, mt) in old_slice.iter().zip(new_slice.iter()) {
+                        if let (TokenKind::FootnoteRef(oid), TokenKind::FootnoteRef(mid)) =
+                            (&ot.kind, &mt.kind)
+                        {
+                            ctx.footnote_pairs.push((Some(oid.clone()), Some(mid.clone())));
+                        } else if let (TokenKind::EndnoteRef(oid), TokenKind::EndnoteRef(mid)) =
+                            (&ot.kind, &mt.kind)
+                        {
+                            ctx.endnote_pairs.push((Some(oid.clone()), Some(mid.clone())));
+                        }
                     }
+                } else {
+                    for tok in old_slice {
+                        record_note_ref(ctx, tok, ChangeMode::Delete);
+                    }
+                    for tok in new_slice {
+                        record_note_ref(ctx, tok, ChangeMode::Insert);
+                    }
+                }
+
+                // Check if old_slice and new_slice each belong to a single hyperlink instance (in-place link edit).
+                let uniform_old_links = !old_slice.is_empty()
+                    && !old_slice[0].link_stack.is_empty()
+                    && old_slice.iter().all(|t| {
+                        t.link_stack.len() == old_slice[0].link_stack.len()
+                            && t.link_stack
+                                .iter()
+                                .zip(old_slice[0].link_stack.iter())
+                                .all(|(a, b)| {
+                                    a.instance_id == b.instance_id
+                                        && a.identity_key() == b.identity_key()
+                                })
+                    });
+                let in_replace_mod_links = if uniform_old_links
+                    && !new_slice.is_empty()
+                    && !new_slice[0].link_stack.is_empty()
+                    && new_slice.iter().all(|t| {
+                        t.link_stack.len() == new_slice[0].link_stack.len()
+                            && t.link_stack
+                                .iter()
+                                .zip(new_slice[0].link_stack.iter())
+                                .all(|(a, b)| {
+                                    a.instance_id == b.instance_id
+                                        && a.identity_key() == b.identity_key()
+                                })
+                    })
+                {
+                    Some(new_slice[0].link_stack.as_slice())
+                } else {
+                    None
+                };
+
+                // Preserve modified's markers before the changed span (only for link-only replacements).
+                let keep_markers_already = old_len == new_len
+                    && old_slice.iter().zip(new_slice.iter()).all(|(o, m)| o.key == m.key);
+                if keep_markers_already {
+                    for tok in new_slice {
+                        for m in &tok.leading_markers {
+                            b.push_raw_marker(m.clone(), ids);
+                        }
+                    }
+                }
+
+                for tok in old_slice {
                     let del_rpr = materialize_format_overrides(
                         &ids.prefix,
                         tok.rpr.as_ref(),
@@ -793,22 +1132,32 @@ pub fn diff_paragraph_inline(
                         ctx.mod_styles,
                         mod_para_style,
                     );
-                    let mut olink = tok.link.clone();
-                    if let Some(ref mut l) = olink {
-                        l.r_id = ctx.ensure_orig_link_rid(l);
+                    let mut olinks = tok.link_stack.clone();
+                    for (depth, l) in olinks.iter_mut().enumerate() {
+                        let pref = pref_links
+                            .and_then(|pls| pls.get(depth))
+                            .filter(|pl| pl.identity_key() == l.identity_key());
+                        let in_rep = in_replace_mod_links
+                            .and_then(|mls| mls.get(depth))
+                            .filter(|ml| ml.identity_key() == l.identity_key());
+                        let anchor_link = pref.or(in_rep);
+                        l.r_id = ctx.ensure_orig_link_rid(
+                            l,
+                            anchor_link.and_then(|pl| pl.r_id.as_deref()),
+                        );
+                        if let Some(pl) = anchor_link {
+                            l.instance_id = pl.instance_id;
+                        }
                     }
-                    b.push_token(tok, ChangeMode::Delete, del_rpr, olink, ids);
+                    b.push_token(tok, ChangeMode::Delete, del_rpr, Some(&olinks), pref_sdt, ids);
                 }
                 for tok in new_slice {
-                    for m in &tok.leading_markers {
-                        b.push_raw_marker(m.clone(), ids);
+                    if !keep_markers_already {
+                        for m in &tok.leading_markers {
+                            b.push_raw_marker(m.clone(), ids);
+                        }
                     }
-                    if let TokenKind::FootnoteRef(mid) = &tok.kind {
-                        ctx.footnote_pairs.push((None, Some(mid.clone())));
-                    } else if let TokenKind::EndnoteRef(mid) = &tok.kind {
-                        ctx.endnote_pairs.push((None, Some(mid.clone())));
-                    }
-                    b.push_token(tok, ChangeMode::Insert, tok.rpr.clone(), tok.link.clone(), ids);
+                    b.push_token(tok, ChangeMode::Insert, tok.rpr.clone(), None, None, ids);
                 }
             }
         }
@@ -863,6 +1212,7 @@ pub fn diff_paragraph_moved_from(
         match op {
             DiffOp::Equal { old_index, len, .. } => {
                 for ot in &orig_parsed.tokens[old_index..old_index + len] {
+                    record_note_ref(ctx, ot, ChangeMode::MoveFrom);
                     let rpr = materialize_format_overrides(
                         &ids.prefix,
                         ot.rpr.as_ref(),
@@ -870,11 +1220,11 @@ pub fn diff_paragraph_moved_from(
                         ctx.mod_styles,
                         mod_para_style,
                     );
-                    let mut olink = ot.link.clone();
-                    if let Some(ref mut l) = olink {
-                        l.r_id = ctx.ensure_orig_link_rid(l);
+                    let mut olinks = ot.link_stack.clone();
+                    for l in &mut olinks {
+                        l.r_id = ctx.ensure_orig_link_rid(l, None);
                     }
-                    b.push_token(ot, ChangeMode::MoveFrom, rpr, olink, ids);
+                    b.push_token(ot, ChangeMode::MoveFrom, rpr, Some(&olinks), None, ids);
                 }
             }
             DiffOp::Delete {
@@ -888,11 +1238,7 @@ pub fn diff_paragraph_moved_from(
                 ..
             } => {
                 for ot in &orig_parsed.tokens[old_index..old_index + old_len] {
-                    if let TokenKind::FootnoteRef(oid) = &ot.kind {
-                        ctx.footnote_pairs.push((Some(oid.clone()), None));
-                    } else if let TokenKind::EndnoteRef(oid) = &ot.kind {
-                        ctx.endnote_pairs.push((Some(oid.clone()), None));
-                    }
+                    record_note_ref(ctx, ot, ChangeMode::Delete);
                     let rpr = materialize_format_overrides(
                         &ids.prefix,
                         ot.rpr.as_ref(),
@@ -900,11 +1246,11 @@ pub fn diff_paragraph_moved_from(
                         ctx.mod_styles,
                         mod_para_style,
                     );
-                    let mut olink = ot.link.clone();
-                    if let Some(ref mut l) = olink {
-                        l.r_id = ctx.ensure_orig_link_rid(l);
+                    let mut olinks = ot.link_stack.clone();
+                    for l in &mut olinks {
+                        l.r_id = ctx.ensure_orig_link_rid(l, None);
                     }
-                    b.push_token(ot, ChangeMode::Delete, rpr, olink, ids);
+                    b.push_token(ot, ChangeMode::Delete, rpr, Some(&olinks), None, ids);
                 }
             }
             DiffOp::Insert { .. } => {}
@@ -970,7 +1316,7 @@ pub fn diff_paragraph_moved_to(
                     } else if let (TokenKind::EndnoteRef(oid), TokenKind::EndnoteRef(mid)) = (&ot.kind, &mt.kind) {
                         ctx.endnote_pairs.push((Some(oid.clone()), Some(mid.clone())));
                     }
-                    b.push_token(mt, ChangeMode::MoveTo, mt.rpr.clone(), mt.link.clone(), ids);
+                    b.push_token(mt, ChangeMode::MoveTo, mt.rpr.clone(), None, None, ids);
                 }
             }
             DiffOp::Insert {
@@ -987,12 +1333,8 @@ pub fn diff_paragraph_moved_to(
                     for m in &mt.leading_markers {
                         b.push_raw_marker(m.clone(), ids);
                     }
-                    if let TokenKind::FootnoteRef(mid) = &mt.kind {
-                        ctx.footnote_pairs.push((None, Some(mid.clone())));
-                    } else if let TokenKind::EndnoteRef(mid) = &mt.kind {
-                        ctx.endnote_pairs.push((None, Some(mid.clone())));
-                    }
-                    b.push_token(mt, ChangeMode::Insert, mt.rpr.clone(), mt.link.clone(), ids);
+                    record_note_ref(ctx, mt, ChangeMode::Insert);
+                    b.push_token(mt, ChangeMode::Insert, mt.rpr.clone(), None, None, ids);
                 }
             }
             DiffOp::Delete { .. } => {}
@@ -1049,6 +1391,437 @@ fn replace_txbx(
     for c in el.child_elements_mut() {
         replace_txbx(c, orig_boxes, idx, ctx, ids, diff_txbx);
     }
+}
+
+fn op_orig_range(op: &DiffOp) -> Option<(usize, usize, usize, usize)> {
+    match *op {
+        DiffOp::Equal { .. } => None,
+        DiffOp::Delete {
+            old_index,
+            old_len,
+            new_index,
+        } => Some((old_index, old_len, new_index, 0)),
+        DiffOp::Insert {
+            old_index,
+            new_index,
+            new_len,
+        } => Some((old_index, 0, new_index, new_len)),
+        DiffOp::Replace {
+            old_index,
+            old_len,
+            new_index,
+            new_len,
+        } => Some((old_index, old_len, new_index, new_len)),
+    }
+}
+
+fn is_word_join_boundary(left: &Token, right: &Token) -> bool {
+    if left.link_identity() != right.link_identity() {
+        return false;
+    }
+    let (TokenKind::Text(ls), TokenKind::Text(rs)) = (&left.kind, &right.kind) else {
+        return false;
+    };
+    let Some(lc) = ls.chars().last() else {
+        return false;
+    };
+    let Some(rc) = rs.chars().next() else {
+        return false;
+    };
+    if lc.is_whitespace() || rc.is_whitespace() {
+        return false;
+    }
+    let is_word_or_num = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '£' | '€' | '¥' | '₹');
+    if is_word_or_num(lc) && is_word_or_num(rc) {
+        return true;
+    }
+    // Keep apostrophe suffixes (e.g. Guarantor + 's) and trailing percent sign attached to a number.
+    if (matches!(lc, '\'' | '\u{2019}') && rc.is_alphabetic())
+        || (lc.is_alphabetic() && matches!(rc, '\'' | '\u{2019}'))
+    {
+        return true;
+    }
+    if lc.is_ascii_digit() && rc == '%' {
+        return true;
+    }
+    false
+}
+
+/// Expand partial-word / partial-figure edits (e.g. `202` + `<b>5</b>` -> `202` + `<b>6</b>`)
+/// into the abutting `Equal` fragments so the whole word or figure is marked cleanly
+/// while preserving each run's exact original formatting.
+fn expand_partial_word_edits(orig: &[Token], modi: &[Token], ops: Vec<DiffOp>) -> Vec<DiffOp> {
+    let mut out = ops;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut i = 0usize;
+        while i < out.len() {
+            let Some((mut oi, mut ol, mut ni, mut nl)) = op_orig_range(&out[i]) else {
+                i += 1;
+                continue;
+            };
+            // Expand left into an abutting, strictly contiguous Equal op.
+            if i > 0 {
+                if let DiffOp::Equal {
+                    old_index: eq_oi,
+                    new_index: eq_ni,
+                    len: eq_len,
+                } = out[i - 1]
+                {
+                    if eq_len > 0 && oi == eq_oi + eq_len && ni == eq_ni + eq_len {
+                        let eq_o_last = &orig[eq_oi + eq_len - 1];
+                        let eq_m_last = &modi[eq_ni + eq_len - 1];
+                        let joins_old = ol > 0 && is_word_join_boundary(eq_o_last, &orig[oi]);
+                        let joins_new = nl > 0 && is_word_join_boundary(eq_m_last, &modi[ni]);
+                        if joins_old || joins_new {
+                            let new_eq_len = eq_len - 1;
+                            oi -= 1;
+                            ol += 1;
+                            ni -= 1;
+                            nl += 1;
+                            out[i] = DiffOp::Replace {
+                                old_index: oi,
+                                old_len: ol,
+                                new_index: ni,
+                                new_len: nl,
+                            };
+                            if new_eq_len == 0 {
+                                out.remove(i - 1);
+                                i -= 1;
+                            } else {
+                                out[i - 1] = DiffOp::Equal {
+                                    old_index: eq_oi,
+                                    new_index: eq_ni,
+                                    len: new_eq_len,
+                                };
+                            }
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            // Expand right into an abutting, strictly contiguous Equal op.
+            if i + 1 < out.len() {
+                if let DiffOp::Equal {
+                    old_index: eq_oi,
+                    new_index: eq_ni,
+                    len: eq_len,
+                } = out[i + 1]
+                {
+                    if eq_len > 0 && oi + ol == eq_oi && ni + nl == eq_ni {
+                        let eq_o_first = &orig[eq_oi];
+                        let eq_m_first = &modi[eq_ni];
+                        let joins_old = ol > 0 && is_word_join_boundary(&orig[oi + ol - 1], eq_o_first);
+                        let joins_new = nl > 0 && is_word_join_boundary(&modi[ni + nl - 1], eq_m_first);
+                        if joins_old || joins_new {
+                            ol += 1;
+                            nl += 1;
+                            out[i] = DiffOp::Replace {
+                                old_index: oi,
+                                old_len: ol,
+                                new_index: ni,
+                                new_len: nl,
+                            };
+                            if eq_len == 1 {
+                                out.remove(i + 1);
+                            } else {
+                                out[i + 1] = DiffOp::Equal {
+                                    old_index: eq_oi + 1,
+                                    new_index: eq_ni + 1,
+                                    len: eq_len - 1,
+                                };
+                            }
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    // Coalesce any adjacent non-Equal ops only when strictly contiguous in both streams.
+    let mut merged: Vec<DiffOp> = Vec::with_capacity(out.len());
+    for op in out {
+        if let (Some(prev), Some((oi2, ol2, ni2, nl2))) = (merged.last().copied(), op_orig_range(&op)) {
+            if let Some((oi1, ol1, ni1, nl1)) = op_orig_range(&prev) {
+                if oi1 + ol1 == oi2 && ni1 + nl1 == ni2 {
+                    *merged.last_mut().unwrap() = DiffOp::Replace {
+                        old_index: oi1,
+                        old_len: ol1 + ol2,
+                        new_index: ni1,
+                        new_len: nl1 + nl2,
+                    };
+                    continue;
+                }
+            }
+        }
+        merged.push(op);
+    }
+    merged
+}
+
+/// Split `DiffOp::Equal` runs wherever the underlying hyperlink destination changed so
+/// subsequent link-run coalescing keeps each hyperlink intact across Accept All / Reject All.
+fn split_link_mismatched_equals(orig: &[Token], modi: &[Token], ops: Vec<DiffOp>) -> Vec<DiffOp> {
+    let mut out = Vec::with_capacity(ops.len());
+    for op in ops {
+        let DiffOp::Equal {
+            old_index,
+            new_index,
+            len,
+        } = op
+        else {
+            out.push(op);
+            continue;
+        };
+        let mut off = 0usize;
+        while off < len {
+            let mismatch = orig[old_index + off].link_identity()
+                != modi[new_index + off].link_identity();
+            let start = off;
+            while off < len
+                && (orig[old_index + off].link_identity()
+                    != modi[new_index + off].link_identity())
+                    == mismatch
+            {
+                off += 1;
+            }
+            if mismatch {
+                out.push(DiffOp::Replace {
+                    old_index: old_index + start,
+                    old_len: off - start,
+                    new_index: new_index + start,
+                    new_len: off - start,
+                });
+            } else {
+                out.push(DiffOp::Equal {
+                    old_index: old_index + start,
+                    new_index: new_index + start,
+                    len: off - start,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn is_single_textbox_replace(orig: &[Token], modi: &[Token], op: &DiffOp) -> bool {
+    matches!(
+        op,
+        DiffOp::Replace {
+            old_index,
+            old_len: 1,
+            new_index,
+            new_len: 1,
+        } if matches!(orig[*old_index].kind, TokenKind::Atomic { has_textbox: true, .. })
+            && matches!(modi[*new_index].kind, TokenKind::Atomic { has_textbox: true, .. })
+    )
+}
+
+/// Coalesce adjacent non-Equal ops continuing the same `orig` or `mod` hyperlink instance
+/// (including across an intervening pure Delete/Insert of non-linked text) so Accept All
+/// and Reject All each see ONE intact hyperlink instead of split fragments.
+fn coalesce_link_runs(orig: &[Token], modi: &[Token], ops: Vec<DiffOp>) -> Vec<DiffOp> {
+    let mut out: Vec<DiffOp> = Vec::with_capacity(ops.len());
+    let mut i = 0usize;
+    while i < ops.len() {
+        let op = ops[i];
+        // First check 3-op bridge: [A, pure-Del, C] sharing mod link, or [A, pure-Ins, C] sharing orig link.
+        if let Some(prev) = out.last().copied() {
+            if i + 1 < ops.len()
+                && !is_single_textbox_replace(orig, modi, &prev)
+                && !is_single_textbox_replace(orig, modi, &op)
+                && !is_single_textbox_replace(orig, modi, &ops[i + 1])
+            {
+                if let (
+                    Some((oi1, ol1, ni1, nl1)),
+                    Some((oi2, ol2, ni2, nl2)),
+                    Some((oi3, ol3, ni3, nl3)),
+                ) = (op_orig_range(&prev), op_orig_range(&op), op_orig_range(&ops[i + 1]))
+                {
+                    let bridge_mod = oi1 + ol1 == oi2
+                        && oi2 + ol2 == oi3
+                        && ni1 + nl1 == ni2
+                        && ni2 + nl2 == ni3
+                        && nl2 == 0
+                        && nl1 > 0
+                        && nl3 > 0
+                        && modi[ni1 + nl1 - 1]
+                            .link_stack
+                            .first()
+                            .zip(modi[ni3].link_stack.first())
+                            .is_some_and(|(a, b)| a.instance_id == b.instance_id);
+                    let bridge_orig = oi1 + ol1 == oi2
+                        && oi2 + ol2 == oi3
+                        && ni1 + nl1 == ni2
+                        && ni2 + nl2 == ni3
+                        && ol2 == 0
+                        && ol1 > 0
+                        && ol3 > 0
+                        && orig[oi1 + ol1 - 1]
+                            .link_stack
+                            .first()
+                            .zip(orig[oi3].link_stack.first())
+                            .is_some_and(|(a, b)| a.instance_id == b.instance_id);
+                    if bridge_mod || bridge_orig {
+                        *out.last_mut().unwrap() = DiffOp::Replace {
+                            old_index: oi1,
+                            old_len: ol1 + ol2 + ol3,
+                            new_index: ni1,
+                            new_len: nl1 + nl2 + nl3,
+                        };
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+            if !is_single_textbox_replace(orig, modi, &prev)
+                && !is_single_textbox_replace(orig, modi, &op)
+            {
+                if let (Some((oi1, ol1, ni1, nl1)), Some((oi2, ol2, ni2, nl2))) =
+                    (op_orig_range(&prev), op_orig_range(&op))
+                {
+                    let same_orig_link = ol1 > 0
+                        && ol2 > 0
+                        && oi1 + ol1 == oi2
+                        && ni1 + nl1 == ni2
+                        && orig[oi1 + ol1 - 1]
+                            .link_stack
+                            .first()
+                            .zip(orig[oi2].link_stack.first())
+                            .is_some_and(|(a, b)| a.instance_id == b.instance_id);
+                    let same_mod_link = nl1 > 0
+                        && nl2 > 0
+                        && oi1 + ol1 == oi2
+                        && ni1 + nl1 == ni2
+                        && modi[ni1 + nl1 - 1]
+                            .link_stack
+                            .first()
+                            .zip(modi[ni2].link_stack.first())
+                            .is_some_and(|(a, b)| a.instance_id == b.instance_id);
+                    if same_orig_link || same_mod_link {
+                        *out.last_mut().unwrap() = DiffOp::Replace {
+                            old_index: oi1,
+                            old_len: ol1 + ol2,
+                            new_index: ni1,
+                            new_len: nl1 + nl2,
+                        };
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(op);
+        i += 1;
+    }
+    out
+}
+
+/// When a `Replace` has identical concatenated plain text on both sides (e.g. `10` + `<sup>6</sup>`
+/// vs coalesced `106`), split both sides at the union of their run boundaries and emit matching
+/// pieces as Normal runs with `<w:rPrChange>` where visible formatting differs.
+fn try_emit_same_text_replace(
+    old_slice: &[Token],
+    new_slice: &[Token],
+    b: &mut ParagraphBuilder,
+    ids: &mut IdGen,
+) -> bool {
+    if old_slice.is_empty() || new_slice.is_empty() {
+        return false;
+    }
+    let link_id = old_slice[0].link_identity();
+    if old_slice.iter().any(|t| !matches!(t.kind, TokenKind::Text(_)) || t.link_identity() != link_id)
+        || new_slice.iter().any(|t| !matches!(t.kind, TokenKind::Text(_)) || t.link_identity() != link_id)
+    {
+        return false;
+    }
+    if old_slice.iter().any(|t| !t.sdt_stack.is_empty()) || new_slice.iter().any(|t| !t.sdt_stack.is_empty()) {
+        return false;
+    }
+    let mut old_text = String::new();
+    let mut old_bounds = Vec::new();
+    for (ti, t) in old_slice.iter().enumerate() {
+        if let TokenKind::Text(ref s) = t.kind {
+            let start = old_text.len();
+            old_text.push_str(s);
+            old_bounds.push((start, old_text.len(), ti));
+        }
+    }
+    let mut new_text = String::new();
+    let mut new_bounds = Vec::new();
+    for (ti, t) in new_slice.iter().enumerate() {
+        if let TokenKind::Text(ref s) = t.kind {
+            let start = new_text.len();
+            new_text.push_str(s);
+            new_bounds.push((start, new_text.len(), ti));
+        }
+    }
+    if old_text != new_text || old_text.is_empty() {
+        return false;
+    }
+
+    let mut splits: BTreeSet<usize> = BTreeSet::new();
+    splits.insert(0);
+    splits.insert(old_text.len());
+    for &(s, e, _) in &old_bounds {
+        splits.insert(s);
+        splits.insert(e);
+    }
+    for &(s, e, _) in &new_bounds {
+        splits.insert(s);
+        splits.insert(e);
+    }
+    let pts: Vec<usize> = splits.into_iter().collect();
+    for w in pts.windows(2) {
+        let (s, e) = (w[0], w[1]);
+        if s >= e {
+            continue;
+        }
+        let seg = &old_text[s..e];
+        let Some(&(_, _, oi)) = old_bounds.iter().find(|&&(os, oe, _)| os <= s && e <= oe) else {
+            return false;
+        };
+        let Some(&(_, _, ni)) = new_bounds.iter().find(|&&(ns, ne, _)| ns <= s && e <= ne) else {
+            return false;
+        };
+        let ot = &old_slice[oi];
+        let mt = &new_slice[ni];
+        for m in &mt.leading_markers {
+            if new_bounds[ni].0 == s {
+                b.push_raw_marker(m.clone(), ids);
+            }
+        }
+        let rpr = if !seg.chars().all(char::is_whitespace)
+            && !ot.eff_fmt.visible_eq(&mt.eff_fmt, seg)
+        {
+            let mut new_rpr = mt
+                .rpr
+                .clone()
+                .unwrap_or_else(|| XmlElement::w(&ids.prefix, "rPr"));
+            let mut rpr_change = ids.make_wrapper("rPrChange", AUTHOR_FORMATTING);
+            let old_snap = build_old_rpr_snapshot(
+                &ids.prefix,
+                ot.rpr.as_ref(),
+                &ot.eff_fmt,
+                &mt.eff_fmt,
+            );
+            rpr_change.children.push(XmlNode::Element(old_snap));
+            insert_rpr_child(&mut new_rpr, rpr_change);
+            crate::xml_tree::canonicalize_rpr(&mut new_rpr, false);
+            Some(new_rpr)
+        } else {
+            mt.rpr.clone()
+        };
+        let mut piece_tok = mt.clone();
+        piece_tok.key = seg.to_string();
+        piece_tok.kind = TokenKind::Text(seg.to_string());
+        b.push_token(&piece_tok, ChangeMode::Normal, rpr, None, None, ids);
+    }
+    true
 }
 
 /// Smooth tiny isolated equalities (like a single space or comma) sandwiched between

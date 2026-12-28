@@ -1,6 +1,6 @@
 use crate::package::{resolve_target, DocxPackage};
-use crate::xml_tree::{insert_rpr_child, XmlElement, XmlNode};
-use std::collections::{HashMap, HashSet};
+use crate::xml_tree::{carry_over_namespaces, element_ns_map, insert_rpr_child, remap_conflicting_prefixes, XmlDoc, XmlElement, XmlNode, W_NS};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const FMT_BOLD: u16 = 1;
 pub const FMT_ITALIC: u16 = 2;
@@ -58,6 +58,78 @@ pub struct EffectiveRunFormat {
     pub bdr: Option<String>,
     pub em: Option<String>,
     pub effect: Option<String>,
+}
+
+fn has_complex_script_char(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0590..=0x08FF // Hebrew, Arabic, Syriac, Thaana, NKo, etc.
+                | 0x0900..=0x109F // Indic, Thai, Lao, Tibetan, Myanmar
+                | 0x1780..=0x17FF // Khmer
+                | 0xFB1D..=0xFDFF // Hebrew/Arabic presentation forms
+                | 0xFE70..=0xFEFF
+        )
+    })
+}
+
+fn has_east_asian_char(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x2E80..=0x9FFF // CJK Radicals, Ideographs, Hiragana, Katakana, Bopomofo
+                | 0xAC00..=0xD7AF // Hangul Syllables
+                | 0xF900..=0xFAFF // CJK Compatibility
+                | 0xFF00..=0xFFEF // Halfwidth/Fullwidth Forms
+                | 0x20000..=0x2FFFF
+        )
+    })
+}
+
+fn filter_fonts_sig(sig: Option<&str>, check_cs: bool, check_ea: bool) -> String {
+    let Some(s) = sig else {
+        return String::new();
+    };
+    s.split(';')
+        .filter(|kv| {
+            let k = kv.split('=').next().unwrap_or("");
+            if !check_cs && matches!(k, "cs" | "cstheme") {
+                return false;
+            }
+            if !check_ea && matches!(k, "eastAsia" | "eastAsiaTheme") {
+                return false;
+            }
+            true
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+impl EffectiveRunFormat {
+    /// Compare only formatting attributes that are visibly active for `text`.
+    /// Avoids false formatting balloons when `szCs` or `cs`/`eastAsia` fonts differ
+    /// on pure Latin text.
+    pub fn visible_eq(&self, other: &Self, text: &str) -> bool {
+        let check_cs = has_complex_script_char(text);
+        let check_ea = has_east_asian_char(text);
+        self.bits == other.bits
+            && self.extra_bits == other.extra_bits
+            && self.u_val == other.u_val
+            && self.color == other.color
+            && self.highlight == other.highlight
+            && self.sz == other.sz
+            && (!check_cs || self.sz_cs == other.sz_cs)
+            && (self.r_fonts == other.r_fonts
+                || filter_fonts_sig(self.r_fonts.as_deref(), check_cs, check_ea)
+                    == filter_fonts_sig(other.r_fonts.as_deref(), check_cs, check_ea))
+            && self.vert_align == other.vert_align
+            && self.shd == other.shd
+            && self.spacing == other.spacing
+            && self.position == other.position
+            && self.bdr == other.bdr
+            && self.em == other.em
+            && self.effect == other.effect
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -266,7 +338,7 @@ struct StyleEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct StyleSheet {
-    styles: HashMap<String, StyleEntry>,
+    styles: BTreeMap<String, StyleEntry>,
     defaults: Stated,
     default_para_style: Option<String>,
 }
@@ -331,7 +403,7 @@ impl StyleSheet {
 
     fn chain(&self, start: Option<&str>) -> Vec<&StyleEntry> {
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = BTreeSet::new();
         let mut cur = start;
         while let Some(id) = cur {
             if !seen.insert(id) {
@@ -624,8 +696,151 @@ pub fn ppr_layout_equal(a: Option<&XmlElement>, b: Option<&XmlElement>) -> bool 
 pub fn clean_sect_pr(sect: &XmlElement) -> XmlElement {
     let mut out = sect.clone();
     out.attrs.retain(|(k, _)| !crate::xml_tree::local_name(k).starts_with("rsid"));
-    out.remove_child_elements(|c| c.local() == "sectPrChange");
+    out.remove_child_elements(|c| matches!(c.local(), "sectPrChange" | "headerReference" | "footerReference"));
     out
+}
+
+const STYLES_REL_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+const STYLES_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
+
+fn collect_referenced_style_ids(el: &XmlElement, out: &mut BTreeSet<String>) {
+    let local = el.local();
+    if matches!(local, "pStyle" | "rStyle" | "tblStyle" | "cnfStyle") {
+        if let Some(val) = el.get_w_attr("val") {
+            if !val.is_empty() {
+                out.insert(val.to_string());
+            }
+        }
+    }
+    for c in el.child_elements() {
+        collect_referenced_style_ids(c, out);
+    }
+}
+
+/// Copy any `<w:style>` definitions referenced in `out_parts` (including deleted paragraphs
+/// imported from `orig`) that are missing from `out`'s `word/styles.xml`, along with their
+/// transitive `basedOn` / `link` / `next` dependencies. Never overwrites existing `out` styles.
+pub fn merge_missing_styles_from_original(
+    orig: &DocxPackage,
+    orig_main: &str,
+    out: &mut DocxPackage,
+    out_main: &str,
+    out_parts: &[String],
+) -> Result<(), String> {
+    let Some(orig_rel) = orig.relationships_of_type(orig_main, "styles").into_iter().next() else {
+        return Ok(());
+    };
+    let orig_styles_part = resolve_target(orig_main, &orig_rel.target);
+    let Some(orig_resolved) = orig.resolve_name(&orig_styles_part) else {
+        return Ok(());
+    };
+    let orig_doc = orig.parse_xml(&orig_resolved)?;
+
+    let mut orig_map: BTreeMap<String, XmlElement> = BTreeMap::new();
+    for el in orig_doc.root.child_elements() {
+        if el.local() == "style" {
+            if let Some(sid) = el.get_w_attr("styleId") {
+                orig_map.insert(sid.to_string(), el.clone());
+            }
+        }
+    }
+    if orig_map.is_empty() {
+        return Ok(());
+    }
+
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    for part in out_parts {
+        if let Ok(doc) = out.parse_xml(part) {
+            collect_referenced_style_ids(&doc.root, &mut referenced);
+        }
+    }
+    if referenced.is_empty() {
+        return Ok(());
+    }
+
+    let (out_styles_part, mut out_doc) = match out
+        .relationships_of_type(out_main, "styles")
+        .into_iter()
+        .next()
+        .and_then(|r| out.resolve_name(&resolve_target(out_main, &r.target)))
+    {
+        Some(p) => {
+            let d = out.parse_xml(&p)?;
+            (p, d)
+        }
+        None => {
+            // Only create styles.xml if at least one referenced style exists in original.
+            if !referenced.iter().any(|id| orig_map.contains_key(id)) {
+                return Ok(());
+            }
+            let dest = "word/styles.xml".to_string();
+            let mut root = XmlElement::w("w", "styles");
+            root.set_attr("xmlns:w", W_NS);
+            let doc = XmlDoc {
+                decl: Some(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#.to_string()),
+                prologue: Vec::new(),
+                root,
+                epilogue: Vec::new(),
+            };
+            out.write_xml(&dest, &doc);
+            out.set_content_type_override(&dest, STYLES_CONTENT_TYPE)?;
+            let mut rels = out.relationships(out_main);
+            let rid = out.allocate_rel_id(out_main);
+            rels.push(crate::package::Relationship {
+                id: rid,
+                rel_type: STYLES_REL_TYPE.to_string(),
+                target: "styles.xml".to_string(),
+                external: false,
+            });
+            out.set_relationships(out_main, &rels);
+            (dest, doc)
+        }
+    };
+
+    let existing: BTreeSet<String> = out_doc
+        .root
+        .child_elements()
+        .filter(|e| e.local() == "style")
+        .filter_map(|e| e.get_w_attr("styleId").map(String::from))
+        .collect();
+
+    let mut queue: Vec<String> = referenced
+        .into_iter()
+        .filter(|id| !existing.contains(id) && orig_map.contains_key(id))
+        .collect();
+    let mut to_add: BTreeSet<String> = BTreeSet::new();
+    while let Some(id) = queue.pop() {
+        if existing.contains(&id) || !to_add.insert(id.clone()) {
+            continue;
+        }
+        if let Some(st) = orig_map.get(&id) {
+            for dep_tag in ["basedOn", "link", "next"] {
+                if let Some(dep) = st.first_child(dep_tag).and_then(|d| d.get_w_attr("val")) {
+                    if !existing.contains(dep) && !to_add.contains(dep) && orig_map.contains_key(dep) {
+                        queue.push(dep.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if to_add.is_empty() {
+        return Ok(());
+    }
+
+    let orig_ns = element_ns_map(&orig_doc.root);
+    for id in to_add {
+        if let Some(mut st) = orig_map.get(&id).cloned() {
+            // Never copy w:default="1" from orig onto an already-populated styles.xml.
+            st.attrs.retain(|(k, _)| crate::xml_tree::local_name(k) != "default");
+            remap_conflicting_prefixes(&mut st, &orig_ns, &mut out_doc.root);
+            out_doc.root.children.push(XmlNode::Element(st));
+        }
+    }
+    carry_over_namespaces(&orig_doc.root, &mut out_doc.root);
+    out.write_xml(&out_styles_part, &out_doc);
+    Ok(())
 }
 
 /// Compare two `w:sectPr` elements for visible section property changes (page size, orientation,
