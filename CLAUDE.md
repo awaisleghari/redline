@@ -42,7 +42,7 @@ Things only a lawyer's eye can judge (does the redline look right in Word, is th
 
 ## Hard rules
 
-- Never commit client documents, secrets, API keys or `.env` files. Real contracts live only in `tests/fixtures/private/`, which is git-ignored.
+- Never commit client documents, secrets, API keys or `.env` files. Real contracts live only in `tests/fixtures/private/`, which is git-ignored. One exception (owner's decision, 28 December 2026): published contracts used as test documents, and redlines of them, are also kept in the owner's private repository `redline-contracts`. Never client documents, and never in this repository, which is public.
 - The product is split into a Producer and an independent Checker (see `PLAN.md`). Checker code never imports Producer code, and neither Word file reaches the user unless the Checker passes it. The PDF is a conversion of the checked static redline and is offered whenever the converter returns one; the Checker checks that all of the redline's text is in it, shows the result, and does not hold the PDF back (owner's decisions, 1 and 2 December 2026).
 - Never weaken a Checker test or remove a broken-output case to make something pass. If the Checker and Producer disagree, find which is wrong and fix that one.
 - The independent review you run at the end of each stage is a development step. It does not replace the Checker inside the product.
