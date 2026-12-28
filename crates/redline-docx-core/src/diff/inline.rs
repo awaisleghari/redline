@@ -291,6 +291,123 @@ fn wrap_sdt(ctx: SdtCtx, kids: Vec<XmlNode>) -> XmlNode {
     XmlNode::Element(shell)
 }
 
+fn custom_xml_range_tags(mode: ChangeMode) -> Option<(&'static str, &'static str, &'static str)> {
+    match mode {
+        ChangeMode::Insert => Some(("customXmlInsRangeStart", "customXmlInsRangeEnd", AUTHOR_INSERTED)),
+        ChangeMode::Delete => Some(("customXmlDelRangeStart", "customXmlDelRangeEnd", AUTHOR_DELETED)),
+        ChangeMode::MoveFrom => Some((
+            "customXmlMoveFromRangeStart",
+            "customXmlMoveFromRangeEnd",
+            crate::diff::ids::AUTHOR_MOVED,
+        )),
+        ChangeMode::MoveTo => Some((
+            "customXmlMoveToRangeStart",
+            "customXmlMoveToRangeEnd",
+            crate::diff::ids::AUTHOR_MOVED,
+        )),
+        ChangeMode::Normal => None,
+    }
+}
+
+/// Emit a wholly inserted, deleted, or moved `<w:sdt>` wrapped with two
+/// `w:customXml{Ins,Del,MoveFrom,MoveTo}RangeStart/End` pairs covering its opening and closing edges.
+pub fn emit_tracked_sdt(mut sdt: XmlElement, mode: ChangeMode, ids: &mut IdGen) -> Vec<XmlNode> {
+    let Some((start_tag, end_tag, author)) = custom_xml_range_tags(mode) else {
+        return vec![XmlNode::Element(sdt)];
+    };
+    if sdt.first_child("sdtContent").is_none() {
+        return vec![XmlNode::Element(sdt)];
+    }
+    let start1 = ids.make_wrapper(start_tag, author);
+    let id1 = start1.get_w_attr("id").unwrap_or("").to_string();
+    let end1 = ids.make_range_end(end_tag, &id1);
+
+    let start2 = ids.make_wrapper(start_tag, author);
+    let id2 = start2.get_w_attr("id").unwrap_or("").to_string();
+    let end2 = ids.make_range_end(end_tag, &id2);
+
+    if let Some(sc) = sdt.first_child_mut("sdtContent") {
+        sc.children.insert(0, XmlNode::Element(end1));
+        sc.children.push(XmlNode::Element(start2));
+    }
+    vec![
+        XmlNode::Element(start1),
+        XmlNode::Element(sdt),
+        XmlNode::Element(end2),
+    ]
+}
+
+/// Emit a wholly inserted, deleted, or moved `<w:customXml>` wrapped with two
+/// `w:customXml{Ins,Del,MoveFrom,MoveTo}RangeStart/End` pairs covering its opening and closing edges.
+pub fn emit_tracked_custom_xml(mut el: XmlElement, mode: ChangeMode, ids: &mut IdGen) -> Vec<XmlNode> {
+    let Some((start_tag, end_tag, author)) = custom_xml_range_tags(mode) else {
+        return vec![XmlNode::Element(el)];
+    };
+    let start1 = ids.make_wrapper(start_tag, author);
+    let id1 = start1.get_w_attr("id").unwrap_or("").to_string();
+    let end1 = ids.make_range_end(end_tag, &id1);
+
+    let start2 = ids.make_wrapper(start_tag, author);
+    let id2 = start2.get_w_attr("id").unwrap_or("").to_string();
+    let end2 = ids.make_range_end(end_tag, &id2);
+
+    let insert_at = el
+        .children
+        .iter()
+        .position(|n| !matches!(n, XmlNode::Element(c) if c.local() == "customXmlPr"))
+        .unwrap_or(el.children.len());
+    el.children.insert(insert_at, XmlNode::Element(end1));
+    el.children.push(XmlNode::Element(start2));
+    vec![
+        XmlNode::Element(start1),
+        XmlNode::Element(el),
+        XmlNode::Element(end2),
+    ]
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SdtViewTrack {
+    has_normal: bool,
+    has_ins: bool,
+    has_del: bool,
+    has_move_from: bool,
+    has_move_to: bool,
+}
+
+impl SdtViewTrack {
+    pub fn record(&mut self, mode: ChangeMode) {
+        match mode {
+            ChangeMode::Normal => self.has_normal = true,
+            ChangeMode::Insert => self.has_ins = true,
+            ChangeMode::Delete => self.has_del = true,
+            ChangeMode::MoveFrom => self.has_move_from = true,
+            ChangeMode::MoveTo => self.has_move_to = true,
+        }
+    }
+
+    pub fn whole_change_mode(&self) -> Option<ChangeMode> {
+        if self.has_normal {
+            return None;
+        }
+        let in_acc = self.has_ins || self.has_move_to;
+        let in_rej = self.has_del || self.has_move_from;
+        if in_acc && in_rej {
+            return None;
+        }
+        if self.has_move_to {
+            Some(ChangeMode::MoveTo)
+        } else if self.has_ins {
+            Some(ChangeMode::Insert)
+        } else if self.has_move_from {
+            Some(ChangeMode::MoveFrom)
+        } else if self.has_del {
+            Some(ChangeMode::Delete)
+        } else {
+            None
+        }
+    }
+}
+
 fn sdt_same(a: &SdtCtx, b: &SdtCtx) -> bool {
     a.instance_id == b.instance_id && a.link_depth == b.link_depth && a.identity == b.identity
 }
@@ -300,7 +417,7 @@ fn link_same(a: &LinkCtx, b: &LinkCtx) -> bool {
 }
 
 enum OpenContainer {
-    Sdt(SdtCtx, Vec<XmlNode>),
+    Sdt(SdtCtx, Vec<XmlNode>, SdtViewTrack),
     Link(LinkCtx, Vec<XmlNode>),
 }
 
@@ -312,7 +429,7 @@ enum ContainerSpec<'a> {
 impl OpenContainer {
     fn matches(&self, spec: &ContainerSpec<'_>) -> bool {
         match (self, spec) {
-            (OpenContainer::Sdt(a, _), ContainerSpec::Sdt(b)) => sdt_same(a, b),
+            (OpenContainer::Sdt(a, _, _), ContainerSpec::Sdt(b)) => sdt_same(a, b),
             (OpenContainer::Link(a, _), ContainerSpec::Link(b)) => link_same(a, b),
             _ => false,
         }
@@ -320,7 +437,7 @@ impl OpenContainer {
 
     fn kids_mut(&mut self) -> &mut Vec<XmlNode> {
         match self {
-            OpenContainer::Sdt(_, k) | OpenContainer::Link(_, k) => k,
+            OpenContainer::Sdt(_, k, _) | OpenContainer::Link(_, k) => k,
         }
     }
 }
@@ -416,16 +533,24 @@ impl ParagraphBuilder {
         }
     }
 
-    fn pop_container(&mut self, ids: &IdGen) {
+    fn pop_container(&mut self, ids: &mut IdGen) {
         let Some(top) = self.open_containers.pop() else {
             return;
         };
-        let node = match top {
-            OpenContainer::Sdt(ctx, kids) => {
+        match top {
+            OpenContainer::Sdt(ctx, kids, track) => {
                 if kids.is_empty() {
                     return;
                 }
-                wrap_sdt(ctx, kids)
+                let node = wrap_sdt(ctx, kids);
+                match (node, track.whole_change_mode()) {
+                    (XmlNode::Element(shell), Some(cm)) => {
+                        for n in emit_tracked_sdt(shell, cm, ids) {
+                            self.push_container_node(n);
+                        }
+                    }
+                    (other, _) => self.push_container_node(other),
+                }
             }
             OpenContainer::Link(link, kids) => {
                 if kids.is_empty() {
@@ -440,10 +565,9 @@ impl ParagraphBuilder {
                     h.set_attr(ids.qn("anchor"), anc);
                 }
                 h.children = kids;
-                XmlNode::Element(h)
+                self.push_container_node(XmlNode::Element(h));
             }
-        };
-        self.push_container_node(node);
+        }
     }
 
     fn sync_containers(&mut self, sdts: &[SdtCtx], links: &[LinkCtx], ids: &mut IdGen) {
@@ -476,8 +600,11 @@ impl ParagraphBuilder {
             for spec in &target[common..] {
                 match spec {
                     ContainerSpec::Sdt(s) => {
-                        self.open_containers
-                            .push(OpenContainer::Sdt((*s).clone(), Vec::new()));
+                        self.open_containers.push(OpenContainer::Sdt(
+                            (*s).clone(),
+                            Vec::new(),
+                            SdtViewTrack::default(),
+                        ));
                     }
                     ContainerSpec::Link(l) => {
                         self.open_containers
@@ -506,6 +633,11 @@ impl ParagraphBuilder {
         let sdts: &[SdtCtx] = sdt_override.unwrap_or(&tok.sdt_stack);
         let links: &[LinkCtx] = link_override.unwrap_or(&tok.link_stack);
         self.sync_containers(sdts, links, ids);
+        for c in &mut self.open_containers {
+            if let OpenContainer::Sdt(_, _, track) = c {
+                track.record(mode);
+            }
+        }
 
         if self.open_mode != mode {
             self.flush_wrapper(ids);
@@ -1113,6 +1245,47 @@ pub fn diff_paragraph_inline(
                     None
                 };
 
+                // Check if old_slice and new_slice each belong to a single matching SDT stack (in-place form-field edit).
+                let uniform_old_sdts = !old_slice.is_empty()
+                    && !old_slice[0].sdt_stack.is_empty()
+                    && old_slice.iter().all(|t| {
+                        t.sdt_stack.len() == old_slice[0].sdt_stack.len()
+                            && t.sdt_stack
+                                .iter()
+                                .zip(old_slice[0].sdt_stack.iter())
+                                .all(|(a, b)| {
+                                    a.instance_id == b.instance_id
+                                        && a.link_depth == b.link_depth
+                                        && a.identity == b.identity
+                                })
+                    });
+                let uniform_new_sdts = !new_slice.is_empty()
+                    && !new_slice[0].sdt_stack.is_empty()
+                    && new_slice.iter().all(|t| {
+                        t.sdt_stack.len() == new_slice[0].sdt_stack.len()
+                            && t.sdt_stack
+                                .iter()
+                                .zip(new_slice[0].sdt_stack.iter())
+                                .all(|(a, b)| {
+                                    a.instance_id == b.instance_id
+                                        && a.link_depth == b.link_depth
+                                        && a.identity == b.identity
+                                })
+                    });
+                let in_replace_mod_sdts = if uniform_old_sdts
+                    && uniform_new_sdts
+                    && old_slice[0].sdt_stack.len() == new_slice[0].sdt_stack.len()
+                    && old_slice[0]
+                        .sdt_stack
+                        .iter()
+                        .zip(new_slice[0].sdt_stack.iter())
+                        .all(|(o, m)| o.link_depth == m.link_depth && o.identity == m.identity)
+                {
+                    Some(new_slice[0].sdt_stack.as_slice())
+                } else {
+                    None
+                };
+
                 // Preserve modified's markers before the changed span (only for link-only replacements).
                 let keep_markers_already = old_len == new_len
                     && old_slice.iter().zip(new_slice.iter()).all(|(o, m)| o.key == m.key);
@@ -1149,7 +1322,14 @@ pub fn diff_paragraph_inline(
                             l.instance_id = pl.instance_id;
                         }
                     }
-                    b.push_token(tok, ChangeMode::Delete, del_rpr, Some(&olinks), pref_sdt, ids);
+                    b.push_token(
+                        tok,
+                        ChangeMode::Delete,
+                        del_rpr,
+                        Some(&olinks),
+                        pref_sdt.or(in_replace_mod_sdts),
+                        ids,
+                    );
                 }
                 for tok in new_slice {
                     if !keep_markers_already {

@@ -728,6 +728,7 @@ pub fn merge_missing_styles_from_original(
     out: &mut DocxPackage,
     out_main: &str,
     out_parts: &[String],
+    num_id_map: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
     let Some(orig_rel) = orig.relationships_of_type(orig_main, "styles").into_iter().next() else {
         return Ok(());
@@ -834,6 +835,24 @@ pub fn merge_missing_styles_from_original(
         if let Some(mut st) = orig_map.get(&id).cloned() {
             // Never copy w:default="1" from orig onto an already-populated styles.xml.
             st.attrs.retain(|(k, _)| crate::xml_tree::local_name(k) != "default");
+            if let Some(ppr) = st.first_child_mut("pPr") {
+                if let Some(orig_num_id) = ppr
+                    .first_child("numPr")
+                    .and_then(|np| np.first_child("numId"))
+                    .and_then(|ni| ni.get_w_attr("val"))
+                    .map(String::from)
+                {
+                    let _ = crate::numbering::ensure_orig_num_id(
+                        orig,
+                        orig_main,
+                        out,
+                        out_main,
+                        num_id_map,
+                        &orig_num_id,
+                    )?;
+                    crate::numbering::remap_ppr_num_id(ppr, num_id_map);
+                }
+            }
             remap_conflicting_prefixes(&mut st, &orig_ns, &mut out_doc.root);
             out_doc.root.children.push(XmlNode::Element(st));
         }

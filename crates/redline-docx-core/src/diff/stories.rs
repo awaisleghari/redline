@@ -725,9 +725,10 @@ fn mark_note_children(
             "tbl" => kids.push(XmlNode::Element(crate::diff::table::mark_whole_table(
                 c, mode, ctx, ids, is_orig,
             )?)),
-            "sdt" => kids.push(XmlNode::Element(mark_whole_sdt(
-                c, mode, ctx, ids, is_orig,
-            )?)),
+            "sdt" => {
+                let marked = mark_whole_sdt(c, mode, ctx, ids, is_orig)?;
+                kids.extend(crate::diff::inline::emit_tracked_sdt(marked, mode, ids));
+            }
             _ => kids.push(XmlNode::Element(c.clone())),
         }
     }
@@ -1207,13 +1208,18 @@ fn clone_orig_hf_as_deleted(
                 )?));
             }
             XmlNode::Element(el) if el.local() == "sdt" => {
-                kids.push(XmlNode::Element(mark_whole_sdt(
+                let marked = mark_whole_sdt(
                     el,
                     ChangeMode::Delete,
                     &mut hf_ctx,
                     &mut hf_ids,
                     true,
-                )?));
+                )?;
+                kids.extend(crate::diff::inline::emit_tracked_sdt(
+                    marked,
+                    ChangeMode::Delete,
+                    &mut hf_ids,
+                ));
             }
             other => kids.push(other.clone()),
         }
@@ -1360,13 +1366,18 @@ fn get_or_build_hf_pair(
                         )?));
                     }
                     XmlNode::Element(el) if el.local() == "sdt" => {
-                        kids.push(XmlNode::Element(mark_whole_sdt(
+                        let marked = mark_whole_sdt(
                             el,
                             ChangeMode::Insert,
                             &mut hf_ctx,
                             &mut hf_ids,
                             false,
-                        )?));
+                        )?;
+                        kids.extend(crate::diff::inline::emit_tracked_sdt(
+                            marked,
+                            ChangeMode::Insert,
+                            &mut hf_ids,
+                        ));
                     }
                     other => kids.push(other.clone()),
                 }
@@ -1471,7 +1482,7 @@ pub fn compare_docx(
     let date = options.and_then(|o| o.date.as_deref());
 
     // 4. Merge numbering definitions so cross-document numId collisions never corrupt surviving lists.
-    let num_id_map = merge_numbering_for_original(&orig_pkg, &orig_main, &mut out_pkg, &mod_main)?;
+    let mut num_id_map = merge_numbering_for_original(&orig_pkg, &orig_main, &mut out_pkg, &mod_main)?;
 
     // 5. Diff main document body.
     let mut orig_doc = orig_pkg.parse_xml(&orig_main)?;
@@ -1543,6 +1554,7 @@ pub fn compare_docx(
     let mut used_mod_hf_parts: BTreeSet<String> = BTreeSet::new();
     let mut out_acc_want: BTreeMap<HfSlot, Option<String>> = BTreeMap::new();
     let mut out_rej_want: BTreeMap<HfSlot, Option<String>> = BTreeMap::new();
+    let mut out_phys_want: BTreeMap<HfSlot, (Option<String>, Option<String>)> = BTreeMap::new();
     let mut acc_idx = 0usize;
     let mut rej_idx = 0usize;
     let mut needs_r_ns = false;
@@ -1601,6 +1613,7 @@ pub fn compare_docx(
                 }
                 slots.extend(out_rej_want.keys().cloned());
             }
+            slots.extend(out_phys_want.keys().cloned());
 
             for slot in slots {
                 let wa = if in_acc {
@@ -1615,11 +1628,12 @@ pub fn compare_docx(
                 };
                 let cur_a = out_acc_want.get(&slot).cloned().flatten();
                 let cur_r = out_rej_want.get(&slot).cloned().flatten();
+                let (phys_a, phys_r) = out_phys_want.get(&slot).cloned().unwrap_or((None, None));
 
                 let need_emit = match (in_acc, in_rej) {
-                    (true, true) => cur_a != wa || cur_r != wr,
-                    (false, true) => cur_r != wr,
-                    (true, false) => cur_a != wa,
+                    (true, true) => cur_a != wa || cur_r != wr || phys_a != wa || phys_r != wr,
+                    (false, true) => cur_r != wr || phys_r != wr,
+                    (true, false) => cur_a != wa || phys_a != wa,
                     (false, false) => false,
                 };
                 if !need_emit {
@@ -1666,6 +1680,10 @@ pub fn compare_docx(
                 insert_sectpr_child(sect_pr, ref_el);
                 needs_r_ns = true;
 
+                out_phys_want.insert(
+                    slot.clone(),
+                    (pair_a.map(str::to_string), pair_r.map(str::to_string)),
+                );
                 if in_acc {
                     out_acc_want.insert(slot.clone(), wa);
                 }
@@ -1726,6 +1744,7 @@ pub fn compare_docx(
         &mut out_pkg,
         &mod_main,
         &all_story_parts,
+        &mut num_id_map,
     )?;
 
     // 9. Drop any unreferenced header/footer parts cleanly.

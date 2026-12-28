@@ -1104,7 +1104,8 @@ fn emit_single_block(
             out.push(XmlNode::Element(mark_whole_table(t, mode, ctx, ids, is_orig)?));
         }
         Block::Sdt(s) => {
-            out.push(XmlNode::Element(mark_whole_sdt(s, mode, ctx, ids, is_orig)?));
+            let marked = mark_whole_sdt(s, mode, ctx, ids, is_orig)?;
+            out.extend(crate::diff::inline::emit_tracked_sdt(marked, mode, ids));
         }
         Block::Other(n) => {
             if is_orig {

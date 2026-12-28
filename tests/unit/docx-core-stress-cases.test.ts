@@ -434,5 +434,394 @@ describe('Rust Word core stress-test regressions', () => {
     );
     await verifyBoth(orig, mod);
   });
-});
 
+  // --- Failing-first tests for PR #76 six faults ---
+
+  it('remaps w:numId on copied original-only styles so deleted clauses keep their original list format', async () => {
+    const origNum =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">` +
+      '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+      '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const modNum =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">` +
+      '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%1)"/></w:lvl></w:abstractNum>' +
+      '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+    const orig = await word(
+      p(r('Deleted numbered clause one'), '<w:pStyle w:val="OrigClauseList"/>') +
+        p(r('Deleted numbered clause two'), '<w:pStyle w:val="OrigClauseList"/>') +
+        p(r('Surviving clause')),
+      {
+        styles:
+          '<w:style w:type="paragraph" w:styleId="OrigClauseList"><w:name w:val="OrigClauseList"/>' +
+          '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>',
+        numbering: origNum,
+        relationships: `<Relationship Id="rId97" Type="${R}/numbering" Target="numbering.xml"/>`,
+        overrides: '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>',
+      },
+    );
+    const mod = await word(
+      p(r('Modified lettered item'), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>') +
+        p(r('Surviving clause')),
+      {
+        numbering: modNum,
+        relationships: `<Relationship Id="rId97" Type="${R}/numbering" Target="numbering.xml"/>`,
+        overrides: '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>',
+      },
+    );
+    const { files } = await verifyBoth(orig, mod);
+    const stylesDoc = new DOMParser().parseFromString(decoder.decode(files.get('word/styles.xml')!), 'application/xml');
+    const numDoc = new DOMParser().parseFromString(decoder.decode(files.get('word/numbering.xml')!), 'application/xml');
+    const findStyleNumId = (styleId: string): string | null => {
+      const styles = stylesDoc.getElementsByTagNameNS(W, 'style');
+      for (let i = 0; i < styles.length; i++) {
+        const s = styles.item(i)!;
+        if (s.getAttributeNS(W, 'styleId') === styleId || s.getAttribute('w:styleId') === styleId) {
+          const nid = s.getElementsByTagNameNS(W, 'numId').item(0);
+          return nid ? nid.getAttributeNS(W, 'val') || nid.getAttribute('w:val') : null;
+        }
+      }
+      return null;
+    };
+    const numFmtFor = (numId: string): string | null => {
+      const nums = numDoc.getElementsByTagNameNS(W, 'num');
+      let absId: string | null = null;
+      for (let i = 0; i < nums.length; i++) {
+        const n = nums.item(i)!;
+        if ((n.getAttributeNS(W, 'numId') || n.getAttribute('w:numId')) === numId) {
+          const ref = n.getElementsByTagNameNS(W, 'abstractNumId').item(0);
+          absId = ref ? ref.getAttributeNS(W, 'val') || ref.getAttribute('w:val') : null;
+        }
+      }
+      if (!absId) return null;
+      const absList = numDoc.getElementsByTagNameNS(W, 'abstractNum');
+      for (let i = 0; i < absList.length; i++) {
+        const a = absList.item(i)!;
+        if ((a.getAttributeNS(W, 'abstractNumId') || a.getAttribute('w:abstractNumId')) === absId) {
+          const fmt = a.getElementsByTagNameNS(W, 'numFmt').item(0);
+          const txt = a.getElementsByTagNameNS(W, 'lvlText').item(0);
+          return `${fmt?.getAttributeNS(W, 'val') || fmt?.getAttribute('w:val')}:${txt?.getAttributeNS(W, 'val') || txt?.getAttribute('w:val')}`;
+        }
+      }
+      return null;
+    };
+
+    const copiedNumId = findStyleNumId('OrigClauseList');
+    expect(copiedNumId, 'OrigClauseList style should carry a numId').toBeTruthy();
+    expect(copiedNumId, 'Copied style must not point at modified list 1').not.toBe('1');
+    expect(numFmtFor(copiedNumId!)).toBe('decimal:%1.');
+    expect(numFmtFor('1')).toBe('lowerLetter:(%1)');
+  });
+
+  it('emits explicit header/footer references on surviving sections after deleted or inserted middle sections', async () => {
+    const inspectLastSectionSlot = (files: Map<string, Uint8Array>, kind: 'header' | 'footer'): { rid: string | null; text: string | null } => {
+      const doc = new DOMParser().parseFromString(decoder.decode(files.get('word/document.xml')!), 'application/xml');
+      const body = doc.getElementsByTagNameNS(W, 'body').item(0)!;
+      const sectPrs = body.getElementsByTagNameNS(W, 'sectPr');
+      const lastSect = sectPrs.item(sectPrs.length - 1)!;
+      const refs = lastSect.getElementsByTagNameNS(W, `${kind}Reference`);
+      let rid: string | null = null;
+      for (let i = 0; i < refs.length; i++) {
+        const ref = refs.item(i)!;
+        if ((ref.getAttributeNS(W, 'type') || ref.getAttribute('w:type')) === 'default') {
+          rid = ref.getAttributeNS(R, 'id') || ref.getAttribute('r:id');
+        }
+      }
+      if (!rid) return { rid: null, text: null };
+      const rels = new DOMParser().parseFromString(decoder.decode(files.get('word/_rels/document.xml.rels')!), 'application/xml');
+      const relEls = rels.getElementsByTagName('Relationship');
+      let target: string | null = null;
+      for (let i = 0; i < relEls.length; i++) {
+        if (relEls.item(i)!.getAttribute('Id') === rid) target = relEls.item(i)!.getAttribute('Target');
+      }
+      if (!target) return { rid, text: null };
+      const partPath = target.startsWith('/') ? target.slice(1) : `word/${target}`;
+      const partBytes = files.get(partPath);
+      return { rid, text: partBytes ? decoder.decode(partBytes) : null };
+    };
+
+    // Case A: Deleted middle section with its own header; last section inherits H1 in mod and H2 in orig.
+    const origDelHdr = await word(
+      p(r('Section 1'), sect('<w:headerReference w:type="default" r:id="rId90"/>')) +
+        p(r('Middle removed section'), sect('<w:headerReference w:type="default" r:id="rId91"/>')) +
+        p(r('Final section')) +
+        sect(),
+      {
+        files: {
+          'word/header90.xml': hdrXml(p(r('First Header'))),
+          'word/header91.xml': hdrXml(p(r('Middle Header'))),
+        },
+        relationships:
+          `<Relationship Id="rId90" Type="${HEADER_REL}" Target="header90.xml"/>` +
+          `<Relationship Id="rId91" Type="${HEADER_REL}" Target="header91.xml"/>`,
+        overrides:
+          `<Override PartName="/word/header90.xml" ContentType="${HEADER_CT}"/>` +
+          `<Override PartName="/word/header91.xml" ContentType="${HEADER_CT}"/>`,
+      },
+    );
+    const modDelHdr = await word(
+      p(r('Section 1'), sect('<w:headerReference w:type="default" r:id="rId90"/>')) +
+        p(r('Final section')) +
+        sect(),
+      {
+        files: { 'word/header90.xml': hdrXml(p(r('First Header'))) },
+        relationships: `<Relationship Id="rId90" Type="${HEADER_REL}" Target="header90.xml"/>`,
+        overrides: `<Override PartName="/word/header90.xml" ContentType="${HEADER_CT}"/>`,
+      },
+    );
+    const viewText = (xml: string, view: 'acc' | 'rej'): string => {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      const walk = (n: Node): string => {
+        if (n.nodeType === 3) return n.nodeValue ?? '';
+        if (n.nodeType !== 1) return '';
+        const el = n as Element;
+        const ln = el.localName;
+        if (view === 'acc' && (ln === 'del' || ln === 'moveFrom')) return '';
+        if (view === 'rej' && (ln === 'ins' || ln === 'moveTo')) return '';
+        let s = '';
+        for (let c = el.firstChild; c; c = c.nextSibling) s += walk(c);
+        return s;
+      };
+      return walk(doc.documentElement as unknown as Node);
+    };
+
+    const delHdrOut = await verifyBoth(origDelHdr, modDelHdr);
+    const delHdrLast = inspectLastSectionSlot(delHdrOut.files, 'header');
+    expect(delHdrLast.rid, 'Surviving last section must declare explicit headerReference after deleted middle header').toBeTruthy();
+    expect(viewText(delHdrLast.text!, 'acc')).toContain('First Header');
+    expect(viewText(delHdrLast.text!, 'rej')).toContain('Middle Header');
+
+    // Case B: Deleted middle section with its own footer; last section inherits F1 in mod and F2 in orig.
+    const origDelFtr = await word(
+      p(r('Section 1'), sect('<w:footerReference w:type="default" r:id="rId90"/>')) +
+        p(r('Middle removed section'), sect('<w:footerReference w:type="default" r:id="rId91"/>')) +
+        p(r('Final section')) +
+        sect(),
+      {
+        files: {
+          'word/footer90.xml': ftrXml(p(r('First Footer'))),
+          'word/footer91.xml': ftrXml(p(r('Middle Footer'))),
+        },
+        relationships:
+          `<Relationship Id="rId90" Type="${FOOTER_REL}" Target="footer90.xml"/>` +
+          `<Relationship Id="rId91" Type="${FOOTER_REL}" Target="footer91.xml"/>`,
+        overrides:
+          `<Override PartName="/word/footer90.xml" ContentType="${FOOTER_CT}"/>` +
+          `<Override PartName="/word/footer91.xml" ContentType="${FOOTER_CT}"/>`,
+      },
+    );
+    const modDelFtr = await word(
+      p(r('Section 1'), sect('<w:footerReference w:type="default" r:id="rId90"/>')) +
+        p(r('Final section')) +
+        sect(),
+      {
+        files: { 'word/footer90.xml': ftrXml(p(r('First Footer'))) },
+        relationships: `<Relationship Id="rId90" Type="${FOOTER_REL}" Target="footer90.xml"/>`,
+        overrides: `<Override PartName="/word/footer90.xml" ContentType="${FOOTER_CT}"/>`,
+      },
+    );
+    const delFtrOut = await verifyBoth(origDelFtr, modDelFtr);
+    const delFtrLast = inspectLastSectionSlot(delFtrOut.files, 'footer');
+    expect(delFtrLast.rid, 'Surviving last section must declare explicit footerReference after deleted middle footer').toBeTruthy();
+    expect(viewText(delFtrLast.text!, 'acc')).toContain('First Footer');
+    expect(viewText(delFtrLast.text!, 'rej')).toContain('Middle Footer');
+
+    // Case C: Inserted middle section with its own header & footer; last section inherits H2/F2 in mod and H1/F1 in orig.
+    const origIns = await word(
+      p(r('Section 1'), sect('<w:headerReference w:type="default" r:id="rId90"/><w:footerReference w:type="default" r:id="rId92"/>')) +
+        p(r('Final section')) +
+        sect(),
+      {
+        files: {
+          'word/header90.xml': hdrXml(p(r('First Header'))),
+          'word/footer92.xml': ftrXml(p(r('First Footer'))),
+        },
+        relationships:
+          `<Relationship Id="rId90" Type="${HEADER_REL}" Target="header90.xml"/>` +
+          `<Relationship Id="rId92" Type="${FOOTER_REL}" Target="footer92.xml"/>`,
+        overrides:
+          `<Override PartName="/word/header90.xml" ContentType="${HEADER_CT}"/>` +
+          `<Override PartName="/word/footer92.xml" ContentType="${FOOTER_CT}"/>`,
+      },
+    );
+    const modIns = await word(
+      p(r('Section 1'), sect('<w:headerReference w:type="default" r:id="rId90"/><w:footerReference w:type="default" r:id="rId92"/>')) +
+        p(r('Middle inserted section'), sect('<w:headerReference w:type="default" r:id="rId91"/><w:footerReference w:type="default" r:id="rId93"/>')) +
+        p(r('Final section')) +
+        sect(),
+      {
+        files: {
+          'word/header90.xml': hdrXml(p(r('First Header'))),
+          'word/header91.xml': hdrXml(p(r('Inserted Header'))),
+          'word/footer92.xml': ftrXml(p(r('First Footer'))),
+          'word/footer93.xml': ftrXml(p(r('Inserted Footer'))),
+        },
+        relationships:
+          `<Relationship Id="rId90" Type="${HEADER_REL}" Target="header90.xml"/>` +
+          `<Relationship Id="rId91" Type="${HEADER_REL}" Target="header91.xml"/>` +
+          `<Relationship Id="rId92" Type="${FOOTER_REL}" Target="footer92.xml"/>` +
+          `<Relationship Id="rId93" Type="${FOOTER_REL}" Target="footer93.xml"/>`,
+        overrides:
+          `<Override PartName="/word/header90.xml" ContentType="${HEADER_CT}"/>` +
+          `<Override PartName="/word/header91.xml" ContentType="${HEADER_CT}"/>` +
+          `<Override PartName="/word/footer92.xml" ContentType="${FOOTER_CT}"/>` +
+          `<Override PartName="/word/footer93.xml" ContentType="${FOOTER_CT}"/>`,
+      },
+    );
+    const insOut = await verifyBoth(origIns, modIns);
+    const insHdrLast = inspectLastSectionSlot(insOut.files, 'header');
+    const insFtrLast = inspectLastSectionSlot(insOut.files, 'footer');
+    expect(insHdrLast.rid, 'Surviving last section must declare explicit headerReference after inserted middle header').toBeTruthy();
+    expect(viewText(insHdrLast.text!, 'acc')).toContain('Inserted Header');
+    expect(viewText(insHdrLast.text!, 'rej')).toContain('First Header');
+    expect(insFtrLast.rid, 'Surviving last section must declare explicit footerReference after inserted middle footer').toBeTruthy();
+    expect(viewText(insFtrLast.text!, 'acc')).toContain('Inserted Footer');
+    expect(viewText(insFtrLast.text!, 'rej')).toContain('First Footer');
+  });
+
+  it('keeps a single w:sdt without duplicating its id when a form field content is replaced wholly', async () => {
+    const field = (text: string) =>
+      `<w:sdt><w:sdtPr><w:id w:val="77"/></w:sdtPr><w:sdtContent>${r(text)}</w:sdtContent></w:sdt>`;
+    const orig = await word(p(`${r('Between ')}${field('[Name of party]')}${r(' and the supplier.')}`));
+    const mod = await word(p(`${r('Between ')}${field('Acme Limited')}${r(' and the supplier.')}`));
+    const { docXml } = await verifyBoth(orig, mod);
+    expect((docXml.match(/<w:sdt\b/g) ?? []).length).toBe(1);
+    expect((docXml.match(/w:id w:val="77"/g) ?? []).length).toBe(1);
+    expect(docXml).toMatch(/<w:sdt\b[\s\S]*?<w:del[\s\S]*?\[Name of party\][\s\S]*?<\/w:del>[\s\S]*?<w:ins[\s\S]*?Acme Limited[\s\S]*?<\/w:ins>[\s\S]*?<\/w:sdt>/);
+  });
+
+  it('preserves row-level w:sdt wrappers in an unchanged repeating-section table', async () => {
+    const row = (label: string, val: string) =>
+      `<w:tr><w:tc>${p(r(label))}</w:tc><w:tc>${p(r(val))}</w:tc></w:tr>`;
+    const repeatingTable =
+      '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>' +
+      '<w:sdt><w:sdtPr><w:id w:val="100"/><w15:repeatingSection/></w:sdtPr><w:sdtContent>' +
+      `<w:sdt><w:sdtPr><w:id w:val="101"/><w15:repeatingSectionItem/></w:sdtPr><w:sdtContent>${row('Party A', 'Alpha Ltd')}</w:sdtContent></w:sdt>` +
+      `<w:sdt><w:sdtPr><w:id w:val="102"/><w15:repeatingSectionItem/></w:sdtPr><w:sdtContent>${row('Party B', 'Beta Ltd')}</w:sdtContent></w:sdt>` +
+      '</w:sdtContent></w:sdt></w:tbl>';
+    const orig = await word(`${repeatingTable}${p(r('Closing clause.'))}`);
+    const mod = await word(`${repeatingTable}${p(r('Closing clause.'))}${p(r('Added schedule note.'))}`);
+    const { docXml } = await verifyBoth(orig, mod);
+    expect(docXml).toContain('w:val="100"');
+    expect(docXml).toContain('w:val="101"');
+    expect(docXml).toContain('w:val="102"');
+    expect((docXml.match(/<w:sdt\b/g) ?? []).length).toBe(3);
+  });
+
+  it('tracks added, deleted, and moved form fields with customXml*RangeStart/End so accept and reject leave no empty w:sdt', async () => {
+    const inlineSdt = (id: string, text: string) =>
+      `<w:sdt><w:sdtPr><w:id w:val="${id}"/></w:sdtPr><w:sdtContent>${r(text)}</w:sdtContent></w:sdt>`;
+    const orig = await word(
+      p(`${r('Keep ')}${inlineSdt('201', 'LegacyRemoved')}${r(' here.')}`) +
+        p(`${r('Section intro: ')}${inlineSdt('203', 'Relocated governing clause value')}${r(' applies to all orders.')}`) +
+        p(r('Middle paragraph one that stays unchanged for context.')) +
+        p(r('Middle paragraph two that stays unchanged for context.')) +
+        p(r('End of contract.')),
+    );
+    const mod = await word(
+      p(`${r('Keep ')}${inlineSdt('202', 'FreshlyAdded')}${r(' here.')}`) +
+        p(r('Middle paragraph one that stays unchanged for context.')) +
+        p(r('Middle paragraph two that stays unchanged for context.')) +
+        p(`${r('Section intro: ')}${inlineSdt('203', 'Relocated governing clause value')}${r(' applies to all orders.')}`) +
+        p(r('End of contract.')),
+    );
+    const { output, docXml } = await verifyBoth(orig, mod);
+
+    // Expect customXml*RangeStart/End markers around deleted, added, and moved fields (two pairs per edge).
+    expect((docXml.match(/<w:customXmlDelRangeStart\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((docXml.match(/<w:customXmlDelRangeEnd\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((docXml.match(/<w:customXmlInsRangeStart\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((docXml.match(/<w:customXmlInsRangeEnd\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((docXml.match(/<w:customXmlMoveFromRangeStart\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((docXml.match(/<w:customXmlMoveFromRangeEnd\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((docXml.match(/<w:customXmlMoveToRangeStart\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect((docXml.match(/<w:customXmlMoveToRangeEnd\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
+
+    // Verify Accept All via TS acceptTrackedChanges leaves no empty w:sdt and drops deleted/moveFrom shells.
+    const accepted = await acceptTrackedChanges(output);
+    const accFiles = await unzip(accepted);
+    const accDoc = new DOMParser().parseFromString(decoder.decode(accFiles.get('word/document.xml')!), 'application/xml');
+    const accSdts = accDoc.getElementsByTagNameNS(W, 'sdt');
+    const accIds: string[] = [];
+    for (let i = 0; i < accSdts.length; i++) {
+      const sdt = accSdts.item(i)!;
+      const idEl = sdt.getElementsByTagNameNS(W, 'id').item(0);
+      const id = idEl ? idEl.getAttributeNS(W, 'val') || idEl.getAttribute('w:val') || '' : '';
+      accIds.push(id);
+      const content = sdt.getElementsByTagNameNS(W, 'sdtContent').item(0);
+      expect(content?.textContent?.trim(), `Accepted w:sdt ${id} must not be empty`).toBeTruthy();
+    }
+    expect(accIds).not.toContain('201');
+    expect(accIds).toContain('202');
+    expect(accIds.filter((x) => x === '203').length).toBe(1);
+
+    // Simulate Reject All: verify every surviving w:sdt opening edge in rejected view is not trapped inside
+    // customXmlInsRangeStart/MoveToRangeStart with empty content.
+    const outDoc = new DOMParser().parseFromString(docXml, 'application/xml');
+    const activeIns = new Set<string>();
+    const activeMt = new Set<string>();
+    const hasRejContent = (el: Element): boolean => {
+      const walk = (node: Element, inRej: boolean): boolean => {
+        for (let c = node.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType !== 1) continue;
+          const ce = c as Element;
+          const ln = ce.localName;
+          if (ln === 'sdtPr' || ln === 'sdtEndPr' || ln === 'pPr' || ln === 'rPr' || ln?.includes('Range')) continue;
+          if (ln === 'ins' || ln === 'moveTo') continue;
+          if (ln === 'del' || ln === 'moveFrom') {
+            if (walk(ce, true)) return true;
+          } else if (ln === 'r') {
+            if (inRej && ce.textContent && ce.textContent.length > 0) return true;
+          } else if (walk(ce, inRej)) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const sc = el.getElementsByTagNameNS(W, 'sdtContent').item(0);
+      return sc ? walk(sc, true) : false;
+    };
+    const walkReject = (el: Element) => {
+      for (let c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType !== 1) continue;
+        const ce = c as Element;
+        const ln = ce.localName;
+        const id = ce.getAttributeNS(W, 'id') || ce.getAttribute('w:id') || '';
+        if (ln === 'customXmlInsRangeStart') activeIns.add(id);
+        else if (ln === 'customXmlInsRangeEnd') activeIns.delete(id);
+        else if (ln === 'customXmlMoveToRangeStart') activeMt.add(id);
+        else if (ln === 'customXmlMoveToRangeEnd') activeMt.delete(id);
+        else if (ln === 'sdt') {
+          const isTrackedAddedOrMovedTo = activeIns.size > 0 || activeMt.size > 0;
+          if (!isTrackedAddedOrMovedTo) {
+            expect(hasRejContent(ce), 'Untracked w:sdt must not be empty after Reject All').toBe(true);
+          }
+        }
+        walkReject(ce);
+      }
+    };
+    walkReject(outDoc.documentElement as unknown as Element);
+  });
+
+  it('accepts a deleted paragraph mark before a wholly deleted block w:sdt identically to TypeScript and Checker', async () => {
+    const orig = await word(
+      p(r('Lead '), '<w:rPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr>') +
+        '<w:sdt><w:sdtPr><w:id w:val="300"/></w:sdtPr><w:sdtContent>' +
+        '<w:p><w:pPr><w:rPr><w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>' +
+        '<w:del w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Gone</w:delText></w:r></w:del></w:p>' +
+        '</w:sdtContent></w:sdt>' +
+        p(r('Tail')),
+    );
+    const acceptedTs = await acceptTrackedChanges(orig);
+    const tsFiles = await unzip(acceptedTs);
+    const tsDocXml = decoder.decode(tsFiles.get('word/document.xml')!);
+
+    // Compare original (with tracked changes) against TypeScript's accepted view:
+    // if Rust's accept agrees with TypeScript (and the Checker), there must be ZERO diffs.
+    const { docXml } = await verifyBoth(orig, acceptedTs);
+    expect(docXml).not.toContain('<w:del');
+    expect(docXml).not.toContain('<w:ins');
+    expect(tsDocXml).toContain('Lead ');
+    expect(tsDocXml).toContain('Tail');
+    expect(tsDocXml).not.toContain('Gone');
+  });
+});

@@ -195,6 +195,29 @@ export function acceptChangesInElement(root: El): void {
   }
 
   // 3. Content: deleted and moved-away content goes; inserted and moved-in content stays, unwrapped.
+  //    First record w:sdt / w:customXml shells whose opening edge sits inside a deleted/movedFrom customXml range.
+  const activeDelIds = new Set<string>();
+  const deletedCustomXmlWrappers: El[] = [];
+  const collectDeletedCustomXml = (node: El): void => {
+    for (let n = node.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType !== 1) continue;
+      const el = n as El;
+      if (isWordNs(el.namespaceURI)) {
+        const name = el.localName!;
+        const id = el.getAttributeNS(W, 'id') || el.getAttributeNS(W_STRICT, 'id') || el.getAttribute('w:id') || el.getAttribute('id') || '';
+        if (name === 'customXmlDelRangeStart' || name === 'customXmlMoveFromRangeStart') {
+          activeDelIds.add(id);
+        } else if (name === 'customXmlDelRangeEnd' || name === 'customXmlMoveFromRangeEnd') {
+          activeDelIds.delete(id);
+        } else if ((name === 'sdt' || name === 'customXml') && activeDelIds.size > 0) {
+          deletedCustomXmlWrappers.push(el);
+        }
+      }
+      collectDeletedCustomXml(el);
+    }
+  };
+  collectDeletedCustomXml(root);
+
   const nonEmptyLinksBefore = new Set(all().filter((e) => e.localName === 'hyperlink' && children(e).length > 0));
   for (const element of all()) {
     if (!element.parentNode) continue;
@@ -208,6 +231,23 @@ export function acceptChangesInElement(root: El): void {
       else unwrap(element);
     } else if (name === 'cellIns' || name === 'cellMerge' || CHANGE_RECORDS.has(name) || MARKERS.test(name)) {
       remove(element);
+    }
+  }
+  // Unwrap deleted w:sdt / w:customXml shells (reverse document order for nesting) so no empty shell remains.
+  for (const wrapper of deletedCustomXmlWrappers.reverse()) {
+    if (!wrapper.parentNode) continue;
+    const parent = wrapper.parentNode as El;
+    if (wrapper.localName === 'sdt') {
+      const content = children(wrapper).find((c) => isW(c, 'sdtContent'));
+      if (content) {
+        while (content.firstChild) parent.insertBefore(content.firstChild, wrapper);
+      }
+      parent.removeChild(wrapper);
+    } else {
+      for (const ch of children(wrapper)) {
+        if (!isW(ch, 'customXmlPr')) parent.insertBefore(ch, wrapper);
+      }
+      parent.removeChild(wrapper);
     }
   }
   // Prune any w:hyperlink emptied by removing its deleted content (reverse order handles nested hyperlinks).
