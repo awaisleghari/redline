@@ -70,6 +70,8 @@ function formatNumber(n: number, format: string): string | undefined {
       return roman(n, false);
     case 'upperRoman':
       return roman(n, true);
+    case 'none':
+      return '';
     default:
       return undefined;
   }
@@ -88,15 +90,65 @@ export class Numbering {
     const partName = pkg.relationshipsOfType(mainPart, 'numbering')[0]?.partName;
     if (!partName || !pkg.has(partName)) return;
     const root = pkg.xml(partName);
+    const styleLinkToAbs = new Map<string, string>();
+    const numStyleLink = new Map<string, string>();
     for (const node of root.children) {
       if (!is(node, W, 'abstractNum')) continue;
+      const aid = attribute(node, W, 'abstractNumId') ?? '';
+      const sl = value(node, 'styleLink');
+      if (sl) styleLinkToAbs.set(sl, aid);
+      const nsl = value(node, 'numStyleLink');
+      if (nsl) numStyleLink.set(aid, nsl);
       const levels = new Map<number, Level>();
       for (const lvl of node.children) if (is(lvl, W, 'lvl')) levels.set(Number(attribute(lvl, W, 'ilvl') ?? 0), readLevel(lvl));
-      this.definitions.set(attribute(node, W, 'abstractNumId') ?? '', levels);
+      this.definitions.set(aid, levels);
     }
+
+    const styleToNum = new Map<string, string>();
+    const stylesPart = pkg.relationshipsOfType(mainPart, 'styles')[0]?.partName;
+    if (stylesPart && pkg.has(stylesPart)) {
+      const sRoot = pkg.xml(stylesPart);
+      for (const st of sRoot.children) {
+        if (!is(st, W, 'style') || attribute(st, W, 'type') !== 'numbering') continue;
+        const sid = attribute(st, W, 'styleId') ?? '';
+        const pPr = child(st, W, 'pPr');
+        const numId = value(pPr && child(pPr, W, 'numPr'), 'numId');
+        if (sid && numId) styleToNum.set(sid, numId);
+      }
+    }
+    const numToAbs = new Map<string, string>();
     for (const node of root.children) {
       if (!is(node, W, 'num')) continue;
-      const definition = value(node, 'abstractNumId') ?? '';
+      const nid = attribute(node, W, 'numId') ?? '';
+      const aid = value(node, 'abstractNumId') ?? '';
+      if (nid && aid) numToAbs.set(nid, aid);
+    }
+
+    const resolveDefinition = (start: string): string => {
+      let cur = start;
+      for (let step = 0; step < 8; step++) {
+        const linkedStyle = numStyleLink.get(cur);
+        if (!linkedStyle) break;
+        const direct = styleLinkToAbs.get(linkedStyle);
+        if (direct && direct !== cur) {
+          cur = direct;
+          continue;
+        }
+        const viaNum = styleToNum.get(linkedStyle);
+        const viaAbs = viaNum ? numToAbs.get(viaNum) : undefined;
+        if (viaAbs && viaAbs !== cur) {
+          cur = viaAbs;
+          continue;
+        }
+        break;
+      }
+      return cur;
+    };
+
+    for (const node of root.children) {
+      if (!is(node, W, 'num')) continue;
+      const rawDefinition = value(node, 'abstractNumId') ?? '';
+      const definition = resolveDefinition(rawDefinition);
       const levels = new Map(this.definitions.get(definition) ?? []);
       const restarts = new Map<number, number>();
       for (const override of node.children) {

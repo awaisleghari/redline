@@ -581,15 +581,23 @@ export interface ViewerBlockSnap {
   kind: 'body' | 'textbox' | 'footnote' | 'endnote' | 'header' | 'footer';
   text: string;
   listMarker?: string;
+  symbolCount?: number;
+  noteNumber?: string;
+  sourceAnchor?: string;
+  fragmentIndex?: number;
 }
 
 export interface ViewerPageSnap {
   page: number;
   blocks: ViewerBlockSnap[];
+  sectionIndex?: number;
+  pageInSection?: number;
+  displayedPageNumber?: string;
+  isSectionFiller?: boolean;
 }
 
 const SKIP_INLINE_SELECTOR =
-  '.footnote-ref, .endnote-ref, .footnote-number, [data-field="PAGE"], [data-field="NUMPAGES"], [data-field="SECTIONPAGES"], [data-legacy-page-number="true"], [data-list-marker], [data-footnote-separator], [data-docx-repeated-header-row="true"]';
+  '.footnote-ref, .endnote-ref, .footnote-number, .endnote-number, [data-field="PAGE"], [data-field="NUMPAGES"], [data-field="SECTIONPAGES"], [data-legacy-page-number="true"], [data-list-marker], [data-footnote-separator], [data-docx-repeated-header-row="true"]';
 
 const BLOCK_SEP_TAGS = new Set(['p', 'div', 'tr', 'td', 'th', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
 
@@ -620,11 +628,38 @@ function cleanBlockText(el: Element): string {
   return out.join('');
 }
 
+function countSymbols(el: Element, skipNestedTextboxes = false): number {
+  let count = 0;
+  const walk = (node: Node): void => {
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const child = node as Element;
+    if (child.matches(SKIP_INLINE_SELECTOR)) return;
+    if (skipNestedTextboxes && child.matches('[data-docx-textbox]')) return;
+    if (child.matches('[data-docx-symbol="true"], [data-docx-symbol-text]')) {
+      count += 1;
+      return;
+    }
+    for (let c = child.firstChild; c; c = c.nextSibling) walk(c);
+  };
+  walk(el);
+  return count;
+}
+
 function listMarkerText(p: Element): string | undefined {
   const marker = p.querySelector(':scope > [data-list-marker]');
   if (!marker) return undefined;
   const text = (marker.textContent ?? '').replace(/\s+/g, '').trim();
   return text || undefined;
+}
+
+function attachFragmentMeta(snap: ViewerBlockSnap, el: Element): void {
+  const anchor = el.getAttribute('data-source-anchor-id');
+  if (anchor) snap.sourceAnchor = anchor;
+  const fragRaw = el.getAttribute('data-fragment-index');
+  if (fragRaw !== null && fragRaw !== '') {
+    const fragNum = Number(fragRaw);
+    if (Number.isFinite(fragNum)) snap.fragmentIndex = fragNum;
+  }
 }
 
 /**
@@ -645,13 +680,28 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
   const pages = boxes.map((box, index) => {
     const blocks: ViewerBlockSnap[] = [];
     const page = Number(box.dataset.page ?? box.dataset.pageNumber ?? index + 1) || index + 1;
+    const sectionIndexRaw = box.dataset.sectionIndex;
+    const pageInSectionRaw = box.dataset.pageInSection;
+    const displayedPageNumber = box.dataset.displayedPageNumber || undefined;
+    const isSectionFiller = box.dataset.sectionFiller === 'true' ? true : undefined;
 
-    const pushEl = (el: Element, kind: ViewerBlockSnap['kind'], target: ViewerBlockSnap[]): void => {
+    const pushEl = (
+      el: Element,
+      kind: ViewerBlockSnap['kind'],
+      target: ViewerBlockSnap[],
+      noteNumber?: string,
+    ): void => {
       if (el.closest('[data-docx-repeated-header-row="true"], [data-footnote-separator]')) return;
       const listMarker = kind === 'body' ? listMarkerText(el) : undefined;
       const text = cleanBlockText(el);
-      if (text.trim() || listMarker) {
-        target.push(listMarker ? { kind, text, listMarker } : { kind, text });
+      const symbolCount = countSymbols(el);
+      if (text.trim() || listMarker || symbolCount > 0 || noteNumber) {
+        const snap: ViewerBlockSnap = { kind, text };
+        if (listMarker) snap.listMarker = listMarker;
+        if (symbolCount > 0) snap.symbolCount = symbolCount;
+        if (noteNumber) snap.noteNumber = noteNumber;
+        attachFragmentMeta(snap, el);
+        target.push(snap);
       }
     };
 
@@ -665,6 +715,11 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
       const walkContent = (parent: Element, target: ViewerBlockSnap[], inCell: boolean): void => {
         for (let c = parent.firstElementChild; c; c = c.nextElementSibling) {
           if (c.matches('[data-docx-repeated-header-row="true"], [data-footnote-separator], .page-break, [data-page-break="true"]')) continue;
+          if (c.matches('[data-docx-math="true"]')) {
+            if (!inCell) flushOpenRow();
+            pushEl(c, 'body', target);
+            continue;
+          }
           if (c.matches('[data-docx-textbox]')) {
             if (!inCell) flushOpenRow();
             for (const p of Array.from(c.querySelectorAll('p, li, td, th'))) pushEl(p, 'textbox', target);
@@ -672,8 +727,27 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
           }
           if (c.matches('section.endnotes, [data-pagination-safe-endnote="true"]')) {
             if (!inCell) flushOpenRow();
-            if (c.localName === 'p') pushEl(c, 'endnote', target);
-            else for (const p of Array.from(c.querySelectorAll('p'))) pushEl(p, 'endnote', target);
+            if (c.localName === 'p') {
+              const enEl = c.querySelector('.endnote-number');
+              const num = (enEl?.textContent ?? c.getAttribute('data-endnote-number') ?? '').replace(/\s+/g, '').trim() || undefined;
+              pushEl(c, 'endnote', target, num);
+            } else {
+              const lis = Array.from(c.querySelectorAll('li'));
+              if (lis.length > 0) {
+                for (const li of lis) {
+                  const enEl = li.querySelector('.endnote-number');
+                  const num = (enEl?.textContent ?? li.getAttribute('data-endnote-number') ?? '').replace(/\s+/g, '').trim() || undefined;
+                  const ps = Array.from(li.querySelectorAll('p'));
+                  if (ps.length > 0) {
+                    ps.forEach((p, pi) => pushEl(p, 'endnote', target, pi === 0 ? num : undefined));
+                  } else {
+                    pushEl(li, 'endnote', target, num);
+                  }
+                }
+              } else {
+                for (const p of Array.from(c.querySelectorAll('p'))) pushEl(p, 'endnote', target);
+              }
+            }
             continue;
           }
           if (c.matches('p, h1, h2, h3, h4, h5, h6')) {
@@ -684,6 +758,7 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
               pushEl(c, 'body', target);
             } else {
               const listMarker = listMarkerText(c);
+              const symbolCount = countSymbols(c, true);
               const parts: string[] = [];
               const walkP = (node: Node): void => {
                 if (node.nodeType === Node.TEXT_NODE) {
@@ -701,8 +776,12 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
               };
               walkP(c);
               const text = parts.join('');
-              if (text.trim() || listMarker) {
-                target.push(listMarker ? { kind: 'body', text, listMarker } : { kind: 'body', text });
+              if (text.trim() || listMarker || symbolCount > 0) {
+                const snap: ViewerBlockSnap = { kind: 'body', text };
+                if (listMarker) snap.listMarker = listMarker;
+                if (symbolCount > 0) snap.symbolCount = symbolCount;
+                attachFragmentMeta(snap, c);
+                target.push(snap);
               }
               for (const tb of nestedBoxes) {
                 for (const tp of Array.from(tb.querySelectorAll('p, li, td, th'))) pushEl(tp, 'textbox', target);
@@ -743,7 +822,15 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
 
     for (const fnItem of Array.from(box.querySelectorAll(':scope > .page-footnotes .footnote-item'))) {
       const text = cleanBlockText(fnItem);
-      if (text.trim()) blocks.push({ kind: 'footnote', text });
+      const symbolCount = countSymbols(fnItem);
+      const numEl = fnItem.querySelector('.footnote-number');
+      const noteNumber = (numEl?.textContent ?? '').replace(/\s+/g, '').trim() || undefined;
+      if (text.trim() || symbolCount > 0 || noteNumber) {
+        const snap: ViewerBlockSnap = { kind: 'footnote', text };
+        if (symbolCount > 0) snap.symbolCount = symbolCount;
+        if (noteNumber) snap.noteNumber = noteNumber;
+        blocks.push(snap);
+      }
     }
 
     for (const footer of Array.from(box.querySelectorAll(':scope > .page-footer'))) {
@@ -751,7 +838,18 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
       if (text.trim()) blocks.push({ kind: 'footer', text });
     }
 
-    return { page, blocks };
+    const pageSnap: ViewerPageSnap = { page, blocks };
+    if (sectionIndexRaw !== undefined && sectionIndexRaw !== '') {
+      const n = Number(sectionIndexRaw);
+      if (Number.isFinite(n)) pageSnap.sectionIndex = n;
+    }
+    if (pageInSectionRaw !== undefined && pageInSectionRaw !== '') {
+      const n = Number(pageInSectionRaw);
+      if (Number.isFinite(n)) pageSnap.pageInSection = n;
+    }
+    if (displayedPageNumber) pageSnap.displayedPageNumber = displayedPageNumber;
+    if (isSectionFiller) pageSnap.isSectionFiller = true;
+    return pageSnap;
   });
 
   flushOpenRow();

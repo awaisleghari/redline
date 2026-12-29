@@ -237,13 +237,47 @@ export class Styles {
     return { color, strike: (bits & FORMAT.strike) !== 0, doubleUnderline, hidden: (bits & FORMAT.hidden) !== 0 };
   }
 
-  /** The numbering a paragraph has: its own, or else its style's. Undefined when it has none. */
+  /** The numbering a paragraph has: numId and ilvl inherited separately across direct properties and style chain. Undefined when it has none. */
   numberingOf(paragraphProperties: XmlElement | undefined): XmlElement | undefined {
     const direct = paragraphProperties && child(paragraphProperties, W, 'numPr');
-    if (direct) return direct;
     const style = paragraphProperties && child(paragraphProperties, W, 'pStyle');
-    for (const s of this.chain((style && attribute(style, W, 'val')) ?? this.defaultParagraphStyle)) if (s.numbering) return s.numbering;
-    return undefined;
+    const candidates: XmlElement[] = [];
+    if (direct) candidates.push(direct);
+    for (const s of this.chain((style && attribute(style, W, 'val')) ?? this.defaultParagraphStyle)) {
+      if (s.numbering) candidates.push(s.numbering);
+    }
+    if (candidates.length === 0) return undefined;
+    let numIdEl: XmlElement | undefined;
+    let ilvlEl: XmlElement | undefined;
+    let numIdFrom: XmlElement | undefined;
+    let ilvlFrom: XmlElement | undefined;
+    for (const np of candidates) {
+      if (!numIdEl) {
+        const el = child(np, W, 'numId');
+        if (el) {
+          numIdEl = el;
+          numIdFrom = np;
+        }
+      }
+      if (!ilvlEl) {
+        const el = child(np, W, 'ilvl');
+        if (el) {
+          ilvlEl = el;
+          ilvlFrom = np;
+        }
+      }
+      if (numIdEl && ilvlEl) break;
+    }
+    if (!numIdEl) return direct ?? undefined;
+    if (numIdFrom === ilvlFrom || !ilvlEl) return numIdFrom;
+    return {
+      ns: W,
+      name: 'numPr',
+      attributes: new Map(),
+      children: [ilvlEl, numIdEl],
+      text: '',
+      preserveSpace: false,
+    };
   }
 
   /** Whether a tab in this paragraph may draw a leader: one of its own tab stops, or one of its style's, has a leader. */

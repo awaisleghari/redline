@@ -1260,6 +1260,74 @@ test('forced Rust failure lazily loads docxodus and still produces a checked red
   await expect(page.locator('#report-static li[data-passed="true"]')).toHaveCount(9);
 });
 
+test('Item 20: crashed viewer check keeps finished Rust pages visible with warning and zero /wasm/ requests', async ({ page }) => {
+  const wasmRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/wasm/')) wasmRequests.push(req.url());
+  });
+  await page.addInitScript(() => {
+    const orig = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, msg: unknown, ...rest: unknown[]) {
+      if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'check-viewer') {
+        const id = (msg as { id?: number }).id;
+        queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent('message', { data: { type: 'check-crashed', id, message: 'simulated viewer check crash' } }));
+        });
+        return;
+      }
+      return (orig as (this: Worker, m: unknown, ...r: unknown[]) => void).call(this, msg, ...rest);
+    };
+  });
+  const pair = await buildPair(PAIR_SPECS[0]!);
+  await compare(page, pair.original, pair.modified);
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-engine', 'rust');
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-checked', 'warn');
+  await expect(page.locator('#viewer-warning')).toBeVisible();
+  const pageCount = await page.locator('#doc').evaluate((host) => host.shadowRoot?.querySelectorAll('.page-box').length ?? 0);
+  expect(pageCount).toBeGreaterThanOrEqual(2);
+  expect(wasmRequests).toEqual([]);
+});
+
+test('Item 20: failed docxodus fallback redraws Rust pages so DOM and stop counter never mix engines', async ({ page }) => {
+  await page.addInitScript(() => {
+    const orig = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, msg: unknown, ...rest: unknown[]) {
+      if (msg && typeof msg === 'object') {
+        const m = msg as { type?: string; id?: number; engine?: string };
+        if (m.type === 'check-viewer') {
+          queueMicrotask(() => {
+            this.dispatchEvent(new MessageEvent('message', {
+              data: {
+                type: 'checked',
+                id: m.id,
+                report: { output: 'viewer', passed: false, checks: [{ id: 'viewer-complete', title: 'Viewer check', passed: false, failure: { message: 'simulated mismatch' } }] },
+              },
+            }));
+          });
+          return;
+        }
+        if (m.type === 'render-html' && m.engine === 'docxodus') {
+          queueMicrotask(() => {
+            this.dispatchEvent(new MessageEvent('message', {
+              data: { type: 'rendered', id: m.id, html: '<div>broken fallback without pagination staging</div>' },
+            }));
+          });
+          return;
+        }
+      }
+      return (orig as (this: Worker, m: unknown, ...r: unknown[]) => void).call(this, msg, ...rest);
+    };
+  });
+  const pair = await buildPair(PAIR_SPECS[0]!);
+  await compare(page, pair.original, pair.modified);
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-engine', 'rust');
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-checked', 'warn');
+  await expect(page.locator('#viewer-warning')).toBeVisible();
+  const pageCount = await page.locator('#doc').evaluate((host) => host.shadowRoot?.querySelectorAll('.page-box').length ?? 0);
+  expect(pageCount).toBeGreaterThanOrEqual(2);
+  await expect(page.locator('#change-counter')).toContainText('/');
+});
+
 test.describe('refusals, in plain English, under the slot the file was added to', { tag: '@browser-only' }, () => {
   const refuse = async (page: Page, original: { name: string; buffer: Buffer }, expected: RegExp): Promise<void> => {
     const pair = await buildPair(PAIR_SPECS[0]!);

@@ -54,6 +54,7 @@ async function makeSimpleStaticDocx(
     headers?: Record<string, string>;
     footers?: Record<string, string>;
     footnotes?: string;
+    endnotesXml?: string;
     numbering?: string;
   } = {},
 ): Promise<Uint8Array> {
@@ -81,6 +82,11 @@ async function makeSimpleStaticDocx(
     entries.set('word/footnotes.xml', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes xmlns:w="${W}" xmlns:r="${R}">${opts.footnotes}</w:footnotes>`));
     rels.push(`<Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>`);
     overrides.push('<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>');
+  }
+  if (opts.endnotesXml) {
+    entries.set('word/endnotes.xml', enc.encode(opts.endnotesXml));
+    rels.push(`<Relationship Id="rIdEn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/>`);
+    overrides.push('<Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>');
   }
   entries.set(
     'word/document.xml',
@@ -139,7 +145,7 @@ async function richFixture() {
         { kind: 'body', text: 'Amount' },
         { kind: 'body', text: 'Retainer' },
         { kind: 'body', text: '$25,000' },
-        { kind: 'footnote', text: 'Net thirty from invoice receipt.' },
+        { kind: 'footnote', text: 'Net thirty from invoice receipt.', noteNumber: '1' } as Block,
         { kind: 'footer', text: 'Page ' },
       ],
     },
@@ -422,5 +428,257 @@ describe('independent viewer completeness check (checkViewerPages)', () => {
       if (prevNode === undefined) delete (globalThis as { Node?: unknown }).Node;
       else (globalThis as { Node?: unknown }).Node = prevNode;
     }
+  });
+
+  it('Item 4: counts visible w:sym symbols and catches dropped symbols', async () => {
+    const body =
+      `<w:p><w:r><w:t>Agreed </w:t></w:r><w:r><w:sym w:font="Wingdings" w:char="F0FE"/></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Agreed ☑', symbolCount: 1 } as Block] },
+    ]);
+    expect(ok.passed).toBe(true);
+    const dropped = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Agreed ', symbolCount: 0 } as Block] },
+    ]);
+    expect(dropped.passed).toBe(false);
+  });
+
+  it('Item 5: checks footnote and endnote display numbers', async () => {
+    const body =
+      `<w:p><w:r><w:t>Clause</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p><w:sectPr/>`;
+    const entries = new Map<string, Uint8Array>();
+    entries.set('word/document.xml', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body}</w:body></w:document>`));
+    entries.set('word/footnotes.xml', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes xmlns:w="${W}"><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Footnote text.</w:t></w:r></w:p></w:footnote></w:footnotes>`));
+    entries.set('word/endnotes.xml', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:endnotes xmlns:w="${W}"><w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote><w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t> Endnote text.</w:t></w:r></w:p></w:endnote></w:endnotes>`));
+    entries.set('[Content_Types].xml', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/></Types>`));
+    entries.set('_rels/.rels', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`));
+    entries.set('word/_rels/document.xml.rels', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rEn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/></Relationships>`));
+    const docx = await zip(entries);
+
+    const good = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'Clause' },
+          { kind: 'endnote', text: 'Endnote text.', noteNumber: 'i' } as Block,
+          { kind: 'footnote', text: 'Footnote text.', noteNumber: '1' } as Block,
+        ],
+      },
+    ]);
+    expect(good.passed).toBe(true);
+
+    const missingFnNum = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'Clause' },
+          { kind: 'endnote', text: 'Endnote text.', noteNumber: 'i' } as Block,
+          { kind: 'footnote', text: 'Footnote text.' } as Block,
+        ],
+      },
+    ]);
+    expect(missingFnNum.passed).toBe(false);
+
+    const wrongEnNum = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'Clause' },
+          { kind: 'endnote', text: 'Endnote text.', noteNumber: 'ii' } as Block,
+          { kind: 'footnote', text: 'Footnote text.', noteNumber: '1' } as Block,
+        ],
+      },
+    ]);
+    expect(wrongEnNum.passed).toBe(false);
+  });
+
+  it('Item 18a: catches a clause number moved to another paragraph', async () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body =
+      `<w:p><w:r><w:t>Introductory recital.</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Definitions.</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body, { numbering });
+    const moved = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'Introductory recital.', listMarker: '1.' },
+          { kind: 'body', text: 'Definitions.' },
+        ],
+      },
+    ]);
+    expect(moved.passed).toBe(false);
+  });
+
+  it('Item 18b: catches extra words in a running header and unexpected header on titlePg page 1', async () => {
+    const body =
+      `<w:p><w:r><w:t>Body text.</w:t></w:r></w:p>` +
+      `<w:sectPr><w:titlePg/><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr>`;
+    const docx = await makeSimpleStaticDocx(body, {
+      headers: { rIdH1: `<w:p><w:r><w:t>Draft Agreement</w:t></w:r></w:p>` },
+    });
+    // Page 1 has titlePg with no header-first, so showing a header on page 1 must fail.
+    const leakedFirst = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'header', text: 'Draft Agreement' },
+          { kind: 'body', text: 'Body text.' },
+        ],
+      } as PageSnap,
+      {
+        page: 2,
+        sectionIndex: 0,
+        pageInSection: 2,
+        blocks: [{ kind: 'header', text: 'Draft Agreement' }],
+      } as PageSnap,
+    ]);
+    expect(leakedFirst.passed).toBe(false);
+
+    // Extra word in default header on page 2 must fail.
+    const extraWord = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [{ kind: 'body', text: 'Body text.' }],
+      } as PageSnap,
+      {
+        page: 2,
+        sectionIndex: 0,
+        pageInSection: 2,
+        blocks: [{ kind: 'header', text: 'Draft Agreement EXTRAWORD' }],
+      } as PageSnap,
+    ]);
+    expect(extraWord.passed).toBe(false);
+
+    // Exact match passes.
+    const clean = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [{ kind: 'body', text: 'Body text.' }],
+      } as PageSnap,
+      {
+        page: 2,
+        sectionIndex: 0,
+        pageInSection: 2,
+        blocks: [{ kind: 'header', text: 'Draft Agreement' }],
+      } as PageSnap,
+    ]);
+    expect(clean.passed).toBe(true);
+  });
+
+  it('Item 19: rejoins hyphenated paragraph fragments split across pages using sourceAnchor and fragmentIndex', async () => {
+    const body = `<w:p><w:r><w:t>The Sub-Contractor agrees.</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+    const report = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [{ kind: 'body', text: 'The Sub-', sourceAnchor: 'p:body-s0:1', fragmentIndex: 0 } as Block],
+      },
+      {
+        page: 2,
+        blocks: [{ kind: 'body', text: 'Contractor agrees.', sourceAnchor: 'p:body-s0:1', fragmentIndex: 1 } as Block],
+      },
+    ]);
+    expect(report.passed).toBe(true);
+  });
+
+  it('ignores footnote and endnote separator stories when counting expected note numbers', async () => {
+    const endnotesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:endnotes xmlns:w="${W}">
+  <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>
+  <w:endnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:t xml:space="preserve"> </w:t></w:r></w:p></w:endnote>
+  <w:endnote w:type="continuationNotice" w:id="1"><w:p><w:r><w:t xml:space="preserve"> </w:t></w:r></w:p></w:endnote>
+</w:endnotes>`;
+    const endnotesWithOneXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:endnotes xmlns:w="${W}">
+  <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>
+  <w:endnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:t xml:space="preserve"> </w:t></w:r></w:p></w:endnote>
+  <w:endnote w:type="continuationNotice" w:id="1"><w:p><w:r><w:t xml:space="preserve"> </w:t></w:r></w:p></w:endnote>
+  <w:endnote w:id="2"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> Real endnote.</w:t></w:r></w:p></w:endnote>
+</w:endnotes>`;
+    const noRefDocx = await makeSimpleStaticDocx(
+      `<w:p><w:r><w:t>No endnotes here.</w:t></w:r></w:p><w:sectPr/>`,
+      { endnotesXml },
+    );
+    const noRefReport = await callCheckViewer(noRefDocx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'No endnotes here.' }] },
+    ]);
+    expect(noRefReport.passed).toBe(true);
+
+    const oneRefDocx = await makeSimpleStaticDocx(
+      `<w:p><w:r><w:t>Has one endnote.</w:t></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p><w:sectPr/>`,
+      { endnotesXml: endnotesWithOneXml },
+    );
+    const oneRefReport = await callCheckViewer(oneRefDocx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'Has one endnote.' },
+          { kind: 'endnote', text: 'Real endnote.', noteNumber: 'i' } as Block,
+        ],
+      },
+    ]);
+    expect(oneRefReport.passed).toBe(true);
+  });
+
+  it('treats w:sym as a token separator so adjacent figures like 5 × 8 do not merge into 58', async () => {
+    const body = `<w:p><w:r><w:t>(Col. 5</w:t></w:r><w:r><w:sym w:font="Symbol" w:char="F0B4"/></w:r><w:r><w:t>8)</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+    const report = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '(Col. 5 × 8)', symbolCount: 1 } as Block] },
+    ]);
+    expect(report.passed).toBe(true);
+  });
+
+  it('skips automatic clause number when a numbered paragraph and its paragraph mark are both vanished', async () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden clause</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>Visible clause</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body, { numbering });
+    const report = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Visible clause' }] },
+    ]);
+    expect(report.passed).toBe(true);
+  });
+
+  it('separates header textbox text from the immediately following run instead of gluing them together', async () => {
+    const V = 'urn:schemas-microsoft-com:vml';
+    const body =
+      `<w:p><w:r><w:t>Body.</w:t></w:r></w:p>` +
+      `<w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/></w:sectPr>`;
+    const header =
+      `<w:p><w:r><v:shape xmlns:v="${V}"><v:textbox><w:txbxContent><w:p><w:r><w:t>PREAMBLE</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:r>` +
+      `<w:r><w:t>SPS</w:t></w:r></w:p>`;
+    const docx = await makeSimpleStaticDocx(body, { headers: { rIdH1: header } });
+    const report = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'header', text: 'SPS PREAMBLE' },
+          { kind: 'body', text: 'Body.' },
+        ],
+      } as PageSnap,
+    ]);
+    expect(report.passed).toBe(true);
   });
 });

@@ -8,8 +8,11 @@ mod styles;
 mod table;
 
 use crate::package::{resolve_target, DocxPackage};
-use crate::render_html::inline::{emit_para_inlines, emit_styled_span, NoteDisplayMaps, RenderCtx};
-use crate::render_html::numbering::NumberingState;
+use crate::render_html::inline::{
+    approx_text_width_pt, emit_math, emit_para_inlines, emit_styled_span, format_note_marker_html,
+    is_para_fully_vanished, BreakBefore, NoteDisplayMaps, RenderCtx, TabLayout,
+};
+use crate::render_html::numbering::{format_num, NumberingState};
 use crate::render_html::styles::{
     esc_attr, esc_html, fmt_pt, parse_bool_on, parse_twips_pt, sanitize_class_token, CssRegistry,
     RenderStyles, RunStyle,
@@ -171,33 +174,76 @@ fn main_document_part(pkg: &DocxPackage) -> Result<String, String> {
         .ok_or_else(|| "missing word/document.xml".to_string())
 }
 
-fn read_settings(pkg: &DocxPackage, main_part: &str) -> (String, bool) {
-    let mut compat = "15".to_string();
-    let mut even_odd = false;
+struct DocSettings {
+    compat: String,
+    even_odd: bool,
+    fn_fmt: String,
+    en_fmt: String,
+    default_tab_stop_pt: f64,
+}
+
+fn read_settings(pkg: &DocxPackage, main_part: &str) -> DocSettings {
+    let mut s = DocSettings {
+        compat: "15".to_string(),
+        even_odd: false,
+        fn_fmt: "decimal".to_string(),
+        en_fmt: "lowerRoman".to_string(),
+        default_tab_stop_pt: 36.0,
+    };
     let Some(rel) = pkg
         .relationships_of_type(main_part, "settings")
         .into_iter()
         .next()
     else {
-        return (compat, even_odd);
+        return s;
     };
     let path = resolve_target(main_part, &rel.target);
     let Ok(doc) = pkg.parse_xml(&path) else {
-        return (compat, even_odd);
+        return s;
     };
     if doc.root.first_child("evenAndOddHeaders").is_some_and(parse_bool_on) {
-        even_odd = true;
+        s.even_odd = true;
+    }
+    if let Some(pt) = doc
+        .root
+        .first_child("defaultTabStop")
+        .and_then(|n| n.get_w_attr("val"))
+        .and_then(parse_twips_pt)
+    {
+        if pt > 1.0 {
+            s.default_tab_stop_pt = pt;
+        }
+    }
+    if let Some(v) = doc
+        .root
+        .first_child("footnotePr")
+        .and_then(|p| p.first_child("numFmt"))
+        .and_then(|n| n.get_w_attr("val"))
+    {
+        if !v.is_empty() {
+            s.fn_fmt = v.to_string();
+        }
+    }
+    if let Some(v) = doc
+        .root
+        .first_child("endnotePr")
+        .and_then(|p| p.first_child("numFmt"))
+        .and_then(|n| n.get_w_attr("val"))
+    {
+        if !v.is_empty() {
+            s.en_fmt = v.to_string();
+        }
     }
     if let Some(cm) = doc.root.first_child("compat") {
-        for s in cm.child_elements() {
-            if s.local() == "compatSetting" && s.get_w_attr("name") == Some("compatibilityMode") {
-                if let Some(v) = s.get_w_attr("val") {
-                    compat = v.to_string();
+        for cs in cm.child_elements() {
+            if cs.local() == "compatSetting" && cs.get_w_attr("name") == Some("compatibilityMode") {
+                if let Some(v) = cs.get_w_attr("val") {
+                    s.compat = v.to_string();
                 }
             }
         }
     }
-    (compat, even_odd)
+    s
 }
 
 fn collect_body_blocks<'a>(el: &'a XmlElement, out: &mut Vec<&'a XmlElement>) {
@@ -252,22 +298,28 @@ fn split_sections<'a>(body: &'a XmlElement) -> Vec<BodySection<'a>> {
 
 fn is_special_note(el: &XmlElement) -> bool {
     let ty = el.get_w_attr("type").unwrap_or("");
-    let id = el.get_w_attr("id").unwrap_or("");
     matches!(ty, "separator" | "continuationSeparator" | "continuationNotice")
-        || matches!(id, "-1" | "0")
+}
+
+struct ParaContext<'a> {
+    table_ppr: &'a [XmlElement],
+    table_rpr: Option<&'a RunStyle>,
+    same_prev_style: bool,
+    same_next_style: bool,
+    is_section_mark: bool,
 }
 
 fn render_paragraph(
     ctx: &mut RenderCtx<'_>,
     numbering: &mut NumberingState,
     p: &XmlElement,
-    table_rpr: Option<&RunStyle>,
-    is_section_mark: bool,
+    pctx: ParaContext<'_>,
     out: &mut String,
 ) {
     let ppr = p.first_child("pPr");
-    let (style_id, mut ps, mark_rs) = ctx.styles.resolve_para(ppr, table_rpr);
-    let base_run = ctx.styles.resolve_para_base_run(style_id.as_deref(), table_rpr);
+    let (style_id, mut ps, mark_rs, (style_left_ov, style_first_ov)) =
+        ctx.styles.resolve_para_base(ppr, pctx.table_ppr, pctx.table_rpr);
+    let base_run = ctx.styles.resolve_para_base_run(style_id.as_deref(), pctx.table_rpr);
 
     // Check direct numPr first, then pStyle numPr.
     let direct_num_id = ppr
@@ -279,6 +331,7 @@ fn render_paragraph(
         .and_then(|np| np.first_child("ilvl"))
         .and_then(|x| x.get_w_attr("val"))
         .and_then(|s| s.parse::<i64>().ok());
+    let is_direct_num = direct_num_id.is_some() && direct_num_id != Some("0");
 
     let (eff_num_id, eff_ilvl) = if let Some(nid) = direct_num_id {
         if nid == "0" {
@@ -297,52 +350,150 @@ fn render_paragraph(
         (None, None)
     };
 
-    let segments = emit_para_inlines(ctx, p, &base_run);
-    if mark_rs.is_hidden()
-        && !is_section_mark
-        && segments
-            .iter()
-            .all(|s| s.html.is_empty() && s.hoisted.is_empty())
-    {
+    if is_para_fully_vanished(ctx.styles, p, &base_run, &mark_rs) && !pctx.is_section_mark {
         return;
     }
 
     let marker = numbering.next_marker(eff_num_id.as_deref(), eff_ilvl);
 
+    // Item 8 precedence:
+    // - Direct numbering: style -> list level -> direct pPr
+    // - Style-based numbering: style (if child/same style sets ind at >= numPr style, it wins) -> direct pPr
     if let Some(m) = &marker {
-        if ps.indent_left_pt.is_none() {
-            ps.indent_left_pt = m.indent_left_pt;
+        if is_direct_num || !style_left_ov {
+            if let Some(l) = m.indent_left_pt {
+                ps.indent_left_pt = Some(l);
+            }
         }
-        if ps.indent_first_pt.is_none() {
-            ps.indent_first_pt = m.indent_hanging_pt.map(|h| -h);
+        if is_direct_num || !style_first_ov {
+            if let Some(fl) = m.indent_first_pt.or_else(|| m.indent_hanging_pt.map(|h| -h)) {
+                ps.indent_first_pt = Some(fl);
+            }
+        }
+        for ts in &m.tab_stops {
+            ps.tab_stops.retain(|s| (s.pos_pt - ts.pos_pt).abs() > 0.5);
+            ps.tab_stops.push(ts.clone());
+        }
+        ps.tab_stops
+            .sort_by(|a, b| a.pos_pt.partial_cmp(&b.pos_pt).unwrap_or(std::cmp::Ordering::Equal));
+    }
+
+    if let Some(dp) = ppr {
+        ps.apply_ppr(dp, &ctx.styles.theme);
+    }
+
+    // Item 15: collapse inner vertical margins for adjacent same-style contextualSpacing paragraphs.
+    if ps.contextual_spacing == Some(true) {
+        if pctx.same_prev_style {
+            ps.space_before_pt = Some(0.0);
+        }
+        if pctx.same_next_style {
+            ps.space_after_pt = Some(0.0);
         }
     }
+
+    let left_pt = ps.indent_left_pt.unwrap_or(0.0);
+    let first_pt = ps.indent_first_pt.unwrap_or(0.0);
+    let mut marker_html = String::new();
+    let mut start_x_pt = left_pt + first_pt;
+
+    if let Some(m) = &marker {
+        let mut m_run = base_run.clone();
+        if let Some(lvl_rpr) = &m.rpr {
+            m_run.apply_rpr(lvl_rpr, &ctx.styles.theme);
+        }
+        // Paragraph-mark change colours/strike/underline apply to the automatic marker.
+        if let Some(mr) = ppr.and_then(|x| x.first_child("rPr")) {
+            m_run.apply_rpr(mr, &ctx.styles.theme);
+        }
+        let m_font_pt = m_run.font_size_pt.unwrap_or(10.0);
+        let m_w_pt = approx_text_width_pt(&m.text, m_font_pt);
+        let after_m_x = left_pt + first_pt + m_w_pt;
+        let m_cls = ctx.css.class_for("span", "r", m_run.to_css_decls());
+        marker_html.push_str(r#"<span data-list-marker="true"><span data-list-marker="true" class=""#);
+        marker_html.push_str(&m_cls);
+        marker_html.push_str(r#"">"#);
+        esc_html(&m.text, &mut marker_html);
+        marker_html.push_str("</span>");
+        match m.suff.as_str() {
+            "space" => {
+                marker_html.push_str(r#"<span data-list-marker="true"> </span>"#);
+                start_x_pt = after_m_x + m_font_pt * 0.28;
+            }
+            "nothing" => {
+                start_x_pt = after_m_x;
+            }
+            _ => {
+                let target_x = if first_pt < -0.5 && after_m_x < left_pt - 0.5 {
+                    left_pt
+                } else if let Some(ts) = ps.tab_stops.iter().find(|s| s.pos_pt > after_m_x + 0.5) {
+                    ts.pos_pt
+                } else {
+                    let def = ctx.default_tab_stop_pt.max(1.0);
+                    let next_k = ((after_m_x / def) + 1e-6).floor() + 1.0;
+                    next_k * def
+                };
+                let gap_pt = (target_x - after_m_x).max(3.0);
+                let gap_in = gap_pt / 72.0;
+                marker_html.push_str(&format!(
+                    r#"<span data-list-marker="true" style="display: inline-block; height: 0; width: {}pt" data-docx-tab="left" data-docx-tab-width="{gap_in:.3}"></span>"#,
+                    fmt_pt(gap_pt),
+                ));
+                start_x_pt = after_m_x + gap_pt;
+            }
+        }
+        marker_html.push_str("</span>");
+    }
+
+    let tab_layout = TabLayout {
+        stops: &ps.tab_stops,
+        left_indent_pt: left_pt,
+        first_indent_pt: first_pt,
+        start_x_pt,
+        content_width_pt: ctx.content_width_pt,
+    };
+    let segments = emit_para_inlines(ctx, p, &base_run, &tab_layout);
 
     let mut para_strut_run = base_run.clone();
     if mark_rs.font_family.is_some() {
         para_strut_run.font_family = mark_rs.font_family.clone();
     }
+    if mark_rs.cs_font_family.is_some() {
+        para_strut_run.cs_font_family = mark_rs.cs_font_family.clone();
+    }
+    if mark_rs.rtl.is_some() {
+        para_strut_run.rtl = mark_rs.rtl;
+    }
     if mark_rs.font_size_pt.is_some() {
         para_strut_run.font_size_pt = mark_rs.font_size_pt;
     }
-    let p_cls = ctx.css.class_for("p", "p", ps.to_css_decls(&para_strut_run, marker.is_some()));
     let seg_count = segments.len();
     let last_seg = seg_count.saturating_sub(1);
 
     for (seg_idx, seg) in segments.into_iter().enumerate() {
         let has_marker = seg_idx == 0 && marker.is_some();
-        let is_sec_seg = is_section_mark && seg_idx == last_seg;
+        let is_sec_seg = pctx.is_section_mark && seg_idx == last_seg;
+        let is_col_break = seg.break_before == BreakBefore::Column;
 
-        if seg_idx > 0 {
+        if seg_idx > 0 && seg.break_before == BreakBefore::Page {
             out.push_str(r#"<div class="page-break" data-page-break="true"></div>"#);
         }
 
-        // Skip phantom empty paragraph created after a trailing hard page break.
-        if seg_count > 1 && seg.html.is_empty() && seg.hoisted.is_empty() && !has_marker && !is_sec_seg {
+        // Skip phantom empty paragraph created after a trailing hard page/column break.
+        if seg_count > 1 && seg.html.is_empty() && seg.hoisted.is_empty() && !has_marker && !is_sec_seg && !is_col_break {
             continue;
         }
 
-        let emit_p = !seg.html.is_empty() || has_marker || is_sec_seg || seg.hoisted.is_empty();
+        let seg_max_font = seg
+            .max_run_font_pt
+            .max(base_run.font_size_pt.unwrap_or(10.0));
+        let p_cls = ctx.css.class_for(
+            "p",
+            "p",
+            ps.to_css_decls(&para_strut_run, marker.is_some(), seg_max_font, is_col_break),
+        );
+
+        let emit_p = !seg.html.is_empty() || has_marker || is_sec_seg || is_col_break || seg.hoisted.is_empty();
         if emit_p {
             out.push_str(r#"<p dir=""#);
             out.push_str(if ps.bidi == Some(true) { "rtl" } else { "ltr" });
@@ -356,6 +507,9 @@ fn render_paragraph(
             }
             if seg_idx == 0 && ps.page_break_before == Some(true) {
                 out.push_str(r#" data-page-break-before="true""#);
+            }
+            if is_col_break {
+                out.push_str(r#" data-column-break-before="true""#);
             }
             if ps.keep_next == Some(true) {
                 out.push_str(r#" data-keep-with-next="true""#);
@@ -383,35 +537,21 @@ fn render_paragraph(
             out.push_str(&p_cls);
             out.push_str(r#"">"#);
 
+            let mut injected_note_marker = false;
             if seg_idx == 0 {
-                if let Some(m) = &marker {
-                    let mut m_run = base_run.clone();
-                    if let Some(lvl_rpr) = &m.rpr {
-                        m_run.apply_rpr(lvl_rpr, &ctx.styles.theme);
+                if !marker_html.is_empty() {
+                    out.push_str(&marker_html);
+                }
+                if let Some((kind, label, emitted)) = ctx.active_note_marker.as_mut() {
+                    if !*emitted {
+                        out.push_str(&format_note_marker_html(kind, label, None));
+                        *emitted = true;
+                        injected_note_marker = true;
                     }
-                    // Paragraph-mark change colours/strike/underline apply to the automatic marker.
-                    if let Some(mr) = ppr.and_then(|x| x.first_child("rPr")) {
-                        m_run.apply_rpr(mr, &ctx.styles.theme);
-                    }
-                    let _ = &mark_rs;
-                    let m_cls = ctx.css.class_for("span", "r", m_run.to_css_decls());
-                    out.push_str(r#"<span data-list-marker="true"><span data-list-marker="true" class=""#);
-                    out.push_str(&m_cls);
-                    out.push_str(r#"">"#);
-                    esc_html(&m.text, out);
-                    out.push_str("</span>");
-                    match m.suff.as_str() {
-                        "space" => out.push_str(r#"<span data-list-marker="true"> </span>"#),
-                        "nothing" => {}
-                        _ => out.push_str(
-                            r#"<span data-list-marker="true"><span data-docx-tab="left" data-docx-tab-width="0.250"> </span></span>"#,
-                        ),
-                    }
-                    out.push_str("</span>");
                 }
             }
 
-            if seg.html.is_empty() && !has_marker && seg.hoisted.is_empty() {
+            if seg.html.is_empty() && !has_marker && !injected_note_marker && seg.hoisted.is_empty() {
                 // Preserve line height of empty Word spacer paragraphs and carry paragraph-mark
                 // change styling so empty inserted/deleted paragraphs don't split multi-paragraph stops.
                 if mark_rs.is_hidden() {
@@ -431,33 +571,92 @@ fn render_paragraph(
     }
 }
 
+fn is_non_visual_block(el: &XmlElement) -> bool {
+    matches!(
+        el.local(),
+        "bookmarkStart"
+            | "bookmarkEnd"
+            | "commentRangeStart"
+            | "commentRangeEnd"
+            | "proofErr"
+            | "permStart"
+            | "permEnd"
+            | "sectPr"
+            | "tcPr"
+    )
+}
+
+fn render_block_list(
+    ctx: &mut RenderCtx<'_>,
+    numbering: &mut NumberingState,
+    blocks: &[&XmlElement],
+    table_ppr: &[XmlElement],
+    table_rpr: Option<&RunStyle>,
+    mark_last_section: bool,
+    out: &mut String,
+) {
+    let vis_indices: Vec<usize> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| !is_non_visual_block(el))
+        .map(|(i, _)| i)
+        .collect();
+    let styles: Vec<Option<String>> = vis_indices
+        .iter()
+        .map(|&i| {
+            let el = blocks[i];
+            if el.local() == "p" {
+                ctx.styles.effective_style_id(el.first_child("pPr"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let last_blk_idx = blocks.len().saturating_sub(1);
+    for (vi, &bi) in vis_indices.iter().enumerate() {
+        let el = blocks[bi];
+        let cur_st = &styles[vi];
+        let same_prev = cur_st.is_some() && vi > 0 && &styles[vi - 1] == cur_st;
+        let same_next = cur_st.is_some() && vi + 1 < styles.len() && &styles[vi + 1] == cur_st;
+        let is_sec_mark = mark_last_section && bi == last_blk_idx && el.local() == "p";
+        render_block_with_numbering(
+            ctx,
+            numbering,
+            el,
+            ParaContext {
+                table_ppr,
+                table_rpr,
+                same_prev_style: same_prev,
+                same_next_style: same_next,
+                is_section_mark: is_sec_mark,
+            },
+            out,
+        );
+    }
+}
+
 fn render_block_with_numbering(
     ctx: &mut RenderCtx<'_>,
     numbering: &mut NumberingState,
     el: &XmlElement,
-    table_rpr: Option<&RunStyle>,
-    is_section_mark: bool,
+    pctx: ParaContext<'_>,
     out: &mut String,
 ) {
     match el.local() {
-        "p" => render_paragraph(ctx, numbering, el, table_rpr, is_section_mark, out),
+        "p" => render_paragraph(ctx, numbering, el, pctx, out),
         "tbl" => emit_table(ctx, numbering, el, out, emit_cell_children),
         "sdt" => {
             if let Some(sc) = el.first_child("sdtContent") {
-                for ch in sc.child_elements() {
-                    render_block_with_numbering(ctx, numbering, ch, table_rpr, false, out);
-                }
+                let kids: Vec<&XmlElement> = sc.child_elements().collect();
+                render_block_list(ctx, numbering, &kids, pctx.table_ppr, pctx.table_rpr, false, out);
             }
         }
         "customXml" | "smartTag" | "ins" | "moveTo" => {
-            for ch in el.child_elements() {
-                render_block_with_numbering(ctx, numbering, ch, table_rpr, false, out);
-            }
+            let kids: Vec<&XmlElement> = el.child_elements().collect();
+            render_block_list(ctx, numbering, &kids, pctx.table_ppr, pctx.table_rpr, false, out);
         }
         "oMathPara" | "oMath" => {
-            out.push_str(r#"<div data-docx-math="true" class="docx-math">"#);
-            esc_html(&el.word_text(), out);
-            out.push_str("</div>");
+            emit_math(el, true, out);
         }
         "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd" | "proofErr"
         | "permStart" | "permEnd" | "sectPr" => {}
@@ -476,28 +675,38 @@ fn render_block_with_numbering(
 /// Callback adapter for nested blocks (e.g. text boxes) that shouldn't mutate body list counters.
 fn render_isolated_block(ctx: &mut RenderCtx<'_>, el: &XmlElement, out: &mut String) {
     let mut local_num = ctx.numbering_template.clone_definitions();
-    render_block_with_numbering(ctx, &mut local_num, el, None, false, out);
+    render_block_with_numbering(
+        ctx,
+        &mut local_num,
+        el,
+        ParaContext {
+            table_ppr: &[],
+            table_rpr: None,
+            same_prev_style: false,
+            same_next_style: false,
+            is_section_mark: false,
+        },
+        out,
+    );
 }
 
 fn emit_cell_children(
     ctx: &mut RenderCtx<'_>,
     numbering: &mut NumberingState,
     tc: &XmlElement,
+    table_ppr: &[XmlElement],
     table_rpr: Option<&RunStyle>,
     out: &mut String,
 ) {
-    for ch in tc.child_elements() {
-        if ch.local() == "tcPr" {
-            continue;
-        }
-        render_block_with_numbering(ctx, numbering, ch, table_rpr, false, out);
-    }
+    let kids: Vec<&XmlElement> = tc.child_elements().filter(|ch| ch.local() != "tcPr").collect();
+    render_block_list(ctx, numbering, &kids, table_ppr, table_rpr, false, out);
 }
 
 struct HfTarget<'a> {
     part_path: &'a str,
     content_width_pt: f64,
     notes: NoteDisplayMaps<'a>,
+    default_tab_stop_pt: f64,
     section_idx: usize,
     hf_type: &'a str,
 }
@@ -524,15 +733,14 @@ fn emit_hf_part(
         target.content_width_pt,
         render_isolated_block,
     );
+    ctx.default_tab_stop_pt = target.default_tab_stop_pt;
     out.push_str(&format!(
         r#"<div data-section="{}" data-hf-type="{}">"#,
         target.section_idx, target.hf_type
     ));
     let mut blocks = Vec::new();
     collect_body_blocks(&doc.root, &mut blocks);
-    for blk in blocks {
-        render_block_with_numbering(&mut ctx, &mut numbering, blk, None, false, out);
-    }
+    render_block_list(&mut ctx, &mut numbering, &blocks, &[], None, false, out);
     out.push_str("</div>");
 }
 
@@ -594,21 +802,26 @@ fn emit_section_open(geom: &SectionGeom, idx: usize, out: &mut String) {
 }
 
 const BASE_CSS: &str = "\
-body { margin: 0; padding: 0; background: #FFFFFF; color: #000000; font-family: 'Times New Roman', serif; overflow-wrap: break-word; font-kerning: none; font-variant-ligatures: none; }\n\
+body { margin: 0; padding: 0; background: #FFFFFF; color: #000000; font-family: 'Times New Roman', serif; font-kerning: none; font-variant-ligatures: none; }\n\
 .page-box { background: #FFFFFF; color: #000000; box-sizing: border-box; }\n\
-p { margin: 0; padding: 0; overflow-wrap: break-word; }\n\
+p { margin: 0; padding: 0; }\n\
 p.docx-auto-lh > span { line-height: calc(1lh * var(--docx-auto-line-spacing)); position: relative; top: min(0px, calc(1lh * (1 / var(--docx-auto-line-spacing) - 1) / 2)); }\n\
 table { border-collapse: collapse; }\n\
 img { display: inline-block; vertical-align: baseline; }\n\
 div.page-break { height: 0; margin: 0; padding: 0; }\n\
 .page-footnotes { font-size: 9pt; line-height: 1.2; }\n\
 .footnote-item p { margin: 0; }\n\
+.footnote-number, .endnote-number { vertical-align: super; font-size: 0.7em; line-height: 0; }\n\
 .footnote-separator-line hr { width: 144pt; margin: 4pt 0 2pt 0; border: none; border-top: 0.75pt solid #000000; }\n\
 section.endnotes hr { width: 144pt; margin: 12pt 0 4pt 0; border: none; border-top: 0.75pt solid #000000; }\n\
 section.endnotes ol { margin: 0; padding-left: 18pt; }\n\
 section.endnotes li p { margin: 0; }\n\
 .docx-textbox { display: block; }\n\
 .docx-math { font-style: italic; }\n\
+.docx-math-block { display: block; text-align: center; margin: 4pt 0; }\n\
+.docx-math-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; font-size: 0.85em; line-height: 1.05; margin: 0 1pt; }\n\
+.docx-math-num { border-bottom: 0.75pt solid currentColor; padding: 0 2pt 1pt 2pt; }\n\
+.docx-math-den { padding: 1pt 2pt 0 2pt; }\n\
 ";
 
 pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
@@ -619,7 +832,12 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
         return Err("word/document.xml has no w:body".to_string());
     };
 
-    let (compat_mode, even_and_odd) = read_settings(&pkg, &main_part);
+    let settings = read_settings(&pkg, &main_part);
+    let compat_mode = settings.compat;
+    let even_and_odd = settings.even_odd;
+    let fn_fmt = settings.fn_fmt;
+    let en_fmt = settings.en_fmt;
+    let default_tab_stop_pt = settings.default_tab_stop_pt;
     let styles = RenderStyles::from_package(&pkg, &main_part);
     let mut numbering = NumberingState::from_package(&pkg, &main_part);
     let numbering_template = numbering.clone_definitions();
@@ -706,6 +924,8 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
     let notes = NoteDisplayMaps {
         footnotes: &fn_display,
         endnotes: &en_display,
+        footnote_fmt: &fn_fmt,
+        endnote_fmt: &en_fmt,
     };
 
     // Emit #pagination-hf-registry honoring titlePg, evenAndOddHeaders, and cross-section inheritance.
@@ -743,11 +963,19 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
                         part_path: path,
                         content_width_pt: cw,
                         notes,
+                        default_tab_stop_pt,
                         section_idx: idx,
                         hf_type: slot,
                     },
                     &mut hf_registry_html,
                 );
+            } else if matches!(
+                slot,
+                "header-first" | "footer-first" | "header-even" | "footer-even"
+            ) {
+                hf_registry_html.push_str(&format!(
+                    r#"<div data-section="{idx}" data-hf-type="{slot}"></div>"#
+                ));
             }
         }
     }
@@ -773,6 +1001,7 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
                 sections.first().map_or(468.0, |s| s.geom.content_width_pt()),
                 render_isolated_block,
             );
+            fn_ctx.default_tab_stop_pt = default_tab_stop_pt;
             let mut fn_items: Vec<(usize, &String)> =
                 fn_display.iter().map(|(id, &d)| (d, id)).collect();
             fn_items.sort_by_key(|(d, _)| *d);
@@ -784,16 +1013,25 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
                 else {
                     continue;
                 };
+                let label = format_num(disp as i64, &fn_fmt);
                 body_html.push_str(r#"<div data-footnote-id=""#);
                 esc_attr(id, &mut body_html);
-                body_html.push_str(&format!(r#"" data-display-number="{disp}" class="footnote-item">"#));
+                body_html.push_str(r#"" data-display-number=""#);
+                esc_attr(&label, &mut body_html);
+                body_html.push_str(r#"" class="footnote-item"><span class="footnote-content">"#);
                 let mut fn_num = numbering_template.clone_definitions();
                 let mut blocks = Vec::new();
                 collect_body_blocks(fn_el, &mut blocks);
-                for blk in blocks {
-                    render_block_with_numbering(&mut fn_ctx, &mut fn_num, blk, None, false, &mut body_html);
+                fn_ctx.active_note_marker = Some(("footnote", label.clone(), false));
+                let wrote_p = blocks.iter().any(|b| b.local() == "p");
+                render_block_list(&mut fn_ctx, &mut fn_num, &blocks, &[], None, false, &mut body_html);
+                if !wrote_p {
+                    body_html.push_str("<p>");
+                    body_html.push_str(&format_note_marker_html("footnote", &label, None));
+                    body_html.push_str("</p>");
                 }
-                body_html.push_str("</div>");
+                fn_ctx.active_note_marker = None;
+                body_html.push_str("</span></div>");
             }
             body_html.push_str("</div>");
         }
@@ -813,12 +1051,17 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
             sec.geom.content_width_pt(),
             render_isolated_block,
         );
+        ctx.default_tab_stop_pt = default_tab_stop_pt;
         ctx.anchor_scope = Some(format!("body-s{idx}"));
-        let last_blk_idx = sec.blocks.len().saturating_sub(1);
-        for (bi, blk) in sec.blocks.iter().enumerate() {
-            let is_sec_mark = idx < last_sec_idx && bi == last_blk_idx && blk.local() == "p";
-            render_block_with_numbering(&mut ctx, &mut numbering, blk, None, is_sec_mark, &mut body_html);
-        }
+        render_block_list(
+            &mut ctx,
+            &mut numbering,
+            &sec.blocks,
+            &[],
+            None,
+            idx < last_sec_idx,
+            &mut body_html,
+        );
 
         // Emit endnotes at the end of the final section in measureSafeEndnoteBlocks-compatible shape.
         if idx == last_sec_idx {
@@ -834,10 +1077,18 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
                         sec.geom.content_width_pt(),
                         render_isolated_block,
                     );
+                    en_ctx.default_tab_stop_pt = default_tab_stop_pt;
                     let mut items: Vec<(usize, &String)> =
                         en_display.iter().map(|(id, &d)| (d, id)).collect();
                     items.sort_by_key(|(d, _)| *d);
-                    body_html.push_str(r#"<section class="endnotes"><hr /><ol>"#);
+                    let ol_type = match en_fmt.as_str() {
+                        "lowerRoman" => "lower-roman",
+                        "upperRoman" => "upper-roman",
+                        "lowerLetter" => "lower-alpha",
+                        "upperLetter" => "upper-alpha",
+                        _ => "decimal",
+                    };
+                    body_html.push_str(&format!(r#"<section class="endnotes"><hr /><ol style="list-style-type: {ol_type};">"#));
                     for (disp, id) in items {
                         let Some(en_el) = ed
                             .root
@@ -846,20 +1097,26 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
                         else {
                             continue;
                         };
-                        body_html.push_str(&format!(r#"<li data-endnote-number="{disp}">"#));
+                        let label = format_num(disp as i64, &en_fmt);
+                        body_html.push_str(r#"<li id="en-"#);
+                        esc_attr(id, &mut body_html);
+                        body_html.push_str(&format!(r#"" value="{disp}" data-endnote-number=""#));
+                        esc_attr(&label, &mut body_html);
+                        body_html.push_str(r#"">"#);
                         let mut en_num = numbering_template.clone_definitions();
                         let mut blocks = Vec::new();
                         collect_body_blocks(en_el, &mut blocks);
-                        let mut wrote_p = false;
-                        for blk in blocks {
-                            if blk.local() == "p" {
-                                render_paragraph(&mut en_ctx, &mut en_num, blk, None, false, &mut body_html);
-                                wrote_p = true;
-                            }
+                        let p_blocks: Vec<&XmlElement> =
+                            blocks.into_iter().filter(|b| b.local() == "p").collect();
+                        en_ctx.active_note_marker = Some(("endnote", label.clone(), false));
+                        if p_blocks.is_empty() {
+                            body_html.push_str("<p>");
+                            body_html.push_str(&format_note_marker_html("endnote", &label, None));
+                            body_html.push_str("</p>");
+                        } else {
+                            render_block_list(&mut en_ctx, &mut en_num, &p_blocks, &[], None, false, &mut body_html);
                         }
-                        if !wrote_p {
-                            body_html.push_str("<p></p>");
-                        }
+                        en_ctx.active_note_marker = None;
                         body_html.push_str("</li>");
                     }
                     body_html.push_str("</ol></section>");

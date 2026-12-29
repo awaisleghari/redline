@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { coverLines } from '../../src/producer/cover-page';
+import { readOriginal } from '../../src/producer/original-reader';
 import { convertPart, DEFAULT_STYLE_OPTIONS } from '../../src/producer/static-redline';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -402,5 +403,37 @@ describe('cover page', () => {
       'Moves: 1',
       'Formatting changes: 4',
     ]);
+  });
+});
+
+describe('original-reader numbering', () => {
+  it('inherits numId and ilvl separately across styles and formats cross-level none as empty string', () => {
+    const stylesXml =
+      `<w:styles ${NS}>` +
+      `<w:style w:type="paragraph" w:styleId="ClauseL1"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>` +
+      `<w:style w:type="paragraph" w:styleId="ClauseL2"><w:basedOn w:val="ClauseL1"/><w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr></w:style>` +
+      `</w:styles>`;
+    const numberingXml =
+      `<w:numbering ${NS}>` +
+      `<w:abstractNum w:abstractNumId="1">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:abstractNum w:abstractNumId="2">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="none"/><w:lvlText w:val="%2"/></w:lvl>` +
+      `<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%3%2."/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>` +
+      `<w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>` +
+      `</w:numbering>`;
+    const docXml = doc(
+      `<w:p><w:pPr><w:pStyle w:val="ClauseL1"/></w:pPr><w:r><w:t>Top</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="ClauseL2"/></w:pPr><w:r><w:t>Sub</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="ClauseL1"/><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr><w:r><w:t>DirectSub</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>CrossNone</w:t></w:r></w:p>`,
+    );
+    const info = readOriginal([{ xml: docXml, isMain: true }], stylesXml, numberingXml);
+    expect(info.bodyNumbers).toEqual(['1.', '1.1', '1.2', '1.']);
   });
 });

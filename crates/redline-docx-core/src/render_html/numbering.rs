@@ -1,7 +1,7 @@
 //! Automatic clause numbering state machine for the Rust DOCX->HTML renderer.
 
 use crate::package::{resolve_target, DocxPackage};
-use crate::render_html::styles::parse_twips_pt;
+use crate::render_html::styles::{apply_tabs_xml, parse_twips_pt, TabStop};
 use crate::xml_tree::XmlElement;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,6 +15,8 @@ pub struct ListLevel {
     pub suff: String,
     pub indent_left_pt: Option<f64>,
     pub indent_hanging_pt: Option<f64>,
+    pub indent_first_pt: Option<f64>,
+    pub tab_stops: Vec<TabStop>,
     pub rpr: Option<XmlElement>,
 }
 
@@ -29,6 +31,8 @@ impl Default for ListLevel {
             suff: "tab".to_string(),
             indent_left_pt: None,
             indent_hanging_pt: None,
+            indent_first_pt: None,
+            tab_stops: Vec::new(),
             rpr: None,
         }
     }
@@ -64,16 +68,24 @@ fn read_level(lvl: &XmlElement, base: Option<&ListLevel>) -> ListLevel {
     if let Some(v) = lvl.first_child("suff").and_then(|x| x.get_w_attr("val")) {
         out.suff = v.to_string();
     }
-    if let Some(ind) = lvl.first_child("pPr").and_then(|p| p.first_child("ind")) {
-        if let Some(l) = ind
-            .get_w_attr("left")
-            .or_else(|| ind.get_w_attr("start"))
-            .and_then(parse_twips_pt)
-        {
-            out.indent_left_pt = Some(l);
+    if let Some(ppr) = lvl.first_child("pPr") {
+        if let Some(ind) = ppr.first_child("ind") {
+            if let Some(l) = ind
+                .get_w_attr("left")
+                .or_else(|| ind.get_w_attr("start"))
+                .and_then(parse_twips_pt)
+            {
+                out.indent_left_pt = Some(l);
+            }
+            if let Some(h) = ind.get_w_attr("hanging").and_then(parse_twips_pt) {
+                out.indent_hanging_pt = Some(h);
+                out.indent_first_pt = Some(-h);
+            } else if let Some(fl) = ind.get_w_attr("firstLine").and_then(parse_twips_pt) {
+                out.indent_first_pt = Some(fl);
+            }
         }
-        if let Some(h) = ind.get_w_attr("hanging").and_then(parse_twips_pt) {
-            out.indent_hanging_pt = Some(h);
+        if let Some(tabs) = ppr.first_child("tabs") {
+            apply_tabs_xml(&mut out.tab_stops, tabs);
         }
     }
     if let Some(rpr) = lvl.first_child("rPr") {
@@ -125,7 +137,7 @@ fn format_roman(mut n: i64, upper: bool) -> String {
     }
 }
 
-fn format_num(n: i64, fmt: &str) -> String {
+pub fn format_num(n: i64, fmt: &str) -> String {
     match fmt {
         "decimal" => n.to_string(),
         "decimalZero" => {
@@ -175,6 +187,8 @@ pub struct MarkerResult {
     pub suff: String,
     pub indent_left_pt: Option<f64>,
     pub indent_hanging_pt: Option<f64>,
+    pub indent_first_pt: Option<f64>,
+    pub tab_stops: Vec<TabStop>,
     pub rpr: Option<XmlElement>,
 }
 
@@ -204,11 +218,23 @@ impl NumberingState {
             return state;
         };
         let mut defs: BTreeMap<String, BTreeMap<i64, ListLevel>> = BTreeMap::new();
+        let mut style_link_to_abs: BTreeMap<String, String> = BTreeMap::new();
+        let mut num_style_link: BTreeMap<String, String> = BTreeMap::new();
         for node in doc.root.child_elements() {
             if node.local() != "abstractNum" {
                 continue;
             }
             let aid = node.get_w_attr("abstractNumId").unwrap_or("").to_string();
+            if let Some(sl) = node.first_child("styleLink").and_then(|x| x.get_w_attr("val")) {
+                if !sl.is_empty() {
+                    style_link_to_abs.insert(sl.to_string(), aid.clone());
+                }
+            }
+            if let Some(nsl) = node.first_child("numStyleLink").and_then(|x| x.get_w_attr("val")) {
+                if !nsl.is_empty() {
+                    num_style_link.insert(aid.clone(), nsl.to_string());
+                }
+            }
             let mut levels = BTreeMap::new();
             for lvl in node.child_elements() {
                 if lvl.local() != "lvl" {
@@ -222,16 +248,79 @@ impl NumberingState {
             }
             defs.insert(aid, levels);
         }
+
+        // Map numbering styleId -> numId from styles.xml as a fallback for numStyleLink.
+        let mut style_to_num: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(srel) = pkg.relationships_of_type(main_part, "styles").into_iter().next() {
+            let spath = resolve_target(main_part, &srel.target);
+            if let Ok(sdoc) = pkg.parse_xml(&spath) {
+                for st in sdoc.root.child_elements() {
+                    if st.local() == "style" && st.get_w_attr("type") == Some("numbering") {
+                        if let Some(sid) = st.get_w_attr("styleId") {
+                            if let Some(nid) = st
+                                .first_child("pPr")
+                                .and_then(|p| p.first_child("numPr"))
+                                .and_then(|np| np.first_child("numId"))
+                                .and_then(|x| x.get_w_attr("val"))
+                            {
+                                style_to_num.insert(sid.to_string(), nid.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut num_to_abs: BTreeMap<String, String> = BTreeMap::new();
+        for node in doc.root.child_elements() {
+            if node.local() == "num" {
+                let nid = node.get_w_attr("numId").unwrap_or("");
+                let aid = node
+                    .first_child("abstractNumId")
+                    .and_then(|x| x.get_w_attr("val"))
+                    .unwrap_or("");
+                if !nid.is_empty() && !aid.is_empty() {
+                    num_to_abs.insert(nid.to_string(), aid.to_string());
+                }
+            }
+        }
+
+        let resolve_abs = |start: &str| -> String {
+            let mut cur = start.to_string();
+            for _ in 0..8 {
+                let Some(link_style) = num_style_link.get(&cur) else {
+                    break;
+                };
+                if let Some(target_abs) = style_link_to_abs.get(link_style) {
+                    if target_abs == &cur {
+                        break;
+                    }
+                    cur = target_abs.clone();
+                } else if let Some(target_nid) = style_to_num.get(link_style) {
+                    if let Some(target_abs) = num_to_abs.get(target_nid) {
+                        if target_abs == &cur {
+                            break;
+                        }
+                        cur = target_abs.clone();
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            cur
+        };
+
         for node in doc.root.child_elements() {
             if node.local() != "num" {
                 continue;
             }
             let nid = node.get_w_attr("numId").unwrap_or("").to_string();
-            let def = node
+            let raw_def = node
                 .first_child("abstractNumId")
                 .and_then(|x| x.get_w_attr("val"))
-                .unwrap_or("")
-                .to_string();
+                .unwrap_or("");
+            let def = resolve_abs(raw_def);
             let mut levels = defs.get(&def).cloned().unwrap_or_default();
             let mut restarts = BTreeMap::new();
             for ov in node.child_elements() {
@@ -321,6 +410,8 @@ impl NumberingState {
                 suff: level.suff.clone(),
                 indent_left_pt: level.indent_left_pt,
                 indent_hanging_pt: level.indent_hanging_pt,
+                indent_first_pt: level.indent_first_pt,
+                tab_stops: level.tab_stops.clone(),
                 rpr: level.rpr.clone(),
             });
         }
@@ -359,6 +450,8 @@ impl NumberingState {
             suff: level.suff.clone(),
             indent_left_pt: level.indent_left_pt,
             indent_hanging_pt: level.indent_hanging_pt,
+            indent_first_pt: level.indent_first_pt,
+            tab_stops: level.tab_stops.clone(),
             rpr: level.rpr.clone(),
         })
     }

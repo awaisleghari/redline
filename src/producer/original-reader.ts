@@ -170,12 +170,43 @@ export class StyleSheet {
     return { color, strike: (bits & BIT.strike!) !== 0, doubleUnderline, hidden: (bits & BIT.vanish!) !== 0 };
   }
 
-  /** A paragraph's numbering: its own, or its style's. */
+  /** A paragraph's numbering: numId and ilvl inherited separately across direct properties and style chain. */
   numPr(paragraph: El): El | undefined {
     const pPr = kid(paragraph, 'pPr');
     const own = kid(pPr, 'numPr');
-    if (own) return own;
-    return this.lineage(valOf(pPr, 'pStyle') ?? this.defaultParagraph).find((s) => s.numPr)?.numPr;
+    const candidates: El[] = [];
+    if (own) candidates.push(own);
+    for (const s of this.lineage(valOf(pPr, 'pStyle') ?? this.defaultParagraph)) {
+      if (s.numPr) candidates.push(s.numPr);
+    }
+    let numIdEl: El | undefined;
+    let ilvlEl: El | undefined;
+    let numIdFrom: El | undefined;
+    let ilvlFrom: El | undefined;
+    for (const np of candidates) {
+      if (!numIdEl) {
+        const el = kid(np, 'numId');
+        if (el) {
+          numIdEl = el;
+          numIdFrom = np;
+        }
+      }
+      if (!ilvlEl) {
+        const el = kid(np, 'ilvl');
+        if (el) {
+          ilvlEl = el;
+          ilvlFrom = np;
+        }
+      }
+      if (numIdEl && ilvlEl) break;
+    }
+    if (!numIdEl) return own ?? undefined;
+    if (numIdFrom === ilvlFrom || !ilvlEl) return numIdFrom;
+    const doc = numIdEl.ownerDocument!;
+    const merged = doc.createElementNS(W, 'w:numPr');
+    merged.appendChild(ilvlEl.cloneNode(true));
+    merged.appendChild(numIdEl.cloneNode(true));
+    return merged;
   }
 }
 
@@ -299,6 +330,7 @@ function render(n: number, format: string): string | null {
   if (format === 'upperLetter') return alpha(65);
   if (format === 'lowerRoman') return roman();
   if (format === 'upperRoman') return roman().toUpperCase();
+  if (format === 'none') return '';
   return null;
 }
 

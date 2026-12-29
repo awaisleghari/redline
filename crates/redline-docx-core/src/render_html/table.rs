@@ -79,6 +79,7 @@ pub fn emit_table(
         &mut RenderCtx<'_>,
         &mut NumberingState,
         &XmlElement,
+        &[XmlElement],
         Option<&RunStyle>,
         &mut String,
     ),
@@ -91,6 +92,7 @@ pub fn emit_table(
 
     let mut borders = tbl_style.borders.clone();
     let mut cell_margins = tbl_style.cell_margins.clone();
+    let mut tbl_ind_pt = tbl_style.tbl_ind_pt;
     let mut align = "left";
     let mut bidi = false;
     let mut tbl_width_pt: Option<f64> = None;
@@ -102,6 +104,14 @@ pub fn emit_table(
         }
         if let Some(m) = tp.first_child("tblCellMar") {
             cell_margins.merge_from(m);
+        }
+        if let Some(ind) = tp.first_child("tblInd") {
+            let ty = ind.get_w_attr("type").unwrap_or("dxa");
+            if ty == "dxa" || ty.is_empty() {
+                if let Some(pt) = ind.get_w_attr("w").and_then(parse_twips_pt) {
+                    tbl_ind_pt = Some(pt);
+                }
+            }
         }
         if let Some(jc) = tp.first_child("jc").and_then(|x| x.get_w_attr("val")) {
             align = match jc {
@@ -198,29 +208,34 @@ pub fn emit_table(
     }
 
     // Two-pass rowspan calculation for vMerge="restart" followed by empty vMerge="continue".
-    // Never silently drop a continue cell that holds visible text (e.g. "¶ table row added").
+    // Only cells explicitly covered by a restart rowspan are marked covered; uncovered
+    // continue cells (broken by text or mismatched gridSpan) are emitted as normal cells.
     let mut rowspans: Vec<Vec<usize>> = parsed_rows
         .iter()
         .map(|r| vec![1; r.len()])
         .collect();
-    let mut unmerge_coords: Vec<(usize, usize)> = Vec::new();
+    let mut covered: Vec<Vec<bool>> = parsed_rows
+        .iter()
+        .map(|r| vec![false; r.len()])
+        .collect();
     for ri in 0..parsed_rows.len() {
         for ci in 0..parsed_rows[ri].len() {
-            if parsed_rows[ri][ci].v_merge == VMergeState::Restart {
+            if parsed_rows[ri][ci].v_merge == VMergeState::Restart && !covered[ri][ci] {
                 let target_col = parsed_rows[ri][ci].col_start;
                 let target_span = parsed_rows[ri][ci].col_span;
                 let mut span = 1usize;
                 for (r2, row_cells) in parsed_rows.iter().enumerate().skip(ri + 1) {
-                    let cont = row_cells.iter().enumerate().find(|(_, c)| {
-                        c.col_start == target_col
+                    let cont = row_cells.iter().enumerate().find(|(c2, c)| {
+                        !covered[r2][*c2]
+                            && c.col_start == target_col
                             && c.col_span == target_span
                             && c.v_merge == VMergeState::Continue
                     });
                     if let Some((c2, cell)) = cont {
                         if !cell.tc.word_text().trim().is_empty() {
-                            unmerge_coords.push((r2, c2));
                             break;
                         }
+                        covered[r2][c2] = true;
                         span += 1;
                     } else {
                         break;
@@ -229,9 +244,6 @@ pub fn emit_table(
                 rowspans[ri][ci] = span;
             }
         }
-    }
-    for (r, c) in unmerge_coords {
-        parsed_rows[r][c].v_merge = VMergeState::None;
     }
 
     // Scale grid widths if they exceed content width slightly? Keep Word's widths so PaginationEngine fits tables faithfully.
@@ -243,6 +255,13 @@ pub fn emit_table(
     let sum_cols: f64 = grid_cols_pt.iter().sum();
     if let Some(tw) = tbl_width_pt.or(if sum_cols > 0.0 { Some(sum_cols) } else { None }) {
         tbl_decls.push(format!("width: {}pt", fmt_pt(tw)));
+    }
+    if align == "left" {
+        if let Some(ind) = tbl_ind_pt {
+            if ind.abs() > 0.05 {
+                tbl_decls.push(format!("margin-left: {}pt", fmt_pt(ind)));
+            }
+        }
     }
     if let Some(b) = &borders.top {
         tbl_decls.push(format!("border-top: {}", b.to_css()));
@@ -313,12 +332,19 @@ pub fn emit_table(
         out.push('>');
 
         let use_first_row_style = tbl_look_first_row && ri == 0;
-        let first_row_rstyle = if use_first_row_style {
-            tbl_style.first_row_rpr.as_ref().map(|rpr| {
-                let mut rs = RunStyle::default();
+        let cell_rstyle = if !tbl_style.rpr_chain.is_empty()
+            || (use_first_row_style && tbl_style.first_row_rpr.is_some())
+        {
+            let mut rs = RunStyle::default();
+            for rpr in &tbl_style.rpr_chain {
                 rs.apply_rpr(rpr, &ctx.styles.theme);
-                rs
-            })
+            }
+            if use_first_row_style {
+                if let Some(rpr) = &tbl_style.first_row_rpr {
+                    rs.apply_rpr(rpr, &ctx.styles.theme);
+                }
+            }
+            Some(rs)
         } else {
             None
         };
@@ -330,7 +356,7 @@ pub fn emit_table(
 
         let row_cells = &parsed_rows[ri];
         for (ci, cell) in row_cells.iter().enumerate() {
-            if cell.v_merge == VMergeState::Continue {
+            if covered[ri][ci] {
                 continue;
             }
             let tc_pr = cell.tc.first_child("tcPr");
@@ -437,7 +463,16 @@ pub fn emit_table(
             out.push_str(r#" class=""#);
             out.push_str(&td_cls);
             out.push_str(r#"">"#);
-            emit_cell_content(ctx, numbering, cell.tc, first_row_rstyle.as_ref(), out);
+            let saved_cw = ctx.content_width_pt;
+            let cell_outer_w: f64 = (cell.col_start..cell.col_start + cell.col_span)
+                .filter_map(|k| grid_cols_pt.get(k).copied())
+                .sum();
+            if cell_outer_w > 0.0 {
+                let h_pad = cm.left.unwrap_or(5.4) + cm.right.unwrap_or(5.4);
+                ctx.content_width_pt = (cell_outer_w - h_pad).max(36.0);
+            }
+            emit_cell_content(ctx, numbering, cell.tc, &tbl_style.ppr_chain, cell_rstyle.as_ref(), out);
+            ctx.content_width_pt = saved_cw;
             out.push_str("</td>");
         }
         if grid_after > 0 {

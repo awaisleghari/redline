@@ -77,6 +77,8 @@ export interface Para {
   links?: LinkSpan[];
   /** In a static redline: true when this paragraph belongs to the cover page rather than the document. */
   cover?: boolean;
+  /** True when the paragraph mark's own resolved rPr carries w:vanish (hidden text). */
+  markHidden?: boolean;
   /**
    * In a static redline: the places in `text` (each the index of the character that follows) where a paragraph
    * break that a note stands for is joined in this reading. Ordinary spaces at exactly such a place are not
@@ -1064,6 +1066,7 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
   }
   const text = inlineText(paragraph, context);
   const markProperties = properties && child(properties, W, 'rPr');
+  const markHidden = (styles.formatOf(markProperties, context.paragraphStyle) & FORMAT.hidden) !== 0;
   // In a static redline a paragraph mark that came or went says so by its formatting, or (where the change is of
   // paragraph marks alone) is left plain and has a note in words say so.
   const formatKind = markup !== 'static' ? undefined : staticKindOf(markProperties, context.source.colours);
@@ -1103,6 +1106,7 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
   if (markRemoved) return; // this paragraph joins the next one in this view
   closeParagraph(context, number, removed, listed, numbering.bulletOf(numPr), markKind);
   const closed = context.paragraphs[context.paragraphs.length - 1]!;
+  if (markHidden) closed.markHidden = true;
   if (styles.hasLeaderTab(properties)) closed.leader = true;
   if (markup === 'static' && context.view === 'all' && ownStyle && (attribute(ownStyle, W, 'val') ?? '').startsWith(STATIC_STYLE.coverPrefix)) closed.cover = true;
   const section = properties && child(properties, W, 'sectPr');

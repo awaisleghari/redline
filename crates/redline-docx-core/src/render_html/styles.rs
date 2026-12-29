@@ -170,6 +170,8 @@ pub struct Theme {
     colors: BTreeMap<String, String>,
     major_font: Option<String>,
     minor_font: Option<String>,
+    major_bidi_font: Option<String>,
+    minor_bidi_font: Option<String>,
 }
 
 impl Theme {
@@ -203,11 +205,21 @@ impl Theme {
                             t.major_font = Some(lat.to_string());
                         }
                     }
+                    if let Some(cs) = el.first_child("cs").and_then(|x| x.get_attr("typeface")) {
+                        if !cs.is_empty() {
+                            t.major_bidi_font = Some(cs.to_string());
+                        }
+                    }
                 }
                 "minorFont" => {
                     if let Some(lat) = el.first_child("latin").and_then(|x| x.get_attr("typeface")) {
                         if !lat.is_empty() {
                             t.minor_font = Some(lat.to_string());
+                        }
+                    }
+                    if let Some(cs) = el.first_child("cs").and_then(|x| x.get_attr("typeface")) {
+                        if !cs.is_empty() {
+                            t.minor_bidi_font = Some(cs.to_string());
                         }
                     }
                 }
@@ -234,12 +246,12 @@ impl Theme {
     }
 
     pub fn resolve_font(&self, theme_ref: &str) -> Option<&str> {
-        if theme_ref.starts_with("major") {
-            self.major_font.as_deref()
-        } else if theme_ref.starts_with("minor") {
-            self.minor_font.as_deref()
-        } else {
-            None
+        match theme_ref {
+            "majorBidi" => self.major_bidi_font.as_deref().or(self.major_font.as_deref()),
+            "minorBidi" => self.minor_bidi_font.as_deref().or(self.minor_font.as_deref()),
+            r if r.starts_with("major") => self.major_font.as_deref(),
+            r if r.starts_with("minor") => self.minor_font.as_deref(),
+            _ => None,
         }
     }
 }
@@ -367,6 +379,7 @@ pub struct RunStyle {
     pub color: Option<String>,
     pub bg_color: Option<String>,
     pub font_family: Option<String>,
+    pub cs_font_family: Option<String>,
     pub font_size_pt: Option<f64>,
     pub vert_align: Option<String>,
     pub spacing_pt: Option<f64>,
@@ -375,6 +388,17 @@ pub struct RunStyle {
 }
 
 impl RunStyle {
+    pub fn effective_font(&self) -> &str {
+        if self.rtl == Some(true) {
+            self.cs_font_family
+                .as_deref()
+                .or(self.font_family.as_deref())
+                .unwrap_or("Times New Roman")
+        } else {
+            self.font_family.as_deref().unwrap_or("Times New Roman")
+        }
+    }
+
     pub fn apply_rpr(&mut self, rpr: &XmlElement, theme: &Theme) {
         for c in rpr.child_elements() {
             match c.local() {
@@ -434,16 +458,26 @@ impl RunStyle {
                     }
                 }
                 "rFonts" => {
-                    let chosen = c
-                        .get_w_attr("ascii")
-                        .or_else(|| c.get_w_attr("hAnsi"))
-                        .or_else(|| c.get_w_attr("cs"))
-                        .or_else(|| c.get_w_attr("asciiTheme").and_then(|t| theme.resolve_font(t)))
-                        .or_else(|| c.get_w_attr("hAnsiTheme").and_then(|t| theme.resolve_font(t)));
-                    if let Some(f) = chosen {
+                    let latin = c
+                        .get_w_attr("asciiTheme")
+                        .and_then(|t| theme.resolve_font(t))
+                        .or_else(|| c.get_w_attr("hAnsiTheme").and_then(|t| theme.resolve_font(t)))
+                        .or_else(|| c.get_w_attr("ascii"))
+                        .or_else(|| c.get_w_attr("hAnsi"));
+                    if let Some(f) = latin {
                         let clean = sanitize_css_font(f);
                         if !clean.is_empty() {
                             self.font_family = Some(clean);
+                        }
+                    }
+                    let cs = c
+                        .get_w_attr("cstheme")
+                        .and_then(|t| theme.resolve_font(t))
+                        .or_else(|| c.get_w_attr("cs"));
+                    if let Some(f) = cs {
+                        let clean = sanitize_css_font(f);
+                        if !clean.is_empty() {
+                            self.cs_font_family = Some(clean);
                         }
                     }
                 }
@@ -480,7 +514,7 @@ impl RunStyle {
         let mut d: Vec<String> = Vec::new();
         let color = self.color.as_deref().unwrap_or("000000");
         d.push(format!("color: #{color}"));
-        let font = self.font_family.as_deref().unwrap_or("Times New Roman");
+        let font = self.effective_font();
         d.push(format!("font-family: '{font}', {}", generic_font_fallback(font)));
         let sz = self.font_size_pt.unwrap_or(10.0);
         d.push(format!("font-size: {}pt", fmt_pt(sz)));
@@ -562,12 +596,48 @@ impl RunStyle {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct TabStop {
+    pub align: String,
+    pub pos_pt: f64,
+    pub leader: Option<String>,
+}
+
+pub fn apply_tabs_xml(stops: &mut Vec<TabStop>, tabs_el: &XmlElement) {
+    for tab in tabs_el.child_elements() {
+        if tab.local() != "tab" {
+            continue;
+        }
+        let val = tab.get_w_attr("val").unwrap_or("left");
+        let Some(pos) = tab.get_w_attr("pos").and_then(parse_twips_pt) else {
+            continue;
+        };
+        if val == "clear" {
+            stops.retain(|s| (s.pos_pt - pos).abs() > 0.5);
+            continue;
+        }
+        let leader = tab
+            .get_w_attr("leader")
+            .filter(|l| *l != "none")
+            .map(String::from);
+        stops.retain(|s| (s.pos_pt - pos).abs() > 0.5);
+        stops.push(TabStop {
+            align: val.to_string(),
+            pos_pt: pos,
+            leader,
+        });
+    }
+    stops.sort_by(|a, b| a.pos_pt.partial_cmp(&b.pos_pt).unwrap_or(std::cmp::Ordering::Equal));
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ParaStyle {
     pub space_before_pt: Option<f64>,
     pub space_after_pt: Option<f64>,
     pub line_height_css: Option<String>,
+    pub min_line_height_pt: Option<f64>,
     pub auto_line_spacing: Option<f64>,
+    pub contextual_spacing: Option<bool>,
     pub indent_left_pt: Option<f64>,
     pub indent_right_pt: Option<f64>,
     pub indent_first_pt: Option<f64>,
@@ -581,7 +651,7 @@ pub struct ParaStyle {
     pub bidi: Option<bool>,
     pub num_id: Option<String>,
     pub ilvl: Option<i64>,
-    pub tab_stops_pt: Vec<(String, f64, Option<String>)>,
+    pub tab_stops: Vec<TabStop>,
 }
 
 impl ParaStyle {
@@ -601,21 +671,25 @@ impl ParaStyle {
                             match rule {
                                 "exact" => {
                                     self.auto_line_spacing = None;
+                                    self.min_line_height_pt = None;
                                     self.line_height_css = Some(format!("{}pt", fmt_pt((line_v / 20.0).max(1.0))));
                                 }
                                 "atLeast" => {
                                     self.auto_line_spacing = None;
-                                    self.line_height_css = Some(format!("{}pt", fmt_pt((line_v / 20.0).max(1.0))));
+                                    self.line_height_css = None;
+                                    self.min_line_height_pt = Some((line_v / 20.0).max(1.0));
                                 }
                                 _ => {
                                     let mult = (line_v / 240.0).max(0.5);
                                     self.auto_line_spacing = Some(mult);
+                                    self.min_line_height_pt = None;
                                     self.line_height_css = Some("normal".to_string());
                                 }
                             }
                         }
                     }
                 }
+                "contextualSpacing" => self.contextual_spacing = Some(parse_bool_on(c)),
                 "ind" => {
                     if let Some(l) = c
                         .get_w_attr("left")
@@ -680,30 +754,19 @@ impl ParaStyle {
                         self.ilvl = Some(il);
                     }
                 }
-                "tabs" => {
-                    for tab in c.child_elements() {
-                        if tab.local() != "tab" {
-                            continue;
-                        }
-                        let val = tab.get_w_attr("val").unwrap_or("left");
-                        if val == "clear" {
-                            continue;
-                        }
-                        if let Some(pos) = tab.get_w_attr("pos").and_then(parse_twips_pt) {
-                            let leader = tab
-                                .get_w_attr("leader")
-                                .filter(|l| *l != "none")
-                                .map(String::from);
-                            self.tab_stops_pt.push((val.to_string(), pos, leader));
-                        }
-                    }
-                }
+                "tabs" => apply_tabs_xml(&mut self.tab_stops, c),
                 _ => {}
             }
         }
     }
 
-    pub fn to_css_decls(&self, base_run: &RunStyle, has_list_marker: bool) -> String {
+    pub fn to_css_decls(
+        &self,
+        base_run: &RunStyle,
+        has_list_marker: bool,
+        max_run_font_pt: f64,
+        break_before_column: bool,
+    ) -> String {
         let mut d: Vec<String> = Vec::new();
         let top = self.space_before_pt.unwrap_or(0.0);
         let bottom = self.space_after_pt.unwrap_or(0.0);
@@ -713,7 +776,10 @@ impl ParaStyle {
         let right = self.indent_right_pt.unwrap_or(0.0);
         d.push(format!("margin-left: {}pt", fmt_pt(left)));
         d.push(format!("margin-right: {}pt", fmt_pt(right)));
-        if let Some(fl) = self.indent_first_pt {
+        if break_before_column {
+            d.push("break-before: column".to_string());
+            d.push("text-indent: 0".to_string());
+        } else if let Some(fl) = self.indent_first_pt {
             if fl.abs() > 0.05 || has_list_marker {
                 d.push(format!("text-indent: {}pt", fmt_pt(fl)));
             }
@@ -724,10 +790,17 @@ impl ParaStyle {
         if let Some(mult) = self.auto_line_spacing {
             d.push(format!("--docx-auto-line-spacing: {mult:.2}"));
         }
-        if let Some(lh) = &self.line_height_css {
+        if let Some(min_lh) = self.min_line_height_pt {
+            d.push(format!("--docx-min-line-height: {}pt", fmt_pt(min_lh)));
+            if min_lh > max_run_font_pt * 1.15 {
+                d.push(format!("line-height: {}pt", fmt_pt(min_lh)));
+            } else {
+                d.push("line-height: normal".to_string());
+            }
+        } else if let Some(lh) = &self.line_height_css {
             d.push(format!("line-height: {lh}"));
         }
-        let font = base_run.font_family.as_deref().unwrap_or("Times New Roman");
+        let font = base_run.effective_font();
         d.push(format!("font-family: '{font}', {}", generic_font_fallback(font)));
         d.push(format!(
             "font-size: {}pt",
@@ -756,10 +829,13 @@ impl ParaStyle {
 pub struct TableStyleDef {
     pub borders: Borders,
     pub cell_margins: CellMargins,
+    pub tbl_ind_pt: Option<f64>,
     pub bg_color: Option<String>,
     pub first_row_bg: Option<String>,
     pub first_row_rpr: Option<XmlElement>,
     pub first_row_borders: Borders,
+    pub ppr_chain: Vec<XmlElement>,
+    pub rpr_chain: Vec<XmlElement>,
 }
 
 #[derive(Debug, Clone)]
@@ -829,6 +905,14 @@ impl RenderStyles {
                 }
                 if let Some(m) = tp.first_child("tblCellMar") {
                     tbl_style.cell_margins.merge_from(m);
+                }
+                if let Some(ind) = tp.first_child("tblInd") {
+                    let ty = ind.get_w_attr("type").unwrap_or("dxa");
+                    if ty == "dxa" || ty.is_empty() {
+                        if let Some(pt) = ind.get_w_attr("w").and_then(parse_twips_pt) {
+                            tbl_style.tbl_ind_pt = Some(pt);
+                        }
+                    }
                 }
             }
             if let Some(tcp) = st.first_child("tcPr") {
@@ -900,17 +984,23 @@ impl RenderStyles {
         chain
     }
 
-    pub fn resolve_para(
-        &self,
-        ppr: Option<&XmlElement>,
-        table_rpr: Option<&RunStyle>,
-    ) -> (Option<String>, ParaStyle, RunStyle) {
-        let style_id = ppr
-            .and_then(|x| x.first_child("pStyle"))
+    pub fn effective_style_id(&self, ppr: Option<&XmlElement>) -> Option<String> {
+        ppr.and_then(|x| x.first_child("pStyle"))
             .and_then(|x| x.get_w_attr("val"))
             .map(String::from)
-            .or_else(|| self.default_para_style.clone());
+            .or_else(|| self.default_para_style.clone())
+    }
 
+    /// Resolve paragraph style and mark run style BEFORE applying list-level indents, returning:
+    /// `(style_id, ps_without_direct_ppr, ps_with_direct_ppr, mark_rs, style_override_mask)`.
+    /// `style_override_mask` is `(has_left_after_num, has_first_after_num)` for style-based numbering.
+    pub fn resolve_para_base(
+        &self,
+        ppr: Option<&XmlElement>,
+        table_ppr: &[XmlElement],
+        table_rpr: Option<&RunStyle>,
+    ) -> (Option<String>, ParaStyle, RunStyle, (bool, bool)) {
+        let style_id = self.effective_style_id(ppr);
         let mut ps = ParaStyle::default();
         let mut rs = RunStyle::default();
         if let Some(dp) = &self.default_ppr {
@@ -918,6 +1008,9 @@ impl RenderStyles {
         }
         if let Some(dr) = &self.default_rpr {
             rs.apply_rpr(dr, &self.theme);
+        }
+        for tp in table_ppr {
+            ps.apply_ppr(tp, &self.theme);
         }
         if let Some(tr) = table_rpr {
             if tr.bold == Some(true) {
@@ -929,10 +1022,36 @@ impl RenderStyles {
             if let Some(c) = &tr.color {
                 rs.color = Some(c.clone());
             }
+            if let Some(sz) = tr.font_size_pt {
+                rs.font_size_pt = Some(sz);
+            }
+            if let Some(f) = &tr.font_family {
+                rs.font_family = Some(f.clone());
+            }
         }
+        let mut num_idx: Option<usize> = None;
+        let mut last_left_idx: Option<usize> = None;
+        let mut last_first_idx: Option<usize> = None;
         if let Some(sid) = &style_id {
-            for entry in self.style_chain(sid) {
+            for (i, entry) in self.style_chain(sid).into_iter().enumerate() {
                 if let Some(ep) = &entry.ppr {
+                    if ep
+                        .first_child("numPr")
+                        .and_then(|n| n.first_child("numId"))
+                        .is_some()
+                    {
+                        num_idx = Some(i);
+                    }
+                    if let Some(ind) = ep.first_child("ind") {
+                        if ind.get_w_attr("left").is_some() || ind.get_w_attr("start").is_some() {
+                            last_left_idx = Some(i);
+                        }
+                        if ind.get_w_attr("hanging").is_some()
+                            || ind.get_w_attr("firstLine").is_some()
+                        {
+                            last_first_idx = Some(i);
+                        }
+                    }
                     ps.apply_ppr(ep, &self.theme);
                 }
                 if let Some(er) = &entry.rpr {
@@ -940,13 +1059,20 @@ impl RenderStyles {
                 }
             }
         }
+        let style_left_overrides_num = match (num_idx, last_left_idx) {
+            (Some(ni), Some(li)) => li >= ni,
+            _ => false,
+        };
+        let style_first_overrides_num = match (num_idx, last_first_idx) {
+            (Some(ni), Some(fi)) => fi >= ni,
+            _ => false,
+        };
         if let Some(dp) = ppr {
-            ps.apply_ppr(dp, &self.theme);
             if let Some(mr) = dp.first_child("rPr") {
                 rs.apply_rpr(mr, &self.theme);
             }
         }
-        (style_id, ps, rs)
+        (style_id, ps, rs, (style_left_overrides_num, style_first_overrides_num))
     }
 
     pub fn resolve_run(
@@ -994,6 +1120,12 @@ impl RenderStyles {
             }
             if let Some(c) = &tr.color {
                 rs.color = Some(c.clone());
+            }
+            if let Some(sz) = tr.font_size_pt {
+                rs.font_size_pt = Some(sz);
+            }
+            if let Some(f) = &tr.font_family {
+                rs.font_family = Some(f.clone());
             }
         }
         if let Some(sid) = style_id {
@@ -1044,6 +1176,9 @@ impl RenderStyles {
             if ts.cell_margins.left.is_some() {
                 out.cell_margins.left = ts.cell_margins.left;
             }
+            if ts.tbl_ind_pt.is_some() {
+                out.tbl_ind_pt = ts.tbl_ind_pt;
+            }
             if ts.bg_color.is_some() {
                 out.bg_color = ts.bg_color.clone();
             }
@@ -1055,6 +1190,12 @@ impl RenderStyles {
             }
             if ts.first_row_borders.bottom.is_some() {
                 out.first_row_borders.bottom = ts.first_row_borders.bottom.clone();
+            }
+            if let Some(ppr) = &entry.ppr {
+                out.ppr_chain.push(ppr.clone());
+            }
+            if let Some(rpr) = &entry.rpr {
+                out.rpr_chain.push(rpr.clone());
             }
         }
         out

@@ -1875,37 +1875,68 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
   setHidden('viewer-warning', true);
   if (result.staticRedline.file) {
     const file = result.staticRedline.file;
-    const renderAndLayout = async (engine: 'rust' | 'docxodus'): Promise<{ model: RedlineModel; pages: PagesView; passed: boolean }> => {
-      const renderedModel = buildRedline(await producer.renderHtml(file, engine));
+    const drawHtml = async (html: string): Promise<{ model: RedlineModel; pages: PagesView }> => {
+      const renderedModel = buildRedline(html);
       await new Promise((resolve) => requestAnimationFrame(resolve));
       viewer.hidden = false;
       viewer.classList.add('is-measuring');
-      let laidOut: PagesView;
       try {
-        laidOut = await layOut(doc, renderedModel);
+        const laidOut = await layOut(doc, renderedModel);
+        return { model: renderedModel, pages: laidOut };
       } finally {
         viewer.classList.remove('is-measuring');
         viewer.hidden = true;
       }
-      const report = await checker.checkViewerPages({ staticRedline: file, pages: extractViewerSnapshot(contentOf(doc)) });
-      return { model: renderedModel, pages: laidOut, passed: report.passed };
+    };
+    const safeCheckViewer = async (): Promise<{ passed: boolean; crashed: boolean }> => {
+      try {
+        const report = await checker.checkViewerPages({ staticRedline: file, pages: extractViewerSnapshot(contentOf(doc)) });
+        return { passed: report.passed, crashed: false };
+      } catch {
+        return { passed: false, crashed: true };
+      }
     };
 
-    let attempt: { model: RedlineModel; pages: PagesView; passed: boolean } | undefined;
+    let rustHtml: string | undefined;
+    let rustDrawn: { model: RedlineModel; pages: PagesView } | undefined;
+    let check: { passed: boolean; crashed: boolean } = { passed: false, crashed: false };
     let usedEngine: 'rust' | 'docxodus' = 'rust';
+    let attempt: { model: RedlineModel; pages: PagesView } | undefined;
+
     try {
-      attempt = await renderAndLayout('rust');
+      rustHtml = await producer.renderHtml(file, 'rust');
+      rustDrawn = await drawHtml(rustHtml);
+      attempt = rustDrawn;
+      check = await safeCheckViewer();
     } catch {
+      rustDrawn = undefined;
       attempt = undefined;
     }
-    if (!attempt || !attempt.passed) {
-      usedEngine = 'docxodus';
+
+    const shouldTryFallback = !attempt || (!check.passed && !check.crashed);
+    if (shouldTryFallback) {
+      let touchedDom = false;
       try {
-        const fallback = await renderAndLayout('docxodus');
-        attempt = fallback;
+        const fallbackHtml = await producer.renderHtml(file, 'docxodus');
+        touchedDom = true;
+        const fallbackDrawn = await drawHtml(fallbackHtml);
+        attempt = fallbackDrawn;
+        usedEngine = 'docxodus';
+        check = await safeCheckViewer();
       } catch {
-        // Keep Rust's laid-out pages if docxodus fallback itself errored.
-        if (attempt) usedEngine = 'rust';
+        if (rustHtml && rustDrawn) {
+          usedEngine = 'rust';
+          if (touchedDom) {
+            try {
+              attempt = await drawHtml(rustHtml);
+            } catch {
+              attempt = rustDrawn;
+            }
+          } else {
+            attempt = rustDrawn;
+          }
+          if (!check.crashed) check = { passed: false, crashed: false };
+        }
       }
     }
 
@@ -1913,8 +1944,8 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
       model = attempt.model;
       pages = attempt.pages;
       status.dataset.viewerEngine = usedEngine;
-      status.dataset.viewerChecked = attempt.passed ? 'passed' : 'warn';
-      if (!attempt.passed) {
+      status.dataset.viewerChecked = check.passed ? 'passed' : 'warn';
+      if (!check.passed) {
         element('viewer-warning-text').textContent = 'Some words or clause numbers on screen may differ from the Word file. The downloaded Word files passed every check.';
         setHidden('viewer-warning', false);
       }
