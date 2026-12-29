@@ -39,7 +39,7 @@ const named = (node: El, names: ReadonlySet<string>): boolean => node.namespaceU
 const child = (parent: El | undefined, name: string): El | undefined => (parent ? kids(parent).find((c) => is(c, name)) : undefined);
 
 /** Markers between or inside paragraphs that hold nothing a reader sees. */
-const SILENT = new Set(['bookmarkStart', 'bookmarkEnd', 'proofErr', 'permStart', 'permEnd', 'commentRangeStart', 'commentRangeEnd', 'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd']);
+const SILENT = new Set(['bookmarkStart', 'bookmarkEnd', 'proofErr', 'permStart', 'permEnd', 'commentRangeStart', 'commentRangeEnd', 'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd', 'customXmlInsRangeStart', 'customXmlInsRangeEnd', 'customXmlDelRangeStart', 'customXmlDelRangeEnd', 'customXmlMoveFromRangeStart', 'customXmlMoveFromRangeEnd', 'customXmlMoveToRangeStart', 'customXmlMoveToRangeEnd']);
 /** Inside a run: what prints nothing in the text (the rest of a run's content does). */
 const PRINTS_NOTHING = new Set(['rPr', 'lastRenderedPageBreak', 'footnoteRef', 'endnoteRef', 'annotationRef', 'commentReference', 'separator', 'continuationSeparator']);
 const TEXT = new Set(['t', 'delText', 'instrText', 'delInstrText']);
@@ -74,7 +74,7 @@ function holds(paragraph: El): Record<Reading, boolean> {
         continue;
       }
       const name = c.localName ?? '';
-      if (name === 'pPr' || SILENT.has(name)) continue;
+      if (name === 'pPr' || name === 'sdtPr' || name === 'sdtEndPr' || name === 'smartTagPr' || name === 'customXmlPr' || SILENT.has(name)) continue;
       if (OLD_ONLY.has(name)) walk(c, inOld, false);
       else if (NEW_ONLY.has(name)) walk(c, false, inNew);
       else if (name === 'r') {

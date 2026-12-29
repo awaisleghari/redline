@@ -83,20 +83,81 @@ export function acceptChangesInElement(root: El): void {
     return out;
   };
 
+  const CUSTOM_XML_RANGE = /^customXml(Ins|Del|MoveFrom|MoveTo)Range(Start|End)$/;
+  const customXmlIdOf = (el: El): string =>
+    el.getAttributeNS(W, 'id') || el.getAttributeNS(W_STRICT, 'id') || el.getAttribute('w:id') || el.getAttribute('id') || '';
+  const orphanedCustomXmlIds = new Set<string>();
+  const collectCustomXmlIds = (node: El): void => {
+    if (isWordNs(node.namespaceURI) && CUSTOM_XML_RANGE.test(node.localName!)) {
+      const id = customXmlIdOf(node);
+      if (id) orphanedCustomXmlIds.add(id);
+    }
+    for (let n = node.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 1) collectCustomXmlIds(n as El);
+    }
+  };
+
   // 1. Rows and cells: a deleted row or cell goes; an inserted one simply stays.
   for (const row of all().filter((e) => e.localName === 'tr')) {
     const trPr = children(row).find((c) => isW(c, 'trPr'));
-    if (flagOn(trPr, ['del'])) remove(row);
+    if (flagOn(trPr, ['del'])) {
+      collectCustomXmlIds(row);
+      remove(row);
+    }
   }
   for (const cell of all().filter((e) => e.localName === 'tc')) {
     const tcPr = children(cell).find((c) => isW(c, 'tcPr'));
-    if (flagOn(tcPr, ['cellDel'])) remove(cell);
+    if (flagOn(tcPr, ['cellDel'])) {
+      collectCustomXmlIds(cell);
+      remove(cell);
+    }
   }
 
-  // A table left with no row at all is gone (every one of its rows was deleted).
+  // A table left with no row at all is gone (every one of its rows was deleted),
+  // looking inside w:sdt/w:customXml wrappers (e.g. repeating sections) just like accept.rs.
+  const tblHasRow = (container: El): boolean => {
+    for (const c of children(container)) {
+      if (!isW(c)) continue;
+      if (c.localName === 'tr') return true;
+      if (c.localName === 'sdt') {
+        const sc = children(c).find((x) => isW(x, 'sdtContent'));
+        if (sc && tblHasRow(sc)) return true;
+      } else if (c.localName === 'customXml' && tblHasRow(c)) {
+        return true;
+      }
+    }
+    return false;
+  };
   for (const table of all().filter((e) => e.localName === 'tbl')) {
-    if (table.parentNode && !children(table).some((c) => isW(c, 'tr'))) remove(table);
+    if (table.parentNode && !tblHasRow(table)) {
+      collectCustomXmlIds(table);
+      remove(table);
+    }
   }
+
+  // Recursive helper: true when an element inside w:p leaves nothing once removed wrappers are dropped.
+  const leavesNothingInP = (c: El): boolean => {
+    if (!isWordNs(c.namespaceURI)) return false;
+    const n = c.localName!;
+    if (n === 'pPr' || REMOVED_WRAPPERS.has(n) || BETWEEN_PARAGRAPHS.test(n)) return true;
+    if (n === 'hyperlink' || n === 'smartTag' || n === 'customXml' || n === 'sdt') {
+      const inner = n === 'sdt' ? children(c).find((x) => isW(x, 'sdtContent')) : c;
+      if (!inner) return false;
+      let sawChild = false;
+      let sawRemoved = false;
+      for (const ch of children(inner)) {
+        if (n === 'customXml' && isW(ch, 'customXmlPr')) continue;
+        sawChild = true;
+        if (!leavesNothingInP(ch)) return false;
+        const cn = ch.localName!;
+        if (REMOVED_WRAPPERS.has(cn) || cn === 'hyperlink' || cn === 'smartTag' || cn === 'customXml' || cn === 'sdt') {
+          sawRemoved = true;
+        }
+      }
+      return sawChild && sawRemoved;
+    }
+    return false;
+  };
 
   // 2. Paragraph marks: a deleted (or moved-away) mark joins its paragraph to the next one, which keeps its own properties.
   //    Done before the deleted text is removed, last paragraph first, so that a run of deleted marks collapses correctly.
@@ -119,11 +180,13 @@ export function acceptChangesInElement(root: El): void {
       // Nothing to join it to: it is the last paragraph of a cell, a note or the text, or a table follows. If nothing of it
       // remains (everything in it is deleted or moved away), it goes whole, provided its container still ends properly:
       // a table follows it, or a paragraph stands before it.
-      const leavesNothing = (c: El): boolean => isWordNs(c.namespaceURI) && (c.localName === 'pPr' || REMOVED_WRAPPERS.has(c.localName!) || BETWEEN_PARAGRAPHS.test(c.localName!));
-      const kept = children(paragraph).some((c) => !leavesNothing(c));
+      const kept = children(paragraph).some((c) => !leavesNothingInP(c));
       let previous: Node | null = paragraph.previousSibling;
       while (previous && !(previous.nodeType === 1 && !(isW(previous) && BETWEEN_PARAGRAPHS.test((previous as El).localName!)))) previous = previous.previousSibling;
-      if (!kept && (isW(next, 'tbl') || isW(previous, 'p'))) remove(paragraph);
+      if (!kept && (isW(next, 'tbl') || isW(previous, 'p'))) {
+        collectCustomXmlIds(paragraph);
+        remove(paragraph);
+      }
       continue;
     }
     const target = next;
@@ -136,7 +199,79 @@ export function acceptChangesInElement(root: El): void {
     remove(paragraph);
   }
 
+  // 2b. Drop w:sdt / w:customXml blocks whose paragraphs are all wholly deleted/movedFrom
+  //     (e.g. a table of contents struck out and replaced) when their parent keeps other blocks.
+  const wrapperIsWhollyDeleted = (wrapper: El): boolean => {
+    const inner = wrapper.localName === 'sdt' ? children(wrapper).find((c) => isW(c, 'sdtContent')) : wrapper;
+    if (!inner) return false;
+    let sawDeletedP = false;
+    for (const c of children(inner)) {
+      if (!isW(c)) return false;
+      const n = c.localName!;
+      if (wrapper.localName === 'customXml' && n === 'customXmlPr') continue;
+      if (BETWEEN_PARAGRAPHS.test(n)) continue;
+      if (n === 'p') {
+        const pPr = children(c).find((x) => isW(x, 'pPr'));
+        const hasSect = !!pPr && children(pPr).some((x) => isW(x, 'sectPr'));
+        const markProps = pPr && children(pPr).find((x) => isW(x, 'rPr'));
+        const delMark = !!flagOn(markProps, ['del', 'moveFrom']);
+        const kept = children(c).some((x) => !leavesNothingInP(x));
+        if (!delMark || kept || hasSect) return false;
+        sawDeletedP = true;
+      } else if (n === 'sdt' || n === 'customXml') {
+        if (!wrapperIsWhollyDeleted(c)) return false;
+        sawDeletedP = true;
+      } else {
+        return false;
+      }
+    }
+    return sawDeletedP;
+  };
+  for (const wrapper of all().filter((e) => e.localName === 'sdt' || e.localName === 'customXml').reverse()) {
+    if (!wrapper.parentNode || !wrapperIsWhollyDeleted(wrapper)) continue;
+    const parent = wrapper.parentNode as El;
+    const hasSiblingBlock = children(parent).some((sib) => sib !== wrapper && isW(sib) && (sib.localName === 'p' || sib.localName === 'tbl' || ((sib.localName === 'sdt' || sib.localName === 'customXml') && !wrapperIsWhollyDeleted(sib))));
+    if (hasSiblingBlock) {
+      collectCustomXmlIds(wrapper);
+      remove(wrapper);
+    }
+  }
+
+  // Drop any orphaned customXml*RangeStart/End left outside a structurally removed element
+  // so its ID never stays stuck in activeDelIds and wipes later surviving fields.
+  if (orphanedCustomXmlIds.size > 0) {
+    for (const el of all()) {
+      if (el.parentNode && CUSTOM_XML_RANGE.test(el.localName!) && orphanedCustomXmlIds.has(customXmlIdOf(el))) {
+        remove(el);
+      }
+    }
+  }
+
   // 3. Content: deleted and moved-away content goes; inserted and moved-in content stays, unwrapped.
+  //    First record w:sdt / w:customXml shells whose opening edge sits inside a deleted/movedFrom customXml range.
+  const activeDelIds = new Set<string>();
+  const deletedCustomXmlWrappers: El[] = [];
+  const collectDeletedCustomXml = (node: El): void => {
+    for (let n = node.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType !== 1) continue;
+      const el = n as El;
+      if (isWordNs(el.namespaceURI)) {
+        const name = el.localName!;
+        const id = customXmlIdOf(el);
+        if (name === 'customXmlDelRangeStart' || name === 'customXmlMoveFromRangeStart') {
+          activeDelIds.add(id);
+        } else if (name === 'customXmlDelRangeEnd' || name === 'customXmlMoveFromRangeEnd') {
+          activeDelIds.delete(id);
+        } else if ((name === 'sdt' || name === 'customXml') && activeDelIds.size > 0) {
+          deletedCustomXmlWrappers.push(el);
+        }
+      }
+      collectDeletedCustomXml(el);
+    }
+  };
+  collectDeletedCustomXml(root);
+
+  const nonEmptyLinksBefore = new Set(all().filter((e) => e.localName === 'hyperlink' && children(e).length > 0));
   for (const element of all()) {
     if (!element.parentNode) continue;
     const name = element.localName!;
@@ -150,6 +285,27 @@ export function acceptChangesInElement(root: El): void {
     } else if (name === 'cellIns' || name === 'cellMerge' || CHANGE_RECORDS.has(name) || MARKERS.test(name)) {
       remove(element);
     }
+  }
+  // Unwrap deleted w:sdt / w:customXml shells (reverse document order for nesting) so no empty shell remains.
+  for (const wrapper of deletedCustomXmlWrappers.reverse()) {
+    if (!wrapper.parentNode) continue;
+    const parent = wrapper.parentNode as El;
+    if (wrapper.localName === 'sdt') {
+      const content = children(wrapper).find((c) => isW(c, 'sdtContent'));
+      if (content) {
+        while (content.firstChild) parent.insertBefore(content.firstChild, wrapper);
+      }
+      parent.removeChild(wrapper);
+    } else {
+      for (const ch of children(wrapper)) {
+        if (!isW(ch, 'customXmlPr')) parent.insertBefore(ch, wrapper);
+      }
+      parent.removeChild(wrapper);
+    }
+  }
+  // Prune any w:hyperlink emptied by removing its deleted content (reverse order handles nested hyperlinks).
+  for (const link of all().filter((e) => e.localName === 'hyperlink').reverse()) {
+    if (link.parentNode && nonEmptyLinksBefore.has(link) && children(link).length === 0) remove(link);
   }
 }
 

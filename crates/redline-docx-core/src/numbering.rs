@@ -1,6 +1,9 @@
 use crate::package::{resolve_target, DocxPackage};
-use crate::xml_tree::{XmlDoc, XmlElement, XmlNode, W_NS};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::xml_tree::{
+    carry_over_namespaces, element_ns_map, remap_conflicting_prefixes, XmlDoc, XmlElement, XmlNode,
+    W_NS,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 const NUMBERING_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
@@ -115,8 +118,8 @@ fn numbering_part_of(pkg: &DocxPackage, main_part: &str) -> Option<String> {
     pkg.resolve_name(&target)
 }
 
-fn parse_num_sigs(doc: &XmlDoc) -> HashMap<String, NumSig> {
-    let mut abstracts: HashMap<String, AbstractDef> = HashMap::new();
+fn parse_num_sigs(doc: &XmlDoc) -> BTreeMap<String, NumSig> {
+    let mut abstracts: BTreeMap<String, AbstractDef> = BTreeMap::new();
     for el in doc.root.child_elements() {
         if el.local() != "abstractNum" {
             continue;
@@ -141,7 +144,7 @@ fn parse_num_sigs(doc: &XmlDoc) -> HashMap<String, NumSig> {
         abstracts.insert(id, (levels, num_style_link, style_link));
     }
 
-    let mut sigs = HashMap::new();
+    let mut sigs = BTreeMap::new();
     for el in doc.root.child_elements() {
         if el.local() != "num" {
             continue;
@@ -219,6 +222,16 @@ fn set_w_attr_unique(el: &mut XmlElement, prefix: &str, local: &str, value: &str
     }
 }
 
+fn canonicalize_rpr_in_tree(el: &mut XmlElement) {
+    if el.local() == "rPr" {
+        crate::xml_tree::canonicalize_rpr(el, false);
+        return;
+    }
+    for c in el.child_elements_mut() {
+        canonicalize_rpr_in_tree(c);
+    }
+}
+
 /// Merge `orig`'s numbering definitions into `out` (which starts from `modified`).
 /// Returns a map from `orig`'s `w:numId` -> `out`'s `w:numId`.
 /// Surviving paragraphs from `modified` NEVER change their `numId`.
@@ -228,8 +241,8 @@ pub fn merge_numbering_for_original(
     orig_main: &str,
     out: &mut DocxPackage,
     out_main: &str,
-) -> Result<HashMap<String, String>, String> {
-    let mut map = HashMap::new();
+) -> Result<BTreeMap<String, String>, String> {
+    let mut map = BTreeMap::new();
     let Some(orig_part) = numbering_part_of(orig, orig_main) else {
         return Ok(map);
     };
@@ -289,11 +302,12 @@ pub fn merge_numbering_for_original(
         .max()
         .map_or(1, |v| v.saturating_add(1));
     let prefix = out_doc.word_prefix().unwrap_or_else(|| "w".to_string());
-    let mut abs_remap: HashMap<String, String> = HashMap::new();
+    let orig_ns = element_ns_map(&orig_doc.root);
+    let mut abs_remap: BTreeMap<String, String> = BTreeMap::new();
     let mut changed = false;
 
     // Collect original abstractNum elements by id.
-    let orig_abs_els: HashMap<String, XmlElement> = orig_doc
+    let orig_abs_els: BTreeMap<String, XmlElement> = orig_doc
         .root
         .child_elements()
         .filter(|e| e.local() == "abstractNum")
@@ -316,7 +330,7 @@ pub fn merge_numbering_for_original(
         if out_sigs.get(orig_num_id) == Some(orig_sig) {
             continue;
         }
-        // Any existing out num with identical definition: reuse it without duplicating.
+        // Any existing out num with identical definition: reuse it deterministically without duplicating.
         if let Some((same_id, _)) = out_sigs.iter().find(|(_, s)| *s == orig_sig) {
             if same_id != orig_num_id {
                 map.insert(orig_num_id.to_string(), same_id.clone());
@@ -337,6 +351,8 @@ pub fn merge_numbering_for_original(
             let new_abs_s = new_abs.to_string();
             let mut cloned_abs = abs_el.clone();
             set_w_attr_unique(&mut cloned_abs, &prefix, "abstractNumId", &new_abs_s);
+            remap_conflicting_prefixes(&mut cloned_abs, &orig_ns, &mut out_doc.root);
+            canonicalize_rpr_in_tree(&mut cloned_abs);
             new_abstracts.push(cloned_abs);
             abs_remap.insert(orig_abs_id.to_string(), new_abs_s.clone());
             new_abs_s
@@ -353,6 +369,8 @@ pub fn merge_numbering_for_original(
         if let Some(abs_ref) = cloned_num.first_child_mut("abstractNumId") {
             set_w_attr_unique(abs_ref, &prefix, "val", &mapped_abs_id);
         }
+        remap_conflicting_prefixes(&mut cloned_num, &orig_ns, &mut out_doc.root);
+        canonicalize_rpr_in_tree(&mut cloned_num);
         new_nums.push(cloned_num);
         map.insert(orig_num_id.to_string(), new_num_s);
         changed = true;
@@ -382,10 +400,165 @@ pub fn merge_numbering_for_original(
         let num_nodes: Vec<XmlNode> = new_nums.into_iter().map(XmlNode::Element).collect();
         out_doc.root.children.splice(num_insert..num_insert, num_nodes);
 
+        carry_over_namespaces(&orig_doc.root, &mut out_doc.root);
         out.write_xml(&out_part, &out_doc);
     }
 
     Ok(map)
+}
+
+/// Ensure `orig_num_id` from `orig`'s numbering part exists in `out` with its exact definition,
+/// returning the `w:numId` in `out` (and recording any remapping in `num_id_map`).
+pub fn ensure_orig_num_id(
+    orig: &DocxPackage,
+    orig_main: &str,
+    out: &mut DocxPackage,
+    out_main: &str,
+    num_id_map: &mut BTreeMap<String, String>,
+    orig_num_id: &str,
+) -> Result<Option<String>, String> {
+    if orig_num_id == "0" || orig_num_id.is_empty() {
+        return Ok(None);
+    }
+    if let Some(mapped) = num_id_map.get(orig_num_id) {
+        return Ok(Some(mapped.clone()));
+    }
+    let Some(orig_part) = numbering_part_of(orig, orig_main) else {
+        return Ok(None);
+    };
+    let orig_doc = orig.parse_xml(&orig_part)?;
+    let orig_sigs = parse_num_sigs(&orig_doc);
+    let Some(orig_sig) = orig_sigs.get(orig_num_id) else {
+        return Ok(None);
+    };
+
+    let (out_part, mut out_doc) = match numbering_part_of(out, out_main) {
+        Some(p) => {
+            let d = out.parse_xml(&p)?;
+            (p, d)
+        }
+        None => {
+            let dest = "word/numbering.xml".to_string();
+            out.set(&dest, orig.get(&orig_part).unwrap_or_default().to_vec());
+            out.set_content_type_override(&dest, NUMBERING_CONTENT_TYPE)?;
+            let mut rels = out.relationships(out_main);
+            let rid = out.allocate_rel_id(out_main);
+            rels.push(crate::package::Relationship {
+                id: rid,
+                rel_type: NUMBERING_REL_TYPE.to_string(),
+                target: "numbering.xml".to_string(),
+                external: false,
+            });
+            out.set_relationships(out_main, &rels);
+            return Ok(Some(orig_num_id.to_string()));
+        }
+    };
+
+    let out_sigs = parse_num_sigs(&out_doc);
+    if out_sigs.get(orig_num_id) == Some(orig_sig) {
+        return Ok(Some(orig_num_id.to_string()));
+    }
+    if let Some((same_id, _)) = out_sigs.iter().find(|(_, s)| *s == orig_sig) {
+        if same_id != orig_num_id {
+            num_id_map.insert(orig_num_id.to_string(), same_id.clone());
+        }
+        return Ok(Some(same_id.clone()));
+    }
+
+    let Some(num_el) = orig_doc
+        .root
+        .child_elements()
+        .find(|e| e.local() == "num" && e.get_w_attr("numId") == Some(orig_num_id))
+    else {
+        return Ok(None);
+    };
+
+    let mut used_abs: BTreeSet<i64> = out_doc
+        .root
+        .child_elements()
+        .filter(|e| e.local() == "abstractNum")
+        .filter_map(|e| e.get_w_attr("abstractNumId").and_then(|s| s.parse::<i64>().ok()))
+        .collect();
+    let mut used_num: BTreeSet<i64> = out_doc
+        .root
+        .child_elements()
+        .filter(|e| e.local() == "num")
+        .filter_map(|e| e.get_w_attr("numId").and_then(|s| s.parse::<i64>().ok()))
+        .collect();
+    let next_abs = used_abs
+        .iter()
+        .copied()
+        .filter(|&v| v < i64::MAX)
+        .max()
+        .map_or(0, |v| v.saturating_add(1));
+    let next_num = used_num
+        .iter()
+        .copied()
+        .filter(|&v| v < i64::MAX)
+        .max()
+        .map_or(1, |v| v.saturating_add(1));
+    let prefix = out_doc.word_prefix().unwrap_or_else(|| "w".to_string());
+    let orig_ns = element_ns_map(&orig_doc.root);
+
+    let orig_abs_id = num_el
+        .first_child("abstractNumId")
+        .and_then(|e| e.get_w_attr("val"))
+        .unwrap_or("");
+    let mut new_abstracts: Vec<XmlElement> = Vec::new();
+    let mapped_abs_id = if let Some(abs_el) = orig_doc
+        .root
+        .child_elements()
+        .find(|e| e.local() == "abstractNum" && e.get_w_attr("abstractNumId") == Some(orig_abs_id))
+    {
+        let new_abs = next_free_i64(&mut used_abs, next_abs);
+        let new_abs_s = new_abs.to_string();
+        let mut cloned_abs = abs_el.clone();
+        set_w_attr_unique(&mut cloned_abs, &prefix, "abstractNumId", &new_abs_s);
+        remap_conflicting_prefixes(&mut cloned_abs, &orig_ns, &mut out_doc.root);
+        canonicalize_rpr_in_tree(&mut cloned_abs);
+        new_abstracts.push(cloned_abs);
+        new_abs_s
+    } else {
+        orig_abs_id.to_string()
+    };
+
+    let new_num = next_free_i64(&mut used_num, next_num.max(1));
+    let new_num_s = new_num.to_string();
+    let mut cloned_num = num_el.clone();
+    set_w_attr_unique(&mut cloned_num, &prefix, "numId", &new_num_s);
+    if let Some(abs_ref) = cloned_num.first_child_mut("abstractNumId") {
+        set_w_attr_unique(abs_ref, &prefix, "val", &mapped_abs_id);
+    }
+    remap_conflicting_prefixes(&mut cloned_num, &orig_ns, &mut out_doc.root);
+    canonicalize_rpr_in_tree(&mut cloned_num);
+
+    if out_doc.word_prefix().is_none() {
+        out_doc.ensure_xmlns("w", W_NS);
+    }
+    if !new_abstracts.is_empty() {
+        let abs_insert = out_doc
+            .root
+            .children
+            .iter()
+            .position(|n| matches!(n, XmlNode::Element(e) if matches!(e.local(), "num" | "numIdMacAtCleanup")))
+            .unwrap_or(out_doc.root.children.len());
+        out_doc.root.children.splice(
+            abs_insert..abs_insert,
+            new_abstracts.into_iter().map(XmlNode::Element),
+        );
+    }
+    let num_insert = out_doc
+        .root
+        .children
+        .iter()
+        .position(|n| matches!(n, XmlNode::Element(e) if e.local() == "numIdMacAtCleanup"))
+        .unwrap_or(out_doc.root.children.len());
+    out_doc.root.children.insert(num_insert, XmlNode::Element(cloned_num));
+
+    carry_over_namespaces(&orig_doc.root, &mut out_doc.root);
+    out.write_xml(&out_part, &out_doc);
+    num_id_map.insert(orig_num_id.to_string(), new_num_s.clone());
+    Ok(Some(new_num_s))
 }
 
 fn attr_name(prefix: &str, local: &str) -> String {
@@ -397,7 +570,7 @@ fn attr_name(prefix: &str, local: &str) -> String {
 }
 
 /// Apply `num_id_map` to a `w:pPr` element (for deleted paragraphs imported from original).
-pub fn remap_ppr_num_id(ppr: &mut XmlElement, num_id_map: &HashMap<String, String>) {
+pub fn remap_ppr_num_id(ppr: &mut XmlElement, num_id_map: &BTreeMap<String, String>) {
     if num_id_map.is_empty() {
         return;
     }

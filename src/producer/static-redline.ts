@@ -124,7 +124,7 @@ function setRunProperty(rPr: Element, name: string, attributes: Record<string, s
   for (const [key, value] of Object.entries(attributes)) element.setAttributeNS(W, `${prefix}:${key}`, value);
   const rank = RPR_ORDER.indexOf(name);
   const before = elementChildren(rPr).find((c) => {
-    if (!isW(c)) return false;
+    if (!isW(c)) return true;
     const other = RPR_ORDER.indexOf(c.localName!);
     return other === -1 ? c.localName === 'rPrChange' : other > rank;
   });
@@ -200,6 +200,8 @@ interface Piece {
   words: boolean;
   /** For a run that holds text and nothing else: that text. */
   plain?: string;
+  /** True when a paragraph mark sits inside a text box wrapped wholly in a change element. */
+  inWholeChangedBox?: boolean;
 }
 
 /** Choices about how the static redline is laid out (see the decisions log in PLAN.md). */
@@ -414,9 +416,29 @@ function markFormattingChanges(root: Element, original: OriginalContext): void {
       }
       if (length > 0) pieces.push({ run, kept, bits: original.styles.bits(kid(run, 'rPr'), nearestParagraph(run)), link: linkKey(run, resolve), length });
     }
-    // Find the same unit in the original by its text.
-    const match = original.info.streams.find((s) => !s.used && s.kind === root.localName && s.stream.text === text);
-    if (!match) continue;
+    // Find the same unit in the original by its text; when multiple stories share identical text
+    // (e.g. two footers in different sections), prefer the one whose formatting matches best.
+    const unused = original.info.streams.filter((s) => !s.used && s.kind === root.localName && s.stream.text === text);
+    const candidates = unused.length > 0 ? unused : original.info.streams.filter((s) => s.kind === root.localName && s.stream.text === text);
+    if (candidates.length === 0) continue;
+    let match = candidates[0]!;
+    if (candidates.length > 1) {
+      let bestMismatch = Infinity;
+      for (const cand of candidates) {
+        let mismatch = 0;
+        let pos = 0;
+        for (const p of pieces) {
+          for (let k = 0; k < p.length; k++) {
+            if (cand.stream.bits[pos + k] !== p.bits) mismatch++;
+          }
+          pos += p.length;
+        }
+        if (mismatch < bestMismatch) {
+          bestMismatch = mismatch;
+          match = cand;
+        }
+      }
+    }
     match.used = true;
     let at = 0;
     for (const piece of pieces) {
@@ -734,11 +756,23 @@ class PartConverter {
       const next = beside(own, list[at + 1]) ? list[at + 1] : undefined;
       return exact(next, kind) && wordy(next) && next.piece.kind !== kind;
     };
+    const isInHiddenNote = (el: Element): boolean => {
+      const note = ancestor(el, ['footnote', 'endnote']);
+      if (!note) return false;
+      const type = note.getAttributeNS(W, 'type') || note.getAttribute('w:type') || '';
+      return type === 'separator' || type === 'continuationSeparator' || type === 'continuationNotice';
+    };
     for (let settled = false; !settled; ) {
       settled = true;
       for (const list of texts.values()) {
         const unshown = list.filter((paragraph, at) => isChange(paragraph.piece.kind) && !shown(list, at, paragraph.piece.kind));
         for (const paragraph of unshown) {
+          if ((paragraph.piece.mark && isInHiddenNote(paragraph.piece.mark)) || (paragraph.piece.inWholeChangedBox && !wordy(paragraph))) {
+            // An unshown mark in a hidden separator/continuation note or empty line in a wholly deleted/inserted text box: do not emit a label.
+            paragraph.piece.kind = 'unchanged';
+            settled = false;
+            continue;
+          }
           paragraph.noted = paragraph.piece.kind as ChangeKind;
           paragraph.piece.kind = 'unchanged';
           // (The row the mark stands in is no longer one change from end to end.)
@@ -833,7 +867,14 @@ class PartConverter {
       }
       i = j;
     }
-    if (gone.size > 0) this.pieces.splice(0, pieces.length, ...pieces.filter((piece) => !gone.has(piece)));
+    if (gone.size > 0) {
+      let write = 0;
+      for (let i = 0; i < pieces.length; i++) {
+        const piece = pieces[i]!;
+        if (!gone.has(piece)) pieces[write++] = piece;
+      }
+      pieces.length = write;
+    }
   }
 
   /** The paragraph that ends a table cell: the last thing in it, looking into a content control that wraps it. */
@@ -1062,7 +1103,15 @@ class PartConverter {
       if (this.options.unnumberRemovedParagraphs) this.removeNumbering(paragraph);
     }
     // How the mark itself is shown (as the change, or by a note) is settled once the whole part is read: settleMarks.
-    this.pieces.push({ kind: markKind ?? 'unchanged', mark: paragraph, words: false });
+    let inBox = false;
+    if (kind) {
+      let up: Node | null = paragraph.parentNode;
+      while (up) {
+        if (up.nodeType === 1 && isWord(up as Element, 'txbxContent')) { inBox = true; break; }
+        up = up.parentNode;
+      }
+    }
+    this.pieces.push({ kind: markKind ?? 'unchanged', mark: paragraph, words: false, ...(inBox ? { inWholeChangedBox: true } : {}) });
   }
 }
 
