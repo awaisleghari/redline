@@ -418,7 +418,8 @@ function markFormattingChanges(root: Element, original: OriginalContext): void {
     }
     // Find the same unit in the original by its text; when multiple stories share identical text
     // (e.g. two footers in different sections), prefer the one whose formatting matches best.
-    const candidates = original.info.streams.filter((s) => !s.used && s.kind === root.localName && s.stream.text === text);
+    const unused = original.info.streams.filter((s) => !s.used && s.kind === root.localName && s.stream.text === text);
+    const candidates = unused.length > 0 ? unused : original.info.streams.filter((s) => s.kind === root.localName && s.stream.text === text);
     if (candidates.length === 0) continue;
     let match = candidates[0]!;
     if (candidates.length > 1) {
@@ -755,13 +756,19 @@ class PartConverter {
       const next = beside(own, list[at + 1]) ? list[at + 1] : undefined;
       return exact(next, kind) && wordy(next) && next.piece.kind !== kind;
     };
+    const isInHiddenNote = (el: Element): boolean => {
+      const note = ancestor(el, ['footnote', 'endnote']);
+      if (!note) return false;
+      const type = note.getAttributeNS(W, 'type') || note.getAttribute('w:type') || '';
+      return type === 'separator' || type === 'continuationSeparator' || type === 'continuationNotice';
+    };
     for (let settled = false; !settled; ) {
       settled = true;
       for (const list of texts.values()) {
         const unshown = list.filter((paragraph, at) => isChange(paragraph.piece.kind) && !shown(list, at, paragraph.piece.kind));
         for (const paragraph of unshown) {
-          if (paragraph.piece.inWholeChangedBox && !wordy(paragraph)) {
-            // An empty line inside a wholly deleted/inserted text box: do not emit an unstyled note inside it.
+          if ((paragraph.piece.mark && isInHiddenNote(paragraph.piece.mark)) || (paragraph.piece.inWholeChangedBox && !wordy(paragraph))) {
+            // An unshown mark in a hidden separator/continuation note or empty line in a wholly deleted/inserted text box: do not emit a label.
             paragraph.piece.kind = 'unchanged';
             settled = false;
             continue;

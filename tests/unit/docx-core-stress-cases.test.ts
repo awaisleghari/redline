@@ -824,4 +824,403 @@ describe('Rust Word core stress-test regressions', () => {
     expect(tsDocXml).toContain('Tail');
     expect(tsDocXml).not.toContain('Gone');
   });
+
+  // --- Failing-first tests for 4 new PR #76 faults (post-783e3e6 re-test) ---
+
+  it('preserves later block and inline w:sdt fields when accepting a struck-out block field (TS + Rust)', async () => {
+    const dt = '2026-01-01T00:00:00Z';
+    const trackedDoc = await word(
+      `<w:customXmlDelRangeStart w:id="10" w:author="A" w:date="${dt}"/>` +
+        '<w:sdt><w:sdtPr><w:id w:val="500"/></w:sdtPr><w:sdtContent>' +
+        '<w:customXmlDelRangeEnd w:id="10"/>' +
+        `<w:p><w:pPr><w:rPr><w:del w:id="11" w:author="A" w:date="${dt}"/></w:rPr></w:pPr>` +
+        `<w:del w:id="12" w:author="A" w:date="${dt}"><w:r><w:delText>Deleted TOC</w:delText></w:r></w:del></w:p>` +
+        `<w:customXmlDelRangeStart w:id="13" w:author="A" w:date="${dt}"/>` +
+        '</w:sdtContent></w:sdt>' +
+        '<w:customXmlDelRangeEnd w:id="13"/>' +
+        // Also a nested MoveFrom struck-out block field.
+        `<w:customXmlMoveFromRangeStart w:id="20" w:author="A" w:date="${dt}"/>` +
+        '<w:sdt><w:sdtPr><w:id w:val="503"/></w:sdtPr><w:sdtContent>' +
+        '<w:customXmlMoveFromRangeEnd w:id="20"/>' +
+        `<w:customXmlMoveFromRangeStart w:id="21" w:author="A" w:date="${dt}"/>` +
+        '<w:sdt><w:sdtPr><w:id w:val="504"/></w:sdtPr><w:sdtContent>' +
+        '<w:customXmlMoveFromRangeEnd w:id="21"/>' +
+        `<w:p><w:pPr><w:rPr><w:moveFrom w:id="22" w:author="A" w:date="${dt}"/></w:rPr></w:pPr>` +
+        `<w:moveFrom w:id="23" w:author="A" w:date="${dt}"><w:r><w:delText>Moved away block</w:delText></w:r></w:moveFrom></w:p>` +
+        `<w:customXmlMoveFromRangeStart w:id="24" w:author="A" w:date="${dt}"/>` +
+        '</w:sdtContent></w:sdt>' +
+        '<w:customXmlMoveFromRangeEnd w:id="24"/>' +
+        `<w:customXmlMoveFromRangeStart w:id="25" w:author="A" w:date="${dt}"/>` +
+        '</w:sdtContent></w:sdt>' +
+        '<w:customXmlMoveFromRangeEnd w:id="25"/>' +
+        `<w:sdt><w:sdtPr><w:id w:val="501"/></w:sdtPr><w:sdtContent>${p(r('Surviving block field'))}</w:sdtContent></w:sdt>` +
+        p(`${r('Lead ')}<w:sdt><w:sdtPr><w:id w:val="502"/></w:sdtPr><w:sdtContent>${r('Surviving inline field')}</w:sdtContent></w:sdt>${r(' tail.')}`),
+    );
+    const cleanDoc = await word(
+      `<w:sdt><w:sdtPr><w:id w:val="501"/></w:sdtPr><w:sdtContent>${p(r('Surviving block field'))}</w:sdtContent></w:sdt>` +
+        p(`${r('Lead ')}<w:sdt><w:sdtPr><w:id w:val="502"/></w:sdtPr><w:sdtContent>${r('Surviving inline field')}</w:sdtContent></w:sdt>${r(' tail.')}`),
+    );
+
+    const sdtIdsOf = (xml: string): string[] =>
+      [...xml.matchAll(/<w:sdtPr>[\s\S]*?<w:id\s+w:val="([^"]+)"/g)].map((m) => m[1]!);
+
+    // TS acceptTrackedChanges must drop 500/503/504 and keep both 501 and 502 with zero dangling range markers.
+    const acceptedTs = await acceptTrackedChanges(trackedDoc);
+    const tsFiles = await unzip(acceptedTs);
+    const tsDocXml = decoder.decode(tsFiles.get('word/document.xml')!);
+    expect(sdtIdsOf(tsDocXml)).toEqual(['501', '502']);
+    expect(tsDocXml).not.toMatch(/customXml(?:Ins|Del|MoveFrom|MoveTo)Range/);
+
+    // Rust compare_docx with trackedDoc as original and as modified must keep 501 and 502 cleanly.
+    const asOrig = await verifyBoth(trackedDoc, cleanDoc);
+    expect(sdtIdsOf(asOrig.docXml)).toEqual(['501', '502']);
+    expect(asOrig.docXml).not.toContain('<w:del');
+    expect(asOrig.docXml).not.toContain('<w:ins');
+
+    const asMod = await verifyBoth(cleanDoc, trackedDoc);
+    expect(sdtIdsOf(asMod.docXml)).toEqual(['501', '502']);
+    expect(asMod.docXml).not.toContain('<w:del');
+    expect(asMod.docXml).not.toContain('<w:ins');
+  });
+
+  it('shades formatting changes on both output footers when one original footer is reused across sections', async () => {
+    const orig = await word(
+      p(r('Section 1 body'), sect('<w:footerReference w:type="default" r:id="rId90"/>')) +
+        p(r('Section 2 body')) +
+        sect('<w:footerReference w:type="default" r:id="rId90"/>'),
+      {
+        files: {
+          'word/footer90.xml': ftrXml(p(r('Confidential', '<w:b/>'))),
+        },
+        relationships: `<Relationship Id="rId90" Type="${FOOTER_REL}" Target="footer90.xml"/>`,
+        overrides: `<Override PartName="/word/footer90.xml" ContentType="${FOOTER_CT}"/>`,
+      },
+    );
+    const mod = await word(
+      p(r('Section 1 body'), sect('<w:footerReference w:type="default" r:id="rId92"/>')) +
+        p(r('Section 2 body')) +
+        sect('<w:footerReference w:type="default" r:id="rId93"/>'),
+      {
+        files: {
+          'word/footer92.xml': ftrXml(p(r('Confidential'))),
+          'word/footer93.xml': ftrXml(p(r('Confidential', '<w:i/>'))),
+        },
+        relationships:
+          `<Relationship Id="rId92" Type="${FOOTER_REL}" Target="footer92.xml"/>` +
+          `<Relationship Id="rId93" Type="${FOOTER_REL}" Target="footer93.xml"/>`,
+        overrides:
+          `<Override PartName="/word/footer92.xml" ContentType="${FOOTER_CT}"/>` +
+          `<Override PartName="/word/footer93.xml" ContentType="${FOOTER_CT}"/>`,
+      },
+    );
+    const made = await makeStaticRedline(
+      compare_docx(orig, mod, JSON.stringify({ date: '2026-12-28T08:00:00Z' })),
+      orig,
+      COVER,
+    );
+    await verifyBoth(orig, mod);
+    const stFiles = await unzip(made.docx);
+    const confidentialFooters = [...stFiles.entries()]
+      .filter(([name, bytes]) => /^word\/footer\d*\.xml$/.test(name) && decoder.decode(bytes).includes('Confidential'));
+    expect(confidentialFooters.length).toBeGreaterThanOrEqual(2);
+    for (const [name, bytes] of confidentialFooters) {
+      expect(decoder.decode(bytes), `${name} must contain formatting-change shading (<w:shd)`).toContain('<w:shd ');
+    }
+  });
+
+  it('keeps a repeating section intact when deleting or adding rows without merging separate repeating sections', async () => {
+    const row = (label: string, val: string) =>
+      `<w:tr><w:tc>${p(r(label))}</w:tc><w:tc>${p(r(val))}</w:tc></w:tr>`;
+    const item = (id: string, label: string, val: string) =>
+      `<w:sdt><w:sdtPr><w:id w:val="${id}"/><w15:repeatingSectionItem/></w:sdtPr><w:sdtContent>${row(label, val)}</w:sdtContent></w:sdt>`;
+    const section = (id: string, items: string, tag = '') =>
+      `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${tag ? `<w:tag w:val="${tag}"/>` : ''}<w15:repeatingSection/></w:sdtPr><w:sdtContent>${items}</w:sdtContent></w:sdt>`;
+    const tbl = (inner: string) =>
+      `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>${inner}</w:tbl>`;
+
+    const getId = (sdt: Element): string => {
+      for (let c = sdt.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType !== 1 || (c as Element).localName !== 'sdtPr') continue;
+        for (let cc = c.firstChild; cc; cc = cc.nextSibling) {
+          if (cc.nodeType === 1 && (cc as Element).localName === 'id') {
+            return (cc as Element).getAttributeNS(W, 'val') || (cc as Element).getAttribute('w:val') || '';
+          }
+        }
+      }
+      return '';
+    };
+    const isOuterSection = (sdt: Element): boolean => {
+      for (let c = sdt.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType !== 1 || (c as Element).localName !== 'sdtPr') continue;
+        for (let cc = c.firstChild; cc; cc = cc.nextSibling) {
+          if (cc.nodeType === 1 && (cc as Element).localName === 'repeatingSection') return true;
+        }
+      }
+      return false;
+    };
+    const isItem = (sdt: Element): boolean => {
+      for (let c = sdt.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType !== 1 || (c as Element).localName !== 'sdtPr') continue;
+        for (let cc = c.firstChild; cc; cc = cc.nextSibling) {
+          if (cc.nodeType === 1 && (cc as Element).localName === 'repeatingSectionItem') return true;
+        }
+      }
+      return false;
+    };
+
+    const inspectTableSections = (xml: string): { outers: { id: string; items: string[]; trackedDel: boolean; trackedIns: boolean }[]; trackedDelItems: string[]; trackedInsItems: string[] } => {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      const table = doc.getElementsByTagNameNS(W, 'tbl').item(0)!;
+      const outers: { id: string; items: string[]; trackedDel: boolean; trackedIns: boolean }[] = [];
+      const trackedDelItems: string[] = [];
+      const trackedInsItems: string[] = [];
+      const activeDel = new Set<string>();
+      const activeIns = new Set<string>();
+      const walk = (node: Element, curOuter: { id: string; items: string[]; trackedDel: boolean; trackedIns: boolean } | null) => {
+        for (let c = node.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType !== 1) continue;
+          const el = c as Element;
+          const ln = el.localName;
+          const rid = el.getAttributeNS(W, 'id') || el.getAttribute('w:id') || '';
+          if (ln === 'customXmlDelRangeStart' || ln === 'customXmlMoveFromRangeStart') {
+            activeDel.add(rid);
+            continue;
+          }
+          if (ln === 'customXmlDelRangeEnd' || ln === 'customXmlMoveFromRangeEnd') {
+            activeDel.delete(rid);
+            continue;
+          }
+          if (ln === 'customXmlInsRangeStart' || ln === 'customXmlMoveToRangeStart') {
+            activeIns.add(rid);
+            continue;
+          }
+          if (ln === 'customXmlInsRangeEnd' || ln === 'customXmlMoveToRangeEnd') {
+            activeIns.delete(rid);
+            continue;
+          }
+          if (ln === 'sdt') {
+            const id = getId(el);
+            if (isOuterSection(el)) {
+              const entry = { id, items: [] as string[], trackedDel: activeDel.size > 0, trackedIns: activeIns.size > 0 };
+              outers.push(entry);
+              walk(el, entry);
+            } else if (isItem(el)) {
+              if (curOuter) curOuter.items.push(id);
+              if (activeDel.size > 0) trackedDelItems.push(id);
+              if (activeIns.size > 0) trackedInsItems.push(id);
+              walk(el, curOuter);
+            } else {
+              walk(el, curOuter);
+            }
+          } else {
+            walk(el, curOuter);
+          }
+        }
+      };
+      walk(table as unknown as Element, null);
+      return { outers, trackedDelItems, trackedInsItems };
+    };
+
+    const rejectAllXml = (xml: string): string => {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml');
+      const activeIns = new Set<string>();
+      const insSdts: Element[] = [];
+      const walkCollect = (el: Element) => {
+        for (let c = el.firstChild; c; c = c.nextSibling) {
+          if (c.nodeType !== 1) continue;
+          const ce = c as Element;
+          const ln = ce.localName;
+          const id = ce.getAttributeNS(W, 'id') || ce.getAttribute('w:id') || '';
+          if (ln === 'customXmlInsRangeStart' || ln === 'customXmlMoveToRangeStart') activeIns.add(id);
+          else if (ln === 'customXmlInsRangeEnd' || ln === 'customXmlMoveToRangeEnd') activeIns.delete(id);
+          else if (ln === 'sdt' && activeIns.size > 0) insSdts.push(ce);
+          walkCollect(ce);
+        }
+      };
+      walkCollect(doc.documentElement as unknown as Element);
+      const walkClean = (el: Element) => {
+        for (let c = el.firstChild; c; ) {
+          const next = c.nextSibling;
+          if (c.nodeType === 1) {
+            const ce = c as Element;
+            const ln = ce.localName;
+            if (ln === 'tr') {
+              const trPr = ce.getElementsByTagNameNS(W, 'trPr').item(0);
+              if (trPr && trPr.getElementsByTagNameNS(W, 'ins').length > 0) {
+                el.removeChild(ce);
+                c = next;
+                continue;
+              }
+            }
+            if (ln === 'ins' || ln === 'moveTo' || (ln && /customXml.*Range(Start|End)$/.test(ln))) {
+              el.removeChild(ce);
+              c = next;
+              continue;
+            }
+            if (ln === 'del' || ln === 'moveFrom') {
+              walkClean(ce);
+              while (ce.firstChild) el.insertBefore(ce.firstChild, ce);
+              el.removeChild(ce);
+              c = next;
+              continue;
+            }
+            walkClean(ce);
+          }
+          c = next;
+        }
+      };
+      for (const s of insSdts.reverse()) {
+        if (s.parentNode) s.parentNode.removeChild(s);
+      }
+      walkClean(doc.documentElement as unknown as Element);
+      return doc.documentElement!.toString();
+    };
+
+    const three = section('100', item('101', 'Row 1', 'Alpha') + item('102', 'Row 2', 'Beta') + item('103', 'Row 3', 'Gamma'));
+
+    // (a) Deleted middle row (102)
+    {
+      const orig = await word(tbl(three));
+      const mod = await word(tbl(section('100', item('101', 'Row 1', 'Alpha') + item('103', 'Row 3', 'Gamma'))));
+      const { output, docXml } = await verifyBoth(orig, mod);
+      const red = inspectTableSections(docXml);
+      expect(red.outers).toEqual([{ id: '100', items: ['101', '102', '103'], trackedDel: false, trackedIns: false }]);
+      expect(red.trackedDelItems).toEqual(['102']);
+      expect(red.trackedInsItems).toEqual([]);
+      const accFiles = await unzip(await acceptTrackedChanges(output));
+      const acc = inspectTableSections(decoder.decode(accFiles.get('word/document.xml')!));
+      expect(acc.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['101', '103'] }]);
+      const rej = inspectTableSections(rejectAllXml(docXml));
+      expect(rej.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['101', '102', '103'] }]);
+    }
+
+    // (b) Deleted first row (101)
+    {
+      const orig = await word(tbl(three));
+      const mod = await word(tbl(section('100', item('102', 'Row 2', 'Beta') + item('103', 'Row 3', 'Gamma'))));
+      const { output, docXml } = await verifyBoth(orig, mod);
+      const red = inspectTableSections(docXml);
+      expect(red.outers).toEqual([{ id: '100', items: ['101', '102', '103'], trackedDel: false, trackedIns: false }]);
+      expect(red.trackedDelItems).toEqual(['101']);
+      const accFiles = await unzip(await acceptTrackedChanges(output));
+      const acc = inspectTableSections(decoder.decode(accFiles.get('word/document.xml')!));
+      expect(acc.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['102', '103'] }]);
+      const rej = inspectTableSections(rejectAllXml(docXml));
+      expect(rej.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['101', '102', '103'] }]);
+    }
+
+    // (c) Deleted last row (103)
+    {
+      const orig = await word(tbl(three));
+      const mod = await word(tbl(section('100', item('101', 'Row 1', 'Alpha') + item('102', 'Row 2', 'Beta'))));
+      const { output, docXml } = await verifyBoth(orig, mod);
+      const red = inspectTableSections(docXml);
+      expect(red.outers).toEqual([{ id: '100', items: ['101', '102', '103'], trackedDel: false, trackedIns: false }]);
+      expect(red.trackedDelItems).toEqual(['103']);
+      const accFiles = await unzip(await acceptTrackedChanges(output));
+      const acc = inspectTableSections(decoder.decode(accFiles.get('word/document.xml')!));
+      expect(acc.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['101', '102'] }]);
+      const rej = inspectTableSections(rejectAllXml(docXml));
+      expect(rej.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['101', '102', '103'] }]);
+    }
+
+    // (d) Added middle row (102)
+    {
+      const orig = await word(tbl(section('100', item('101', 'Row 1', 'Alpha') + item('103', 'Row 3', 'Gamma'))));
+      const mod = await word(tbl(three));
+      const { output, docXml } = await verifyBoth(orig, mod);
+      const red = inspectTableSections(docXml);
+      expect(red.outers).toEqual([{ id: '100', items: ['101', '102', '103'], trackedDel: false, trackedIns: false }]);
+      expect(red.trackedInsItems).toEqual(['102']);
+      const accFiles = await unzip(await acceptTrackedChanges(output));
+      const acc = inspectTableSections(decoder.decode(accFiles.get('word/document.xml')!));
+      expect(acc.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['101', '102', '103'] }]);
+      const rej = inspectTableSections(rejectAllXml(docXml));
+      expect(rej.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([{ id: '100', items: ['101', '103'] }]);
+    }
+
+    // (e) Two separate repeating sections in one table (sharing the same tag) must NOT be merged.
+    {
+      const orig = await word(
+        tbl(
+          section('100', item('101', 'A1', 'One') + item('102', 'A2', 'Two'), 'repeat') +
+            section('200', item('201', 'B1', 'Three') + item('202', 'B2', 'Four'), 'repeat'),
+        ),
+      );
+      const mod = await word(
+        tbl(
+          section('100', item('101', 'A1', 'One'), 'repeat') +
+            section('200', item('201', 'B1', 'Three') + item('202', 'B2', 'Four'), 'repeat'),
+        ),
+      );
+      const { output, docXml } = await verifyBoth(orig, mod);
+      const red = inspectTableSections(docXml);
+      expect(red.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([
+        { id: '100', items: ['101', '102'] },
+        { id: '200', items: ['201', '202'] },
+      ]);
+      expect(red.trackedDelItems).toEqual(['102']);
+      const accFiles = await unzip(await acceptTrackedChanges(output));
+      const acc = inspectTableSections(decoder.decode(accFiles.get('word/document.xml')!));
+      expect(acc.outers.map((o) => ({ id: o.id, items: o.items }))).toEqual([
+        { id: '100', items: ['101'] },
+        { id: '200', items: ['201', '202'] },
+      ]);
+    }
+  });
+
+  it('omits break-change labels inside hidden separator and continuation notes in static redlines', async () => {
+    const orig = await word(p(r('Contract body')));
+    const mod = await word(p(r('Contract body')), {
+      files: {
+        'word/footnotes.xml': notesXml(
+          'footnotes',
+          `<w:footnote w:type="separator" w:id="-1">${p('<w:r><w:separator/></w:r>')}</w:footnote>` +
+            `<w:footnote w:type="continuationSeparator" w:id="0">${p('<w:r><w:continuationSeparator/></w:r>')}</w:footnote>` +
+            `<w:footnote w:type="continuationNotice" w:id="1">${p('')}</w:footnote>`,
+        ),
+        'word/endnotes.xml': notesXml(
+          'endnotes',
+          `<w:endnote w:type="separator" w:id="-1">${p('<w:r><w:separator/></w:r>')}</w:endnote>` +
+            `<w:endnote w:type="continuationSeparator" w:id="0">${p('<w:r><w:continuationSeparator/></w:r>')}</w:endnote>`,
+        ),
+      },
+      relationships:
+        `<Relationship Id="rId96" Type="${FOOTNOTES_REL}" Target="footnotes.xml"/>` +
+        `<Relationship Id="rId95" Type="${ENDNOTES_REL}" Target="endnotes.xml"/>`,
+      overrides:
+        `<Override PartName="/word/footnotes.xml" ContentType="${FOOTNOTES_CT}"/>` +
+        `<Override PartName="/word/endnotes.xml" ContentType="${ENDNOTES_CT}"/>`,
+    });
+
+    const assertNoHiddenBreakLabels = async (a: Uint8Array, b: Uint8Array) => {
+      const { files } = await verifyBoth(a, b);
+      const made = await makeStaticRedline(
+        compare_docx(a, b, JSON.stringify({ date: '2026-12-28T08:00:00Z' })),
+        a,
+        COVER,
+      );
+      const staticFiles = await unzip(made.docx);
+      for (const part of ['word/footnotes.xml', 'word/endnotes.xml']) {
+        const stXml = decoder.decode(staticFiles.get(part)!);
+        const stDoc = new DOMParser().parseFromString(stXml, 'application/xml');
+        const tag = part.includes('footnotes') ? 'footnote' : 'endnote';
+        const notes = stDoc.getElementsByTagNameNS(W, tag);
+        for (let i = 0; i < notes.length; i++) {
+          const n = notes.item(i)!;
+          const ty = n.getAttributeNS(W, 'type') || n.getAttribute('w:type') || '';
+          if (ty === 'separator' || ty === 'continuationSeparator' || ty === 'continuationNotice') {
+            expect(n.textContent ?? '', `${part} ${ty} must not contain break-change label`).not.toMatch(/break (?:added|removed)/i);
+          }
+        }
+        // Tracked-changes file must stay untouched (paragraph-mark / note changes still recorded).
+        const trackedXml = decoder.decode(files.get(part)!);
+        expect(trackedXml, `${part} tracked file keeps tracked markup`).toMatch(/<w:(?:ins|del|pPrChange)\b/);
+      }
+    };
+
+    await assertNoHiddenBreakLabels(orig, mod);
+    await assertNoHiddenBreakLabels(mod, orig);
+  });
 });
+

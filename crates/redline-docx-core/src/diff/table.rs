@@ -91,6 +91,148 @@ struct TableRow {
     wrappers: Vec<RowWrapper>,
 }
 
+fn sdt_pr_val(shell: &XmlElement, prop_local: &str) -> Option<String> {
+    if shell.local() == "sdt" {
+        shell
+            .first_child("sdtPr")
+            .and_then(|pr| pr.first_child(prop_local))
+            .and_then(|el| el.get_w_attr("val"))
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+    } else {
+        None
+    }
+}
+
+fn is_repeating_section_item(shell: &XmlElement) -> bool {
+    shell.local() == "sdt"
+        && shell
+            .first_child("sdtPr")
+            .map(|pr| pr.child_elements().any(|c| c.local() == "repeatingSectionItem"))
+            .unwrap_or(false)
+}
+
+fn row_wrapper_shells_compatible(orig: &XmlElement, mod_s: &XmlElement) -> bool {
+    if orig.local() != mod_s.local() {
+        return false;
+    }
+    if orig.local() == "customXml" {
+        return orig.get_w_attr("uri") == mod_s.get_w_attr("uri")
+            && orig.get_w_attr("element") == mod_s.get_w_attr("element");
+    }
+    if is_repeating_section_item(orig) != is_repeating_section_item(mod_s) {
+        return false;
+    }
+    for prop in ["id", "tag", "alias"] {
+        if let (Some(a), Some(b)) = (sdt_pr_val(orig, prop), sdt_pr_val(mod_s, prop)) {
+            if a != b {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Pair `orig` row wrappers to `mod` row wrappers 1-to-1 so rows emitted from
+/// `orig` (deleted/moved/split) stay inside the matching modified outer wrapper
+/// (e.g. a repeating section) instead of splitting it.
+fn pair_orig_row_wrappers(
+    orig_rows: &[TableRow],
+    mod_rows: &[TableRow],
+    equal_pairs: &[(usize, usize)],
+) -> BTreeMap<usize, RowWrapper> {
+    let mut orig_to_mod: BTreeMap<usize, RowWrapper> = BTreeMap::new();
+    let mut used_mod: BTreeSet<usize> = BTreeSet::new();
+
+    // Pass 1: pair aligned wrappers from matched Equal rows.
+    for &(oi, mi) in equal_pairs {
+        for (ow, mw) in orig_rows[oi].wrappers.iter().zip(mod_rows[mi].wrappers.iter()) {
+            if orig_to_mod.contains_key(&ow.instance_id) || used_mod.contains(&mw.instance_id) {
+                continue;
+            }
+            if row_wrapper_shells_compatible(&ow.shell, &mw.shell) {
+                orig_to_mod.insert(ow.instance_id, mw.clone());
+                used_mod.insert(mw.instance_id);
+            }
+        }
+    }
+
+    // Pass 2: fallback for unpaired non-repeatingSectionItem wrappers (e.g. when
+    // every row in a section was replaced). Match at the same depth by id first,
+    // then by tag or alias (still rejecting conflicting non-empty ids).
+    let mut orig_unique: BTreeMap<usize, (usize, &RowWrapper)> = BTreeMap::new();
+    for row in orig_rows {
+        for (depth, w) in row.wrappers.iter().enumerate() {
+            orig_unique.entry(w.instance_id).or_insert((depth, w));
+        }
+    }
+    let mut mod_unique: BTreeMap<usize, (usize, &RowWrapper)> = BTreeMap::new();
+    for row in mod_rows {
+        for (depth, w) in row.wrappers.iter().enumerate() {
+            mod_unique.entry(w.instance_id).or_insert((depth, w));
+        }
+    }
+
+    // Pass 2a: exact matching non-empty w:id at the same depth.
+    for (&oid, &(odepth, ow)) in &orig_unique {
+        if orig_to_mod.contains_key(&oid) || is_repeating_section_item(&ow.shell) {
+            continue;
+        }
+        let Some(orig_id) = sdt_pr_val(&ow.shell, "id") else {
+            continue;
+        };
+        if let Some((&mid, &(_, mw))) = mod_unique.iter().find(|(&mid, &(mdepth, mw))| {
+            !used_mod.contains(&mid)
+                && mdepth == odepth
+                && !is_repeating_section_item(&mw.shell)
+                && sdt_pr_val(&mw.shell, "id").as_deref() == Some(orig_id.as_str())
+                && row_wrapper_shells_compatible(&ow.shell, &mw.shell)
+        }) {
+            orig_to_mod.insert(oid, mw.clone());
+            used_mod.insert(mid);
+        }
+    }
+
+    // Pass 2b: exact matching non-empty w:tag or w:alias at the same depth.
+    for (&oid, &(odepth, ow)) in &orig_unique {
+        if orig_to_mod.contains_key(&oid) || is_repeating_section_item(&ow.shell) {
+            continue;
+        }
+        let orig_tag = sdt_pr_val(&ow.shell, "tag");
+        let orig_alias = sdt_pr_val(&ow.shell, "alias");
+        if orig_tag.is_none() && orig_alias.is_none() {
+            continue;
+        }
+        if let Some((&mid, &(_, mw))) = mod_unique.iter().find(|(&mid, &(mdepth, mw))| {
+            if used_mod.contains(&mid)
+                || mdepth != odepth
+                || is_repeating_section_item(&mw.shell)
+                || !row_wrapper_shells_compatible(&ow.shell, &mw.shell)
+            {
+                return false;
+            }
+            let tag_match = orig_tag.is_some() && sdt_pr_val(&mw.shell, "tag") == orig_tag;
+            let alias_match = orig_alias.is_some() && sdt_pr_val(&mw.shell, "alias") == orig_alias;
+            tag_match || alias_match
+        }) {
+            orig_to_mod.insert(oid, mw.clone());
+            used_mod.insert(mid);
+        }
+    }
+
+    orig_to_mod
+}
+
+fn remap_orig_wrappers(
+    wrappers: &[RowWrapper],
+    orig_to_mod: &BTreeMap<usize, RowWrapper>,
+) -> Vec<RowWrapper> {
+    wrappers
+        .iter()
+        .map(|w| orig_to_mod.get(&w.instance_id).cloned().unwrap_or_else(|| w.clone()))
+        .collect()
+}
+
 struct RowWrapperBuilder {
     out: Vec<XmlNode>,
     open: Vec<(RowWrapper, Vec<XmlNode>, SdtViewTrack)>,
@@ -786,6 +928,20 @@ fn diff_table_with_col_alignment(
     let m_refs: Vec<&str> = proj_mod.iter().map(String::as_str).collect();
 
     let ops = capture_diff_slices(Algorithm::Myers, &o_refs, &m_refs);
+    let mut equal_pairs = Vec::new();
+    for op in &ops {
+        if let DiffOp::Equal {
+            old_index,
+            new_index,
+            len,
+        } = *op
+        {
+            for off in 0..len {
+                equal_pairs.push((old_index + off, new_index + off));
+            }
+        }
+    }
+    let orig_to_mod = pair_orig_row_wrappers(orig_rows, mod_rows, &equal_pairs);
     let mut rb = RowWrapperBuilder::new(mod_rows);
 
     for op in ops {
@@ -887,7 +1043,8 @@ fn diff_table_with_col_alignment(
                             }
                         }
                     }
-                    rb.push_row(out_tr, &orow_w.wrappers, ChangeMode::Delete, ids);
+                    let remapped = remap_orig_wrappers(&orow_w.wrappers, &orig_to_mod);
+                    rb.push_row(out_tr, &remapped, ChangeMode::Delete, ids);
                 }
             }
             DiffOp::Insert {
@@ -962,7 +1119,8 @@ fn diff_table_with_col_alignment(
                             }
                         }
                     }
-                    rb.push_row(out_tr, &orow_w.wrappers, ChangeMode::Delete, ids);
+                    let remapped = remap_orig_wrappers(&orow_w.wrappers, &orig_to_mod);
+                    rb.push_row(out_tr, &remapped, ChangeMode::Delete, ids);
                 }
                 for mrow_w in &mod_rows[new_index..new_index + new_len] {
                     let mrow = &mrow_w.tr;
@@ -1210,6 +1368,14 @@ pub fn diff_table(
         }
     }
 
+    let equal_pairs: Vec<(usize, usize)> = plan
+        .iter()
+        .filter_map(|item| match *item {
+            RowPlan::Equal(oi, mi) => Some((oi, mi)),
+            _ => None,
+        })
+        .collect();
+    let orig_to_mod = pair_orig_row_wrappers(&orig_rows, &mod_rows, &equal_pairs);
     let mut rb = RowWrapperBuilder::new(&mod_rows);
     let mut max_cols = 0usize;
 
@@ -1235,7 +1401,8 @@ pub fn diff_table(
                 } else {
                     let del_row = mark_whole_row(&orow.tr, ChangeMode::Delete, ctx, ids, true)?;
                     record_cols(&del_row);
-                    rb.push_row(del_row, &orow.wrappers, ChangeMode::Delete, ids);
+                    let remapped = remap_orig_wrappers(&orow.wrappers, &orig_to_mod);
+                    rb.push_row(del_row, &remapped, ChangeMode::Delete, ids);
                     let ins_row = mark_whole_row(&mrow.tr, ChangeMode::Insert, ctx, ids, false)?;
                     record_cols(&ins_row);
                     rb.push_row(ins_row, &mrow.wrappers, ChangeMode::Insert, ids);
@@ -1245,7 +1412,8 @@ pub fn diff_table(
                 let orow = &orig_rows[oi];
                 let row = mark_whole_row(&orow.tr, ChangeMode::Delete, ctx, ids, true)?;
                 record_cols(&row);
-                rb.push_row(row, &orow.wrappers, ChangeMode::Delete, ids);
+                let remapped = remap_orig_wrappers(&orow.wrappers, &orig_to_mod);
+                rb.push_row(row, &remapped, ChangeMode::Delete, ids);
             }
             RowPlan::Insert(mi) => {
                 let mrow = &mod_rows[mi];
@@ -1264,7 +1432,8 @@ pub fn diff_table(
                     true,
                 )?;
                 record_cols(&row);
-                rb.push_row(row, &orow.wrappers, ChangeMode::MoveFrom, ids);
+                let remapped = remap_orig_wrappers(&orow.wrappers, &orig_to_mod);
+                rb.push_row(row, &remapped, ChangeMode::MoveFrom, ids);
             }
             RowPlan::MoveTo(mi, name) => {
                 let mrow = &mod_rows[mi];

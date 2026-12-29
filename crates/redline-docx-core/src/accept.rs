@@ -144,10 +144,70 @@ pub fn accept_tracked_changes_in_package(pkg: &mut DocxPackage) -> Result<bool, 
     Ok(changed)
 }
 
+fn is_custom_xml_range_marker(local: &str) -> bool {
+    matches!(
+        local,
+        "customXmlInsRangeStart"
+            | "customXmlInsRangeEnd"
+            | "customXmlDelRangeStart"
+            | "customXmlDelRangeEnd"
+            | "customXmlMoveFromRangeStart"
+            | "customXmlMoveFromRangeEnd"
+            | "customXmlMoveToRangeStart"
+            | "customXmlMoveToRangeEnd"
+    )
+}
+
+fn collect_custom_xml_range_ids(el: &XmlElement, scope: &NsScope, out: &mut BTreeSet<String>) {
+    let es = scope.push_element(el);
+    let (ns, l) = scope.resolve_tag(&el.tag);
+    if is_word_ns(ns) && is_custom_xml_range_marker(l) {
+        if let Some(id) = el.get_w_attr("id") {
+            if !id.is_empty() {
+                out.insert(id.to_string());
+            }
+        }
+    }
+    for c in el.child_elements() {
+        collect_custom_xml_range_ids(c, &es, out);
+    }
+}
+
+fn strip_custom_xml_ranges_by_id(
+    parent: &mut XmlElement,
+    scope: &NsScope,
+    ids: &BTreeSet<String>,
+) {
+    parent.children.retain(|node| {
+        let XmlNode::Element(el) = node else {
+            return true;
+        };
+        let (ns, l) = scope.resolve_tag(&el.tag);
+        if is_word_ns(ns) && is_custom_xml_range_marker(l) {
+            if let Some(id) = el.get_w_attr("id") {
+                if ids.contains(id) {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    for child in parent.child_elements_mut() {
+        let cscope = scope.push_element(child);
+        strip_custom_xml_ranges_by_id(child, &cscope, ids);
+    }
+}
+
 pub fn accept_in_doc(doc: &mut XmlDoc) {
     let scope = NsScope::new();
     let root_scope = scope.push_element(&doc.root);
-    accept_in_container(&mut doc.root, &root_scope);
+    let mut orphaned_ids = BTreeSet::new();
+    accept_in_container(&mut doc.root, &root_scope, &mut orphaned_ids);
+    // Drop any customXml*RangeStart/End left outside a structurally removed element
+    // so its ID never stays stuck in active_del_ids and wipes later surviving fields.
+    if !orphaned_ids.is_empty() {
+        strip_custom_xml_ranges_by_id(&mut doc.root, &root_scope, &orphaned_ids);
+    }
     // Clean any remaining tracked elements inside the root itself if root had children unwrapped.
     let mut active_del_ids = BTreeSet::new();
     unwrap_and_strip_content(&mut doc.root, &root_scope, &mut active_del_ids);
@@ -203,11 +263,15 @@ fn is_tbl_node(node: &XmlNode, scope: &NsScope) -> bool {
     is_word_ns(ns) && l == "tbl"
 }
 
-fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
+fn accept_in_container(
+    container: &mut XmlElement,
+    scope: &NsScope,
+    orphaned_ids: &mut BTreeSet<String>,
+) {
     // Recurse bottom-up first so inner tables/cells/text boxes are accepted first.
     for child in container.child_elements_mut() {
         let cscope = scope.push_element(child);
-        accept_in_container(child, &cscope);
+        accept_in_container(child, &cscope, orphaned_ids);
     }
 
     // 1. Delete rows with w:trPr/w:del and cells with w:tcPr/w:cellDel; drop emptied tables.
@@ -221,12 +285,15 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
         }
         let es = scope.push_element(el);
         if l == "tr" && flag_in_props(el, &es, "trPr", &["del"]) {
+            collect_custom_xml_range_ids(el, scope, orphaned_ids);
             return false;
         }
         if l == "tc" && flag_in_props(el, &es, "tcPr", &["cellDel"]) {
+            collect_custom_xml_range_ids(el, scope, orphaned_ids);
             return false;
         }
         if l == "tbl" && !tbl_has_row(el, &es) {
+            collect_custom_xml_range_ids(el, scope, orphaned_ids);
             return false;
         }
         true
@@ -360,7 +427,9 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
                 .find(|&j| is_content_node(&container.children[j], scope))
                 .is_some_and(|pi| is_p_node(&container.children[pi], scope));
             if next_is_tbl || prev_is_p {
-                container.children.remove(i);
+                if let XmlNode::Element(removed_p) = container.children.remove(i) {
+                    collect_custom_xml_range_ids(&removed_p, scope, orphaned_ids);
+                }
             }
         }
     }
@@ -402,7 +471,9 @@ fn accept_in_container(container: &mut XmlElement, scope: &NsScope) {
                     && !wrapper_is_wholly_deleted(el, &scope.push_element(el)))
         });
         if has_sibling_block {
-            container.children.remove(j);
+            if let XmlNode::Element(removed_w) = container.children.remove(j) {
+                collect_custom_xml_range_ids(&removed_w, scope, orphaned_ids);
+            }
         }
     }
 }
@@ -786,6 +857,54 @@ mod tests {
         let p = doc.root.first_child("body").unwrap().first_child("p").unwrap();
         assert!(p.first_child("sdt").is_none(), "deleted w:sdt shell must be removed");
         assert_eq!(p.word_text(), "Keep end.");
+        assert!(!doc_has_tracked_changes(&doc));
+    }
+
+    #[test]
+    fn preserves_later_sdts_after_accepting_struck_out_block_sdt_and_nested_move_from() {
+        let xml = format!(
+            r#"<w:document xmlns:w="{W_NS}"><w:body>
+            <w:customXmlDelRangeStart w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/>
+            <w:sdt><w:sdtPr><w:id w:val="100"/></w:sdtPr><w:sdtContent>
+              <w:customXmlDelRangeEnd w:id="1"/>
+              <w:customXmlMoveFromRangeStart w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"/>
+              <w:sdt><w:sdtPr><w:id w:val="101"/></w:sdtPr><w:sdtContent>
+                <w:customXmlMoveFromRangeEnd w:id="3"/>
+                <w:p><w:pPr><w:rPr><w:del w:id="4"/></w:rPr></w:pPr><w:del w:id="5"><w:r><w:delText>Gone</w:delText></w:r></w:del></w:p>
+                <w:customXmlMoveFromRangeStart w:id="6" w:author="A" w:date="2026-01-01T00:00:00Z"/>
+              </w:sdtContent></w:sdt>
+              <w:customXmlMoveFromRangeEnd w:id="6"/>
+              <w:customXmlDelRangeStart w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"/>
+            </w:sdtContent></w:sdt>
+            <w:customXmlDelRangeEnd w:id="2"/>
+            <w:sdt><w:sdtPr><w:id w:val="501"/></w:sdtPr><w:sdtContent>
+              <w:p><w:r><w:t>Surviving block</w:t></w:r></w:p>
+            </w:sdtContent></w:sdt>
+            <w:p><w:sdt><w:sdtPr><w:id w:val="502"/></w:sdtPr><w:sdtContent>
+              <w:r><w:t>Surviving inline</w:t></w:r>
+            </w:sdtContent></w:sdt></w:p>
+            </w:body></w:document>"#
+        );
+        let mut doc = XmlDoc::parse(&xml).unwrap();
+        accept_in_doc(&mut doc);
+        let body = doc.root.first_child("body").unwrap();
+        let mut sdt_ids = Vec::new();
+        fn collect(el: &XmlElement, out: &mut Vec<String>) {
+            for child in el.child_elements() {
+                if child.local() == "sdt" {
+                    let id = child
+                        .first_child("sdtPr")
+                        .and_then(|pr| pr.first_child("id"))
+                        .and_then(|n| n.get_w_attr("val"))
+                        .unwrap_or("")
+                        .to_string();
+                    out.push(id);
+                }
+                collect(child, out);
+            }
+        }
+        collect(body, &mut sdt_ids);
+        assert_eq!(sdt_ids, vec!["501".to_string(), "502".to_string()]);
         assert!(!doc_has_tracked_changes(&doc));
     }
 }
