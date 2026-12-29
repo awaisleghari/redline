@@ -9,6 +9,7 @@ import type {
   PdfCompareCheckInput,
   ScrubDocxCheckInput,
   StaticCheckInput,
+  ViewerCheckInput,
 } from './index';
 import type {
   AnnotatedPdfCheckRequest,
@@ -20,6 +21,7 @@ import type {
   PdfCheckRequest,
   PdfCompareCheckRequest,
   ScrubDocxCheckRequest,
+  ViewerCheckRequest,
 } from './protocol';
 
 interface Pending {
@@ -183,6 +185,17 @@ export class CheckerClient {
       removeHiddenText: input.removeHiddenText,
     };
     return this.sendRequest(request, [request.originalDocx, request.scrubbedDocx]);
+  }
+
+  /** Independent check comparing the static redline DOCX against laid-out viewer pages. */
+  async checkViewerPages(input: ViewerCheckInput): Promise<CheckReport> {
+    const request: ViewerCheckRequest = {
+      type: 'check-viewer',
+      id: this.nextId++,
+      staticRedline: copy(input.staticRedline),
+      pages: input.pages,
+    };
+    return this.sendRequest(request, [request.staticRedline]);
   }
 
   terminate(): void {

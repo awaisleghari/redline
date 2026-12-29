@@ -604,4 +604,78 @@ test.describe('Office Add-In (Word & Standalone)', { tag: '@browser-only' }, () 
     expect(Buffer.from(attached[2]!.base64, 'base64').subarray(0, 2).toString('latin1')).toBe('PK');
     expect(errors).toEqual([]);
   });
+
+  test('normal /addin comparison and Viewer Dialog load /docx-wasm/ and make zero /wasm/ requests', async ({ page, context }) => {
+    const errors = watchErrors(page);
+    const rustRequests: string[] = [];
+    const wasmRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/docx-wasm/')) rustRequests.push(req.url());
+      if (req.url().includes('/wasm/')) wasmRequests.push(req.url());
+    });
+    context.on('request', (req) => {
+      if (req.url().includes('/wasm/')) wasmRequests.push(req.url());
+    });
+    await stubOfficeCdn(page);
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.goto('/addin');
+
+    const pair = await buildPair(pairById('several-changes'));
+    await page.locator('#addin-original').setInputFiles({
+      name: 'original.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.original),
+    });
+    await page.locator('#addin-modified').setInputFiles({
+      name: 'modified.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.modified),
+    });
+    await page.locator('#addin-compare').click();
+    await expect(page.locator('#results-section')).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('#summary-verdict')).toHaveAttribute('data-passed', 'true');
+
+    const popupPromise = context.waitForEvent('page');
+    await page.locator('#open-viewer').click();
+    const dialog = await popupPromise;
+    await stubOfficeCdn(dialog);
+    await dialog.waitForLoadState('domcontentloaded');
+    await expect.poll(
+      async () => dialog.locator('#dialog-doc').evaluate((host) => host.shadowRoot?.querySelectorAll('.page-box').length ?? 0),
+      { timeout: 30_000 },
+    ).toBeGreaterThanOrEqual(2);
+    await expect(dialog.locator('#dialog-banner')).toBeHidden();
+    await dialog.close();
+
+    expect(rustRequests.length).toBeGreaterThan(0);
+    expect(wasmRequests).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test('forced Rust failure on /addin lazily loads docxodus and still produces a checked redline', async ({ page }) => {
+    const wasmRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/wasm/_framework/')) wasmRequests.push(req.url());
+    });
+    await stubOfficeCdn(page);
+    await page.route('**/docx-wasm/**', (route) => route.abort());
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.goto('/addin');
+
+    const pair = await buildPair(pairById('several-changes'));
+    await page.locator('#addin-original').setInputFiles({
+      name: 'original.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.original),
+    });
+    await page.locator('#addin-modified').setInputFiles({
+      name: 'modified.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(pair.modified),
+    });
+    await page.locator('#addin-compare').click();
+    await expect(page.locator('#results-section')).toBeVisible({ timeout: 90_000 });
+    await expect(page.locator('#summary-verdict')).toHaveAttribute('data-passed', 'true');
+    expect(wasmRequests.length).toBeGreaterThan(0);
+  });
 });

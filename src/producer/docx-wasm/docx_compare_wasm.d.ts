@@ -9,6 +9,8 @@ export function has_tracked_changes(docx: Uint8Array | number[]): boolean;
 
 export function init_panic_hook(): void;
 
+export function render_docx_to_html(docx: Uint8Array | number[]): string;
+
 export function roundtrip_docx(docx: Uint8Array | number[]): Uint8Array;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -19,6 +21,7 @@ export interface InitOutput {
     readonly compare_docx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly has_tracked_changes: (a: number, b: number, c: number) => void;
     readonly init_panic_hook: () => void;
+    readonly render_docx_to_html: (a: number, b: number, c: number) => void;
     readonly roundtrip_docx: (a: number, b: number, c: number) => void;
     readonly __wbindgen_export: (a: number, b: number, c: number) => void;
     readonly __wbindgen_export2: (a: number, b: number) => number;

@@ -472,7 +472,11 @@ async function runAddinComparison(): Promise<void> {
       let insightsDoc: LegalInsightsDoc | undefined;
       let insights: LegalInsightsReport | undefined;
       if (result.staticRedline.file) {
-        staticRedlineHtml = await producer.renderHtml(result.staticRedline.file);
+        try {
+          staticRedlineHtml = await producer.renderHtml(result.staticRedline.file, 'rust');
+        } catch {
+          staticRedlineHtml = await producer.renderHtml(result.staticRedline.file, 'docxodus');
+        }
         const wordFieldRefs = await extractWordFieldRefs(mod.bytes);
         insightsDoc = await fromStaticRedlineDocx(result.staticRedline.file, {
           wordFieldRefs,

@@ -141,10 +141,10 @@ export class CompareClient {
     return new Uint8Array(response.docx);
   }
 
-  /** The document as a web page, for the in-page viewer. */
-  async renderHtml(docx: Uint8Array): Promise<string> {
+  /** The document as a web page, for the in-page viewer (defaults to native Rust; 'docxodus' is lazy fallback). */
+  async renderHtml(docx: Uint8Array, engine: CompareEngine = 'rust'): Promise<string> {
     const response = await this.send(
-      (id) => ({ type: 'render-html', id, docx: copy(docx) }),
+      (id) => ({ type: 'render-html', id, docx: copy(docx), engine }),
       (request) => (request.type === 'render-html' ? [request.docx] : []),
     );
     if (response.type !== 'rendered') throw new Error('The viewer gave an unexpected reply.');

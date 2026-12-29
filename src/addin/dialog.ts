@@ -11,8 +11,9 @@ import { runIssuesListExport } from '../app/issues-list-flow';
 import { buildPdfInsightsDoc, buildWordInsightsDoc, findJumpElement } from '../app/legal-insights-adapter';
 import { renderFlowingRedlineView } from '../app/pdf-flowing-view';
 import { OriginalPagesView } from '../app/pdf-original-view';
-import { buildRedline, clear, contentOf, fit, layOut, showPages, type PagesView } from '../app/redline-view';
+import { buildRedline, clear, contentOf, extractViewerSnapshot, fit, layOut, showPages, type PagesView } from '../app/redline-view';
 import { CheckerClient } from '../checker/checker-client';
+import { CompareClient } from '../producer/compare-client';
 import {
   analyzeLegalInsights,
   buildIssuesList,
@@ -198,12 +199,49 @@ async function mountPayload(data: DialogViewerPayload): Promise<void> {
   stopIndex = 0;
 
   if (data.pairKind === 'docx-docx' && data.staticRedlineHtml) {
-    const model = buildRedline(data.staticRedlineHtml);
+    let model = buildRedline(data.staticRedlineHtml);
     pagesView = await layOut(docEl, model);
     stopCount = model.stops;
     showPages(docEl, pagesView, pagesShown);
     applyZoom();
     updateCounter();
+    if (data.staticRedlineDocx) {
+      checker ??= new CheckerClient();
+      let check = await checker.checkViewerPages({
+        staticRedline: data.staticRedlineDocx,
+        pages: extractViewerSnapshot(contentOf(docEl)),
+      });
+      if (!check.passed) {
+        try {
+          const fallbackClient = new CompareClient();
+          try {
+            const fallbackHtml = await fallbackClient.renderHtml(data.staticRedlineDocx, 'docxodus');
+            const fallbackModel = buildRedline(fallbackHtml);
+            const fallbackPages = await layOut(docEl, fallbackModel);
+            model = fallbackModel;
+            pagesView = fallbackPages;
+            stopCount = model.stops;
+            showPages(docEl, pagesView, pagesShown);
+            applyZoom();
+            updateCounter();
+            check = await checker.checkViewerPages({
+              staticRedline: data.staticRedlineDocx,
+              pages: extractViewerSnapshot(contentOf(docEl)),
+            });
+          } finally {
+            fallbackClient.terminate();
+          }
+        } catch {
+          // Keep showing the laid-out pages and surface the non-blocking warning below.
+        }
+      }
+      if (!check.passed) {
+        el('dialog-banner').textContent = 'Some words or clause numbers on screen may differ from the Word file. The downloaded Word files passed every check.';
+        setHidden('dialog-banner', false);
+      } else {
+        setHidden('dialog-banner', true);
+      }
+    }
 
     insightsDoc = await buildWordInsightsDoc(contentOf(docEl), {
       modifiedDocxBytes: data.modifiedDocxBytes,

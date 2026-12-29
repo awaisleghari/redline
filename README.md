@@ -44,9 +44,13 @@ built to is in `docs/design/`: open `docs/design/palette.html` to see every
 colour and component working. Anything new follows
 `docs/design/3-styling-anything-new.md`.
 
-The comparison engine is [docxodus](https://www.npmjs.com/package/docxodus), a
-.NET engine compiled to WebAssembly. `npm run dev` and `npm run build` copy its
-runtime files into `public/wasm/` automatically.
+The Word-to-Word comparison engine and DOCX-to-HTML viewer renderer are written
+in Rust (`crates/redline-docx-core`) and compiled to WebAssembly
+(`public/docx-wasm/`). [docxodus](https://www.npmjs.com/package/docxodus)
+provides the plain-JavaScript `PaginationEngine` for page layout; its .NET
+runtime (`public/wasm/`) is loaded lazily only as a fallback if the Rust
+comparison or viewer renderer fails or is refused by the Checker.
+`npm run dev` and `npm run build` stage both runtimes automatically.
 
 ## Tests
 
@@ -254,6 +258,9 @@ Mono, Carlito, Caladea and Gelasio, unmodified, as WOFF2 files, under the SIL
 Open Font License (`public/fonts/standins/OFL.txt`, with each font's copyright
 notice).
 
-Libraries of note: `docxodus` (MIT; the compare engine and the viewer's page
-layout), `pdf-lib` (MIT; cuts the changed-pages PDF) and PDF.js (Apache-2.0;
-the Checker's reading of PDFs).
+Libraries of note: `crates/redline-docx-core` (MIT; Rust Word comparison engine
+and DOCX-to-HTML viewer renderer, compiled to WebAssembly), `docxodus` (MIT;
+plain-JavaScript `PaginationEngine` and lazy-loaded .NET fallback), `pdf-lib`
+(MIT; cuts the changed-pages PDF) and PDF.js (Apache-2.0; the Checker's reading
+of PDFs). The Checker also includes an independent viewer completeness check
+(`src/checker/viewer-check.ts`).

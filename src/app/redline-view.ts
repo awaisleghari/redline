@@ -473,6 +473,7 @@ export async function layOut(host: HTMLElement, model: RedlineModel): Promise<Pa
   await fontsSettled(() => void staging.offsetHeight);
   // The viewer may have been emptied, or given another document, while the fonts were on their way.
   if (!model.body.isConnected) throw new Error('the viewer was given another document');
+  staging.querySelectorAll('tr').forEach((tr, i) => tr.setAttribute('data-rl-row', String(i + 1)));
   new PaginationEngine(staging, container, { showPageNumbers: false, fragmentParagraphs: true, alignBaselinesToWord: true, commentColumnPlacement: 'outside' }).paginate();
   // The pages now hold everything; what they were made from is no longer needed.
   staging.remove();
@@ -574,4 +575,185 @@ export function measureStopPositions(elements: Iterable<HTMLElement>, total: num
     if (chg >= 1 && chg <= total && !firsts[chg - 1] && !el.closest('[hidden]')) firsts[chg - 1] = el;
   }
   return firsts.map((first) => (first ? first.getBoundingClientRect().top - origin : Number.POSITIVE_INFINITY));
+}
+
+export interface ViewerBlockSnap {
+  kind: 'body' | 'textbox' | 'footnote' | 'endnote' | 'header' | 'footer';
+  text: string;
+  listMarker?: string;
+}
+
+export interface ViewerPageSnap {
+  page: number;
+  blocks: ViewerBlockSnap[];
+}
+
+const SKIP_INLINE_SELECTOR =
+  '.footnote-ref, .endnote-ref, .footnote-number, [data-field="PAGE"], [data-field="NUMPAGES"], [data-field="SECTIONPAGES"], [data-legacy-page-number="true"], [data-list-marker], [data-footnote-separator], [data-docx-repeated-header-row="true"]';
+
+const BLOCK_SEP_TAGS = new Set(['p', 'div', 'tr', 'td', 'th', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+
+function cleanBlockText(el: Element): string {
+  const out: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (node.nodeValue) out.push(node.nodeValue);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const child = node as Element;
+    if (child.matches(SKIP_INLINE_SELECTOR)) return;
+    if (child.hasAttribute('data-docx-tab')) {
+      out.push(' ');
+      return;
+    }
+    if (child.localName === 'br') {
+      out.push(' ');
+      return;
+    }
+    const isBlock = child !== el && BLOCK_SEP_TAGS.has(child.localName);
+    if (isBlock) out.push(' ');
+    for (let c = child.firstChild; c; c = c.nextSibling) walk(c);
+    if (isBlock) out.push(' ');
+  };
+  walk(el);
+  return out.join('');
+}
+
+function listMarkerText(p: Element): string | undefined {
+  const marker = p.querySelector(':scope > [data-list-marker]');
+  if (!marker) return undefined;
+  const text = (marker.textContent ?? '').replace(/\s+/g, '').trim();
+  return text || undefined;
+}
+
+/**
+ * Extract an ordered text & automatic clause-number snapshot from laid-out `.page-box` elements
+ * for the independent Checker (`src/checker/viewer-check.ts`).
+ */
+export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
+  const boxes = Array.from(root.querySelectorAll<HTMLElement>('.page-container > .page-box'));
+  let openRow: { id: string; targetBlocks: ViewerBlockSnap[]; cells: ViewerBlockSnap[][] } | null = null;
+  const flushOpenRow = (): void => {
+    if (!openRow) return;
+    for (const cellBlocks of openRow.cells) {
+      for (const blk of cellBlocks) openRow.targetBlocks.push(blk);
+    }
+    openRow = null;
+  };
+
+  const pages = boxes.map((box, index) => {
+    const blocks: ViewerBlockSnap[] = [];
+    const page = Number(box.dataset.page ?? box.dataset.pageNumber ?? index + 1) || index + 1;
+
+    const pushEl = (el: Element, kind: ViewerBlockSnap['kind'], target: ViewerBlockSnap[]): void => {
+      if (el.closest('[data-docx-repeated-header-row="true"], [data-footnote-separator]')) return;
+      const listMarker = kind === 'body' ? listMarkerText(el) : undefined;
+      const text = cleanBlockText(el);
+      if (text.trim() || listMarker) {
+        target.push(listMarker ? { kind, text, listMarker } : { kind, text });
+      }
+    };
+
+    for (const header of Array.from(box.querySelectorAll(':scope > .page-header'))) {
+      const text = cleanBlockText(header);
+      if (text.trim()) blocks.push({ kind: 'header', text });
+    }
+
+    const content = box.querySelector(':scope > .page-content');
+    if (content) {
+      const walkContent = (parent: Element, target: ViewerBlockSnap[], inCell: boolean): void => {
+        for (let c = parent.firstElementChild; c; c = c.nextElementSibling) {
+          if (c.matches('[data-docx-repeated-header-row="true"], [data-footnote-separator], .page-break, [data-page-break="true"]')) continue;
+          if (c.matches('[data-docx-textbox]')) {
+            if (!inCell) flushOpenRow();
+            for (const p of Array.from(c.querySelectorAll('p, li, td, th'))) pushEl(p, 'textbox', target);
+            continue;
+          }
+          if (c.matches('section.endnotes, [data-pagination-safe-endnote="true"]')) {
+            if (!inCell) flushOpenRow();
+            if (c.localName === 'p') pushEl(c, 'endnote', target);
+            else for (const p of Array.from(c.querySelectorAll('p'))) pushEl(p, 'endnote', target);
+            continue;
+          }
+          if (c.matches('p, h1, h2, h3, h4, h5, h6')) {
+            if (!inCell) flushOpenRow();
+            // Check inline textboxes nested inside a paragraph separately.
+            const nestedBoxes = Array.from(c.querySelectorAll('[data-docx-textbox]'));
+            if (nestedBoxes.length === 0) {
+              pushEl(c, 'body', target);
+            } else {
+              const listMarker = listMarkerText(c);
+              const parts: string[] = [];
+              const walkP = (node: Node): void => {
+                if (node.nodeType === Node.TEXT_NODE) {
+                  if (node.nodeValue) parts.push(node.nodeValue);
+                  return;
+                }
+                if (node.nodeType !== Node.ELEMENT_NODE) return;
+                const el = node as Element;
+                if (el.matches(SKIP_INLINE_SELECTOR) || el.matches('[data-docx-textbox]')) return;
+                if (el.hasAttribute('data-docx-tab') || el.localName === 'br') {
+                  parts.push(' ');
+                  return;
+                }
+                for (let ch = el.firstChild; ch; ch = ch.nextSibling) walkP(ch);
+              };
+              walkP(c);
+              const text = parts.join('');
+              if (text.trim() || listMarker) {
+                target.push(listMarker ? { kind: 'body', text, listMarker } : { kind: 'body', text });
+              }
+              for (const tb of nestedBoxes) {
+                for (const tp of Array.from(tb.querySelectorAll('p, li, td, th'))) pushEl(tp, 'textbox', target);
+              }
+            }
+            continue;
+          }
+          if (c.matches('table')) {
+            for (const row of Array.from(c.querySelectorAll('tr'))) {
+              if (row.closest('table') !== c) continue;
+              if (row.matches('[data-docx-repeated-header-row="true"]')) continue;
+              const cells = Array.from(row.children).filter((cell) => cell.localName === 'td' || cell.localName === 'th');
+              if (inCell) {
+                for (const cell of cells) walkContent(cell, target, true);
+                continue;
+              }
+              const rowId = row.getAttribute('data-rl-row');
+              if (rowId && openRow && openRow.id === rowId && openRow.cells.length === cells.length) {
+                cells.forEach((cell, ci) => walkContent(cell, openRow!.cells[ci]!, true));
+              } else {
+                flushOpenRow();
+                if (rowId) {
+                  const rowState = { id: rowId, targetBlocks: target, cells: cells.map(() => [] as ViewerBlockSnap[]) };
+                  openRow = rowState;
+                  cells.forEach((cell, ci) => walkContent(cell, rowState.cells[ci]!, true));
+                } else {
+                  for (const cell of cells) walkContent(cell, target, true);
+                }
+              }
+            }
+            continue;
+          }
+          walkContent(c, target, inCell);
+        }
+      };
+      walkContent(content, blocks, false);
+    }
+
+    for (const fnItem of Array.from(box.querySelectorAll(':scope > .page-footnotes .footnote-item'))) {
+      const text = cleanBlockText(fnItem);
+      if (text.trim()) blocks.push({ kind: 'footnote', text });
+    }
+
+    for (const footer of Array.from(box.querySelectorAll(':scope > .page-footer'))) {
+      const text = cleanBlockText(footer);
+      if (text.trim()) blocks.push({ kind: 'footer', text });
+    }
+
+    return { page, blocks };
+  });
+
+  flushOpenRow();
+  return pages;
 }

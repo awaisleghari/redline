@@ -28,6 +28,8 @@ export interface RenderRequest {
   type: 'render-html';
   id: number;
   docx: ArrayBuffer;
+  /** Renderer engine to run (defaults to 'rust'; 'docxodus' loads .NET WASM on demand as fallback). */
+  engine?: CompareEngine;
 }
 
 export interface ChangedPagesRequest {

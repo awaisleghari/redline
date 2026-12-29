@@ -28,6 +28,8 @@ export type { IssuesListCheckInput } from './issues-list-check';
 export { checkIssuesList } from './issues-list-check';
 export type { ScrubDocxCheckInput } from './scrub-check';
 export { checkScrubbedDocx } from './scrub-check';
+export type { ViewerBlockKind, ViewerBlockSnapshot, ViewerCheckInput, ViewerPageSnapshot } from './viewer-check';
+export { checkViewerPages } from './viewer-check';
 export { CHECK_TITLES, CHECKS_FOR, OUTPUT_NAME, PDF_COMPARE_CHECKS, PDF_COMPARE_TIER, reportAsText } from './report';
 
 export interface UploadCache {
