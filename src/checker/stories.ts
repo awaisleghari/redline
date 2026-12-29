@@ -54,6 +54,11 @@ export const STATIC_KINDS: readonly StaticKind[] = ['inserted', 'deleted', 'move
 /** The kind of change a character code records, if any. */
 export const kindOfCode = (code: number): StaticKind | undefined => STATIC_KINDS[Math.floor(code / CHAR.kindUnit) - 1];
 
+/** Optional legacy form-field definition carried on a `fldChar begin` (only populated in view='all'). */
+export type FieldDef =
+  | { kind: 'checkbox'; checked: boolean }
+  | { kind: 'dropdown'; value: string };
+
 /** One paragraph (or structure marker) of a story, with what the checks beyond plain text need. */
 export interface Para {
   text: string;
@@ -85,6 +90,8 @@ export interface Para {
    * compared with the upload (break-notes.ts). Absent when there are none.
    */
   joins?: number[];
+  /** Only in `view === 'all'`: form-field definitions aligned with each `MARK.fieldBegin` in `text`. */
+  fieldDefs?: (FieldDef | null)[];
 }
 
 /** One link within a paragraph: characters `start` (included) to `end` (not included) point to `target`. */
@@ -358,6 +365,8 @@ interface Context {
   cellEnd?: { paragraph: XmlElement; first: boolean; rowKind?: StaticKind };
   /** Where, in the text being assembled, a paragraph break that a note stands for has been joined (see Para.joins). */
   joins: number[];
+  /** Form-field definitions aligned with MARK.fieldBegin (populated only when view === 'all'). */
+  fieldDefs: (FieldDef | null)[];
   /** Paragraphs of text boxes met while reading this story. */
   textBoxes: Para[];
   notes: NoteRef[];
@@ -396,7 +405,7 @@ interface Source {
 }
 
 function newContext(view: View, problems: string[], source: Source): Context {
-  return { view, paragraphs: [], pending: '', meta: '', code: 0, spans: [], layoutNotes: [], topLevel: false, paragraphStyle: undefined, oldNumber: '', lastMarkRemoved: false, lastMarkNoted: false, joins: [], textBoxes: [], notes: [], sections: [], sectionEnds: [], problems, source };
+  return { view, paragraphs: [], pending: '', meta: '', code: 0, spans: [], layoutNotes: [], topLevel: false, paragraphStyle: undefined, oldNumber: '', lastMarkRemoved: false, lastMarkNoted: false, joins: [], fieldDefs: [], textBoxes: [], notes: [], sections: [], sectionEnds: [], problems, source };
 }
 
 /** Record text being emitted, with the current character code, and hand it back. */
@@ -710,6 +719,29 @@ function inlineText(element: XmlElement, context: Context): string {
           continue;
         case 'fldChar': {
           const type = attribute(node, W, 'fldCharType');
+          if (type === 'begin' && context.view === 'all') {
+            const ff = child(node, W, 'ffData');
+            let def: FieldDef | null = null;
+            if (ff) {
+              const cb = child(ff, W, 'checkBox');
+              const dd = child(ff, W, 'ddList');
+              if (cb) {
+                const chEl = child(cb, W, 'checked');
+                const defEl = child(cb, W, 'default');
+                const flagEl = chEl ?? defEl;
+                const raw = flagEl ? (attribute(flagEl, W, 'val') ?? '1').toLowerCase() : '0';
+                const checked = flagEl !== undefined && raw !== '0' && raw !== 'false' && raw !== 'off';
+                def = { kind: 'checkbox', checked };
+              } else if (dd) {
+                const entries = dd.children.filter((c) => is(c, W, 'listEntry')).map((c) => attribute(c, W, 'val') ?? '');
+                const resEl = child(dd, W, 'result') ?? child(dd, W, 'default');
+                const idx = resEl ? Number(attribute(resEl, W, 'val') ?? 0) : 0;
+                const chosen = Number.isInteger(idx) && idx >= 0 && idx < entries.length ? entries[idx]! : '';
+                def = { kind: 'dropdown', value: chosen };
+              }
+            }
+            context.fieldDefs.push(def);
+          }
           text += emit(context, type === 'begin' ? MARK.fieldBegin : type === 'separate' ? MARK.fieldResult : type === 'end' ? MARK.fieldEnd : '');
           continue;
         }
@@ -718,6 +750,7 @@ function inlineText(element: XmlElement, context: Context): string {
           text += emit(context, node.text); // the field's code: compared, so a cross-reference cannot be silently repointed
           continue;
         case 'fldSimple':
+          if (context.view === 'all') context.fieldDefs.push(null);
           text += emit(context, `${MARK.fieldBegin}${attribute(node, W, 'instr') ?? ''}${MARK.fieldResult}`);
           text += inlineText(node, context);
           text += emit(context, MARK.fieldEnd);
@@ -777,6 +810,16 @@ function inlineText(element: XmlElement, context: Context): string {
         default:
           break;
       }
+    } else if (context.view === 'all' && node.ns === M_NS && node.name === 'd') {
+      const dPr = child(node, M_NS, 'dPr');
+      const sepEl = dPr && child(dPr, M_NS, 'sepChr');
+      const sepChr = (sepEl && (attribute(sepEl, M_NS, 'val') ?? [...sepEl.attributes].find(([k]) => k === 'val')?.[1])) ?? '|';
+      const args = node.children.filter((c) => c.ns === M_NS && c.name === 'e');
+      args.forEach((arg, idx) => {
+        if (idx > 0 && sepChr) text += emit(context, sepChr, true);
+        text += inlineText(arg, context);
+      });
+      continue;
     }
     text += inlineText(node, context);
   }
@@ -786,10 +829,13 @@ function inlineText(element: XmlElement, context: Context): string {
 /** Close the paragraph being assembled and add it to the story. */
 function closeParagraph(context: Context, number: string, removed: boolean, listed = false, bullet = '', markKind?: StaticKind): void {
   if (context.meta.length !== context.pending.length) throw new Error('internal error: character details are out of step with the text');
-  context.paragraphs.push({ text: context.pending, meta: context.meta, number, oldNumber: context.oldNumber, removed, listed, bullet, markKind });
-  if (context.spans.length > 0) context.paragraphs[context.paragraphs.length - 1]!.links = context.spans;
-  if (context.joins.length > 0) context.paragraphs[context.paragraphs.length - 1]!.joins = context.joins;
+  const para: Para = { text: context.pending, meta: context.meta, number, oldNumber: context.oldNumber, removed, listed, bullet, markKind };
+  if (context.spans.length > 0) para.links = context.spans;
+  if (context.joins.length > 0) para.joins = context.joins;
+  if (context.fieldDefs.some((d) => d !== null)) para.fieldDefs = context.fieldDefs;
+  context.paragraphs.push(para);
   context.joins = [];
+  context.fieldDefs = [];
   context.spans = [];
   context.pending = '';
   context.meta = '';

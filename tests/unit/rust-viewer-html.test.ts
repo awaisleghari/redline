@@ -823,13 +823,14 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     expect(html.slice(mathPos, afterPos)).toContain('<br />');
   });
 
-  it('does not set overflow-wrap: break-word on body or p so PaginationEngine avoids mid-word page splits', async () => {
-    const docx = await buildDocx(`<w:p><w:r><w:t>Normal text.</w:t></w:r></w:p><w:sectPr/>`);
+  it('sets white-space: pre-wrap on p and overflow-wrap: break-word on body and p (Items 11 & 12)', async () => {
+    const docx = await buildDocx(`<w:p><w:r><w:t xml:space="preserve">A    B</w:t></w:r></w:p><w:sectPr/>`);
     const html = renderHtml(docx);
     const bodyRule = html.match(/\bbody\s*\{([^}]*)\}/)?.[1] ?? '';
     const pRule = html.match(/(?:^|\n)p\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(bodyRule).not.toContain('overflow-wrap: break-word');
-    expect(pRule).not.toContain('overflow-wrap: break-word');
+    expect(bodyRule).toContain('overflow-wrap: break-word');
+    expect(pRule).toContain('overflow-wrap: break-word');
+    expect(pRule).toContain('white-space: pre-wrap');
   });
 
   it('caps tab widths to table cell width and leaves slack on bold right-aligned tab lines', async () => {
@@ -850,7 +851,282 @@ describe('Rust DOCX->HTML viewer renderer', () => {
 
     const boldTab = html.match(/SECTION ONE GENERAL PROVISIONS AND DEFINITIONS[\s\S]*?width:\s*([0-9.]+)pt[^>]*><span data-docx-tab="right"/);
     expect(boldTab, 'expected right tab on bold TOC line').toBeTruthy();
-    // Conservative bold width + 6% slack + 4pt margin should produce a noticeably smaller gap than naive estimate (~170pt vs ~190pt+).
     expect(parseFloat(boldTab![1]!)).toBeLessThan(160.0);
+  });
+
+  it('Follow-up 1: renders OMML delimiters (default and custom), radicals, and n-ary operators', async () => {
+    const body =
+      `<w:p><m:oMath>` +
+      `<m:d><m:dPr/><m:e><m:r><m:t>1-X</m:t></m:r></m:e></m:d><m:r><m:t>*100</m:t></m:r>` +
+      `<m:r><m:t>+</m:t></m:r>` +
+      `<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/><m:sepChr m:val=";"/></m:dPr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:d>` +
+      `<m:r><m:t>+</m:t></m:r>` +
+      `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad>` +
+      `<m:r><m:t>+</m:t></m:r>` +
+      `<m:rad><m:radPr/><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>y</m:t></m:r></m:e></m:rad>` +
+      `<m:r><m:t>+</m:t></m:r>` +
+      `<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>i=1</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:r><m:t>i</m:t></m:r></m:e></m:nary>` +
+      `</m:oMath></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    const mathText = (html.match(/<span[^>]*data-docx-math="true"[^>]*>([\s\S]*?)<\/span>\s*<\/p>/)?.[1] ?? '').replace(/<[^>]+>/g, '');
+    expect(mathText).toContain('(1-X)*100');
+    expect(mathText).toContain('[a;b]');
+    expect(mathText).toContain('√x');
+    expect(mathText).toContain('3√y');
+    expect(mathText).toContain('∑i=1ni');
+  });
+
+  it('Follow-up 2: renders legacy FORMCHECKBOX (checked and empty) and FORMDROPDOWN chosen item from w:ffData', async () => {
+    const body =
+      `<w:p>` +
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="C1"/><w:checkBox><w:sizeAuto/><w:default w:val="0"/></w:checkBox></w:ffData></w:fldChar></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="C2"/><w:checkBox><w:sizeAuto/><w:default w:val="0"/><w:checked w:val="1"/></w:checkBox></w:ffData></w:fldChar></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="D1"/><w:ddList><w:result w:val="1"/><w:listEntry w:val="Alpha"/><w:listEntry w:val="Beta"/><w:listEntry w:val="Gamma"/></w:ddList></w:ffData></w:fldChar></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> FORMDROPDOWN </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `</w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('data-docx-form-field="checkbox"');
+    expect(html).toContain('☐');
+    expect(html).toContain('☑');
+    expect(html).toContain('data-docx-form-field="dropdown"');
+    expect(html).toContain('Beta');
+  });
+
+  it('Follow-up 3: honors per-section footnotePr/endnotePr (numFmt, numStart, eachSect, eachPage) and customMarkFollows', async () => {
+    const body =
+      `<w:p><w:r><w:t>Sec1</w:t></w:r>` +
+      `<w:r><w:footnoteReference w:id="1"/></w:r>` +
+      `<w:r><w:footnoteReference w:id="2" w:customMarkFollows="1"/><w:t>*</w:t></w:r>` +
+      `<w:r><w:footnoteReference w:id="3"/></w:r>` +
+      `</w:p>` +
+      `<w:p><w:pPr><w:sectPr><w:footnotePr><w:numFmt w:val="lowerLetter"/><w:numStart w:val="5"/><w:numRestart w:val="eachSect"/></w:footnotePr></w:sectPr></w:pPr><w:r><w:t>Break</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>Sec2</w:t></w:r><w:r><w:footnoteReference w:id="4"/></w:r><w:r><w:footnoteReference w:id="5"/></w:r></w:p>` +
+      `<w:sectPr><w:footnotePr><w:numFmt w:val="decimal"/><w:numStart w:val="1"/><w:numRestart w:val="eachPage"/></w:footnotePr></w:sectPr>`;
+    const footnotes =
+      `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> NoteE</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="2"><w:p><w:r><w:t>* CustomNote</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="3"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> NoteF</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="4"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> NoteOne</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="5"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> NoteTwo</w:t></w:r></w:p></w:footnote>`;
+    const html = renderHtml(await buildDocx(body, { footnotes }));
+    expect(html).toContain('data-footnote-id="1" data-display-number="e"');
+    expect(html).toContain('data-footnote-id="2" data-custom-mark="true"');
+    expect(html).not.toMatch(/data-footnote-id="2"[^>]*data-display-number=/);
+    expect(html).not.toMatch(/data-footnote-id="2"[^>]*>\s*<sup>1<\/sup>/);
+    expect(html).toContain('data-footnote-id="3" data-display-number="f"');
+    expect(html).toContain('data-fn-restart="eachPage"');
+  });
+
+  it('Follow-up 4: inherits style numId when paragraph sets direct ilvl only', async () => {
+    const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="${W}">
+      <w:style w:type="paragraph" w:styleId="Clause"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>
+    </w:styles>`;
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%2)"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body =
+      `<w:p><w:pPr><w:pStyle w:val="Clause"/></w:pPr><w:r><w:t>Top</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="Clause"/><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr><w:r><w:t>Sub</w:t></w:r></w:p>` +
+      `<w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body, { styles, numbering }));
+    expect(html).toContain('>1.</span>');
+    expect(html).toContain('>(a)</span>');
+  });
+
+  it('Follow-up 6: renders auto/unset text as white on dark cell/paragraph/run fills while preserving explicit and redline colors', async () => {
+    const body =
+      `<w:tbl><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc>` +
+      `<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="002060"/></w:tcPr>` +
+      `<w:p><w:r><w:t>AutoDarkCell</w:t></w:r>` +
+      `<w:r><w:rPr><w:color w:val="auto"/></w:rPr><w:t>ExplicitAuto</w:t></w:r>` +
+      `<w:r><w:rPr><w:color w:val="FF0000"/><w:strike/></w:rPr><w:t>RedlineDel</w:t></w:r>` +
+      `<w:r><w:rPr><w:color w:val="000000"/></w:rPr><w:t>ExplicitBlack</w:t></w:r>` +
+      `</w:p></w:tc></w:tr></w:tbl>` +
+      `<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="17365D"/></w:pPr><w:r><w:t>AutoDarkPara</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="000000"/></w:rPr><w:t>AutoDarkRun</w:t></w:r></w:p>` +
+      `<w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    const spanCss = (text: string): string => {
+      const m = html.match(new RegExp(`<span[^>]*class="[^"]*\\b(docx-r\\d+)\\b[^"]*"[^>]*>${text}</span>`));
+      expect(m, `missing span for ${text}`).toBeTruthy();
+      return html.match(new RegExp(`span\\.${m![1]!}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    };
+    expect(spanCss('AutoDarkCell')).toContain('color: #FFFFFF');
+    expect(spanCss('ExplicitAuto')).toContain('color: #FFFFFF');
+    expect(spanCss('RedlineDel')).toContain('color: #FF0000');
+    expect(spanCss('ExplicitBlack')).toContain('color: #000000');
+    expect(spanCss('AutoDarkPara')).toContain('color: #FFFFFF');
+    expect(spanCss('AutoDarkRun')).toContain('color: #FFFFFF');
+  });
+
+  it('Follow-up 7: carries DrawingML shape fill and border onto text boxes', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="3810000" cy="254000"/><wp:wrapTopAndBottom/><wp:docPr id="1" name="TB"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/>` +
+      `<wps:spPr><a:solidFill><a:srgbClr val="193D64"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="EF4056"/></a:solidFill></a:ln></wps:spPr>` +
+      `<wps:txbx><w:txbxContent><w:p><w:r><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:t>Have you:</w:t></w:r></w:p></w:txbxContent></wps:txbx>` +
+      `<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    const tbMatch = html.match(/<div[^>]*data-docx-textbox="true"[^>]*class="[^"]*\b(docx-tb\d+)\b[^"]*"/);
+    expect(tbMatch, 'expected styled textbox div').toBeTruthy();
+    const css = html.match(new RegExp(`div\\.${tbMatch![1]!}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    expect(css).toContain('background-color: #193D64');
+    expect(css).toContain('EF4056');
+  });
+
+  it('Follow-up 8: maps Wingdings 71/72/78, Wingdings 2, and Symbol Greek/brackets accurately', async () => {
+    const body =
+      `<w:p>` +
+      `<w:r><w:sym w:font="Wingdings" w:char="F071"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings" w:char="F072"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings" w:char="F078"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings 2" w:char="F050"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings 2" w:char="F052"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings 2" w:char="F053"/></w:r>` +
+      `<w:r><w:sym w:font="Symbol" w:char="F061"/></w:r>` +
+      `<w:r><w:sym w:font="Symbol" w:char="F062"/></w:r>` +
+      `<w:r><w:sym w:font="Symbol" w:char="F028"/></w:r>` +
+      `<w:r><w:sym w:font="Symbol" w:char="F029"/></w:r>` +
+      `</w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    const syms = Array.from(html.matchAll(/<span data-docx-symbol="true"[^>]*>([^<]*)<\/span>/g), (m) => m[1]);
+    expect(syms).toEqual(['☐', '☐', '☒', '✓', '☑', '☒', 'α', 'β', '(', ')']);
+  });
+
+  it('Follow-up 9 & 10: does not clamp left tabs by trailing text width and emits tab-stop position metadata', async () => {
+    const settings = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="${W}"><w:defaultTabStop w:val="720"/></w:settings>`;
+    const body =
+      `<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs><w:ind w:left="1440" w:hanging="720"/></w:pPr>` +
+      `<w:r><w:t>c.</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>${'longword '.repeat(25)}</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs></w:pPr>` +
+      `<w:r><w:t>TOC Entry</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>12</w:t></w:r></w:p>` +
+      `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`;
+    const html = renderHtml(await buildDocx(body, { settings }));
+    expect(html).toContain('data-docx-default-tab="36.0"');
+    expect(html).toContain('data-docx-tab-pos="72.0"');
+    expect(html).toContain('data-docx-tab-pos="450.0"');
+    const leftTab = html.match(/c\.<\/span><span[^>]*width:\s*([0-9.]+)pt[^>]*><span data-docx-tab="left"/);
+    expect(leftTab).toBeTruthy();
+    expect(parseFloat(leftTab![1]!)).toBeGreaterThan(20.0);
+  });
+
+  it('Follow-up 13: omits borders from <table> so cell border="nil" wins', async () => {
+    const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="${W}">
+      <w:style w:type="table" w:styleId="Grid"><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="000000"/><w:left w:val="single" w:sz="4" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:color="000000"/><w:right w:val="single" w:sz="4" w:color="000000"/></w:tblBorders></w:tblPr></w:style>
+    </w:styles>`;
+    const body =
+      `<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>` +
+      `<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/></w:tcBorders></w:tcPr>` +
+      `<w:p><w:r><w:t>Sig</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body, { styles }));
+    const tblCls = html.match(/<table[^>]*class="[^"]*\b(docx-t\d+)\b/)?.[1];
+    expect(tblCls).toBeTruthy();
+    const tblCss = html.match(new RegExp(`table\\.${tblCls!}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    expect(tblCss).not.toContain('border-top:');
+    expect(tblCss).not.toContain('border-left:');
+    expect(tblCss).not.toContain('border-bottom:');
+    expect(tblCss).not.toContain('border-right:');
+    const tdCls = html.match(/<td[^>]*class="[^"]*\b(docx-c\d+)\b/)?.[1];
+    const tdCss = html.match(new RegExp(`td\\.${tdCls!}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    expect(tdCss).toContain('border-top: none');
+  });
+
+  it('Follow-up 14: draws every picture AND text box inside a grouped drawing (wpg:wgp)', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="6107430" cy="1050290"/><wp:wrapTopAndBottom/><wp:docPr id="1" name="Grp"/>` +
+      `<a:graphic><a:graphicData uri="${WPG}"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6107430" cy="1050290"/><a:chOff x="0" y="0"/><a:chExt cx="6107" cy="1050"/></a:xfrm></wpg:grpSpPr>` +
+      `<pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="Icon1"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImg1"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="100" y="100"/><a:ext cx="300" cy="300"/></a:xfrm></pic:spPr></pic:pic>` +
+      `<pic:pic><pic:nvPicPr><pic:cNvPr id="3" name="Icon2"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImg2"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="500" y="100"/><a:ext cx="300" cy="300"/></a:xfrm></pic:spPr></pic:pic>` +
+      `<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:noFill/><a:ln w="25400"><a:solidFill><a:srgbClr val="EF4056"/></a:solidFill></a:ln></wps:spPr>` +
+      `<wps:txbx><w:txbxContent><w:p><w:r><w:t>Buyer tip text</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>` +
+      `</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
+    const docx = await buildDocx(body, {
+      media: { 'img1.png': PNG_1X1, 'img2.png': PNG_1X1 },
+      extraRels:
+        `<Relationship Id="rImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img1.png"/>` +
+        `<Relationship Id="rImg2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img2.png"/>`,
+    });
+    const html = renderHtml(docx);
+    expect((html.match(/<img\b/g) ?? []).length).toBe(2);
+    expect(html).toContain('Buyer tip text');
+  });
+
+  it('Follow-up 15: places wp:anchor floating pictures out of text flow in body and headers', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>254000</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="635000"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="FloatLogo"/>` +
+      `<a:graphic><a:graphicData uri="${PIC}"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="a.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImgBody"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r><w:r><w:t>BodyText</w:t></w:r></w:p>` +
+      `<w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>`;
+    const header =
+      `<w:p xmlns:wp="${WP}" xmlns:a="${A}" xmlns:pic="${PIC}"><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="635000"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="2" name="HdrLogo"/>` +
+      `<a:graphic><a:graphicData uri="${PIC}"><pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="b.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImgBody"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r><w:r><w:t>HdrText</w:t></w:r></w:p>`;
+    const docx = await buildDocx(body, {
+      headers: { rH1: header },
+      media: { 'logo.png': PNG_1X1 },
+      extraRels: `<Relationship Id="rImgBody" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>`,
+    });
+    const html = renderHtml(docx);
+    expect(html).toContain('data-docx-floating="true"');
+    expect(html).toContain('position: absolute');
+    expect(html).toContain('height: 0');
+    expect(html).toContain('left: 10.0pt');
+    expect(html).toContain('top: 20.0pt');
+  });
+
+  it('Follow-up 16: formats cardinalText, ordinalText, and ordinal numbering', async () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="cardinalText"/><w:lvlText w:val="ARTICLE %1"/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="ordinalText"/><w:lvlText w:val="%1 Clause"/></w:lvl></w:abstractNum>
+      <w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="ordinal"/><w:lvlText w:val="%1"/></w:lvl></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>
+    </w:numbering>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>A</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>B</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>C</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>D</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>E</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>F</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>G</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>H</w:t></w:r></w:p>` +
+      `<w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body, { numbering }));
+    expect(html).toContain('>ARTICLE One</span>');
+    expect(html).toContain('>ARTICLE Two</span>');
+    expect(html).toContain('>First Clause</span>');
+    expect(html).toContain('>Second Clause</span>');
+    expect(html).toContain('>1st</span>');
+    expect(html).toContain('>2nd</span>');
+    expect(html).toContain('>3rd</span>');
+    expect(html).toContain('>4th</span>');
+  });
+
+  it('Follow-up 17: treats w:br type="column" as a page break in a one-column section', async () => {
+    const docx = await buildDocx(
+      `<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:br w:type="column"/></w:r><w:r><w:t>After</w:t></w:r></w:p><w:sectPr/>`,
+    );
+    const html = renderHtml(docx);
+    expect(html).toContain('data-page-break="true"');
+    expect(html).not.toContain('data-column-break-before="true"');
   });
 });

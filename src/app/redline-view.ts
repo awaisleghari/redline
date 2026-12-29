@@ -377,7 +377,281 @@ const VIEW_CSS = `
 :is(.rl-cur, .rl-dialog-highlight) { border-radius: 2px; background-color: rgb(23 24 29 / .07) !important; box-shadow: 0 0 0 2px rgb(23 24 29 / .72); }
 :host(.rl-dark) .page-box { filter: invert(0.91) hue-rotate(180deg); }
 :host(.rl-dark) .page-box img { filter: invert(1) hue-rotate(180deg); }
+.page-header:has([data-docx-floating]), .page-footer:has([data-docx-floating]) { overflow: visible !important; }
 `;
+
+function formatEachPageNum(n: number, fmt: string): string {
+  if (fmt === 'decimalZero') return n < 10 ? `0${n}` : String(n);
+  if (fmt === 'lowerLetter' || fmt === 'upperLetter') {
+    if (n < 1) return '';
+    const ch = String.fromCharCode((fmt === 'upperLetter' ? 65 : 97) + ((n - 1) % 26));
+    return ch.repeat(Math.floor((n - 1) / 26) + 1);
+  }
+  if (fmt === 'lowerRoman' || fmt === 'upperRoman') {
+    if (n < 1 || n > 3999) return '';
+    const table: [number, string][] = [
+      [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
+      [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i'],
+    ];
+    let rem = n;
+    let out = '';
+    for (const [sz, sym] of table) {
+      while (rem >= sz) {
+        out += sym;
+        rem -= sz;
+      }
+    }
+    return fmt === 'upperRoman' ? out.toUpperCase() : out;
+  }
+  if (fmt === 'chicago') {
+    const syms = ['*', '†', '‡', '§'];
+    if (n < 1) return '';
+    return syms[(n - 1) % 4]!.repeat(Math.floor((n - 1) / 4) + 1);
+  }
+  return String(n);
+}
+
+/**
+ * Resolve tab spacer widths against actual rendered font metrics inside the browser
+ * before PaginationEngine paginates. Ensures left tabs reach their stop and right/center/decimal
+ * tabs share one crisp alignment edge even on bold, proportional, or wrapped TOC lines.
+ */
+function resolveTabsInContainer(container: HTMLElement, defaultTabPx: number, scale: number): void {
+  const safeScale = Number.isFinite(scale) && scale > 0.05 ? scale : 1;
+  const pxPerPt = 96 / 72;
+  const range = document.createRange();
+  const findRangeEndAfterTab = (p: HTMLElement, wrapEl: HTMLElement): { node: Node; offset: number } | undefined => {
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_ELEMENT);
+    walker.currentNode = wrapEl;
+    for (let el = walker.nextNode() as Element | null; el; el = walker.nextNode() as Element | null) {
+      if (el.hasAttribute('data-docx-tab-wrap') || el.hasAttribute('data-docx-tab') || el.localName === 'br') {
+        if (wrapEl.contains(el)) continue;
+        return { node: el.parentNode!, offset: Array.from(el.parentNode!.childNodes).indexOf(el) };
+      }
+    }
+    return undefined;
+  };
+  const measureRangeTextWidth = (p: HTMLElement, r: Range): number => {
+    let total = 0;
+    const tw = document.createTreeWalker(p, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    const sub = document.createRange();
+    for (let node = tw.nextNode(); node; node = tw.nextNode()) {
+      if (!r.intersectsNode(node)) continue;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const val = node.nodeValue ?? '';
+        if (!val) continue;
+        const startOff = node === r.startContainer ? r.startOffset : 0;
+        const endOff = node === r.endContainer ? r.endOffset : val.length;
+        if (endOff <= startOff) continue;
+        sub.setStart(node, startOff);
+        sub.setEnd(node, endOff);
+        for (const rect of Array.from(sub.getClientRects())) {
+          if (rect.width > 0.05) total += rect.width;
+        }
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node as Element;
+        if (el.localName === 'img' || (el.matches('[data-docx-symbol="true"], [data-docx-symbol-text]') && !el.textContent?.trim())) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0.05) total += rect.width;
+        }
+      }
+    }
+    return total;
+  };
+  interface TabStop {
+    posPx: number;
+    align: string;
+    leader: string;
+  }
+  const parseStops = (raw: string | undefined): TabStop[] => {
+    if (!raw) return [];
+    const stops: TabStop[] = [];
+    for (const part of raw.split(',')) {
+      if (!part) continue;
+      const [posStr, align = 'left', leader = ''] = part.split(':');
+      const posPt = Number(posStr);
+      if (!Number.isFinite(posPt)) continue;
+      stops.push({ posPx: posPt * pxPerPt, align, leader });
+    }
+    stops.sort((a, b) => a.posPx - b.posPx);
+    return stops;
+  };
+  const leaderBorder = (leader: string): string => {
+    if (leader === 'dot') return '1px dotted currentColor';
+    if (leader === 'hyphen' || leader === 'middleDot') return '1px dashed currentColor';
+    if (leader === 'underscore' || leader === 'heavy') return '1px solid currentColor';
+    return '';
+  };
+
+  for (const p of Array.from(container.querySelectorAll<HTMLElement>('p'))) {
+    const tabEls = Array.from(p.querySelectorAll<HTMLElement>('[data-docx-tab]'));
+    if (tabEls.length === 0) continue;
+    if (p.dataset.docxOrigMr !== undefined) {
+      p.style.marginRight = p.dataset.docxOrigMr;
+    }
+    const cs = getComputedStyle(p);
+    const marginLeftPx = parseFloat(cs.marginLeft) || 0;
+    const marginRightPx = parseFloat(cs.marginRight) || 0;
+    const pRect = p.getBoundingClientRect();
+    if (pRect.width <= 1) continue;
+    const originLeftZoomed = pRect.left - marginLeftPx * safeScale;
+    const colRightPx = (pRect.right - originLeftZoomed) / safeScale;
+    const fullRightPx = colRightPx + marginRightPx;
+    const fontPx = parseFloat(cs.fontSize) || 13.3;
+    const minGapPx = Math.max(2, fontPx * 0.2);
+    const stops = parseStops(p.dataset.docxTabs);
+    const hasHanging = p.dataset.docxHanging === '1';
+    let lineOneY: number | undefined;
+
+    for (const tabEl of tabEls) {
+      if (tabEl.closest('p') !== p) continue;
+      const wrapEl = tabEl.parentElement?.hasAttribute('data-docx-tab-wrap') ? tabEl.parentElement : tabEl;
+      wrapEl.style.width = '0px';
+      const tabRect = wrapEl.getBoundingClientRect();
+      if (lineOneY === undefined) lineOneY = tabRect.top;
+      const curX = (tabRect.left - originLeftZoomed) / safeScale;
+      const onFirstLine = Math.abs(tabRect.top - lineOneY) < fontPx * 0.6 * safeScale;
+      const isPtab = tabEl.getAttribute('data-docx-ptab') === 'true';
+      const isMarkerTab = tabEl.getAttribute('data-list-marker-tab') === 'true';
+
+      let align = tabEl.getAttribute('data-docx-tab') || 'left';
+      let leader = tabEl.getAttribute('data-docx-tab-leader') || '';
+      const stopPosRaw = tabEl.getAttribute('data-docx-tab-pos');
+      let stopX = stopPosRaw !== null && stopPosRaw !== '' ? Number(stopPosRaw) * pxPerPt : Number.NaN;
+
+      if (!isPtab && !isMarkerTab && stops.length > 0) {
+        const hangingStop = onFirstLine && hasHanging && curX < marginLeftPx - 0.5 ? marginLeftPx : undefined;
+        const explicit = stops.find((s) => s.posPx > curX + 0.5);
+        if (hangingStop !== undefined && (!explicit || hangingStop <= explicit.posPx + 0.5)) {
+          align = 'left';
+          stopX = hangingStop;
+          leader = '';
+        } else if (explicit) {
+          align = explicit.align;
+          stopX = explicit.posPx;
+          leader = explicit.leader;
+        } else {
+          align = 'left';
+          stopX = (Math.floor(curX / defaultTabPx + 1e-6) + 1) * defaultTabPx;
+          leader = '';
+        }
+        tabEl.setAttribute('data-docx-tab', align);
+        tabEl.setAttribute('data-docx-tab-pos', (stopX / pxPerPt).toFixed(2));
+        if (leader && leader !== 'none') tabEl.setAttribute('data-docx-tab-leader', leader);
+        else tabEl.removeAttribute('data-docx-tab-leader');
+        tabEl.style.borderBottom = leaderBorder(leader);
+      }
+
+      let gapPx: number;
+      if (align === 'left') {
+        const targetX = Number.isFinite(stopX) && stopX > curX + 0.5
+          ? stopX
+          : (Math.floor(curX / defaultTabPx + 1e-6) + 1) * defaultTabPx;
+        gapPx = Math.max(minGapPx, targetX - curX);
+      } else {
+        range.setStartAfter(wrapEl);
+        const stopEnd = findRangeEndAfterTab(p, wrapEl);
+        if (stopEnd) range.setEnd(stopEnd.node, stopEnd.offset);
+        else range.setEnd(p, p.childNodes.length);
+        const afterWidthPx = measureRangeTextWidth(p, range) / safeScale;
+        const limitRightPx =
+          Number.isFinite(stopX) && stopX > colRightPx + 0.5 && stopX <= fullRightPx + 0.5
+            ? Math.min(stopX, fullRightPx)
+            : colRightPx;
+        const effStopX = Number.isFinite(stopX) ? Math.min(stopX, limitRightPx) : colRightPx;
+        if (!stopEnd && Number.isFinite(stopX) && stopX > colRightPx + 0.5 && stopX <= fullRightPx + 0.5) {
+          if (p.dataset.docxOrigMr === undefined) p.dataset.docxOrigMr = p.style.marginRight;
+          const extraRightPx = stopX - colRightPx;
+          p.style.marginRight = `${Math.max(0, marginRightPx - extraRightPx).toFixed(2)}px`;
+        }
+        if (align === 'right' || align === 'end') {
+          const rawGap = effStopX - curX - afterWidthPx - 1.0;
+          if (rawGap >= minGapPx) {
+            gapPx = rawGap;
+          } else {
+            gapPx = Math.max(minGapPx, effStopX - marginLeftPx - afterWidthPx - 1.0);
+          }
+        } else if (align === 'center') {
+          gapPx = Math.max(minGapPx, Math.min(effStopX - curX - afterWidthPx / 2, limitRightPx - curX - afterWidthPx - 1.0));
+        } else {
+          const text = range.toString();
+          const dotIdx = text.indexOf('.');
+          let decPx = afterWidthPx;
+          if (dotIdx >= 0) {
+            const tw = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+            let seen = 0;
+            let dotFound = false;
+            for (let tn = tw.nextNode(); tn; tn = tw.nextNode()) {
+              if (!range.intersectsNode(tn)) continue;
+              const val = tn.nodeValue ?? '';
+              const startOff = tn === range.startContainer ? range.startOffset : 0;
+              const endOff = tn === range.endContainer ? range.endOffset : val.length;
+              const sliceLen = Math.max(0, endOff - startOff);
+              if (seen + sliceLen > dotIdx) {
+                const decRange = document.createRange();
+                decRange.setStart(range.startContainer, range.startOffset);
+                decRange.setEnd(tn, startOff + (dotIdx - seen));
+                decPx = measureRangeTextWidth(p, decRange) / safeScale;
+                dotFound = true;
+                break;
+              }
+              seen += sliceLen;
+            }
+            if (!dotFound) decPx = afterWidthPx;
+          }
+          gapPx = Math.max(minGapPx, Math.min(effStopX - curX - decPx, limitRightPx - curX - afterWidthPx - 1.0));
+        }
+      }
+      wrapEl.style.width = `${gapPx.toFixed(2)}px`;
+      tabEl.setAttribute('data-docx-tab-width', (gapPx / 96).toFixed(3));
+    }
+  }
+}
+
+function resolveBrowserTabs(staging: HTMLElement): void {
+  const defaultTabPt = Number(staging.dataset.docxDefaultTab) || 36;
+  const defaultTabPx = defaultTabPt * (96 / 72);
+  const sectionWidths = new Map<string, number>();
+  const containers: Array<{ el: HTMLElement; widthPt: number }> = [];
+
+  for (const sec of Array.from(staging.querySelectorAll<HTMLElement>(':scope > div[data-section-index]'))) {
+    const cw = Number(sec.dataset.contentWidth);
+    if (Number.isFinite(cw) && cw > 12) {
+      sectionWidths.set(sec.dataset.sectionIndex ?? '', cw);
+      containers.push({ el: sec, widthPt: cw });
+    }
+  }
+  const hfRegistry = staging.querySelector<HTMLElement>('#pagination-hf-registry');
+  const prevHfDisplay = hfRegistry?.style.display ?? '';
+  if (hfRegistry) {
+    hfRegistry.style.display = 'block';
+    hfRegistry.style.visibility = 'hidden';
+    for (const hf of Array.from(hfRegistry.querySelectorAll<HTMLElement>(':scope > [data-hf-type]'))) {
+      const cw = sectionWidths.get(hf.dataset.section ?? '');
+      if (cw) containers.push({ el: hf, widthPt: cw });
+    }
+  }
+
+  const saved: Array<{ el: HTMLElement; width: string; boxSizing: string }> = [];
+  for (const { el, widthPt } of containers) {
+    saved.push({ el, width: el.style.width, boxSizing: el.style.boxSizing });
+    el.style.width = `${widthPt}pt`;
+    el.style.boxSizing = 'border-box';
+  }
+
+  for (const { el } of containers) {
+    resolveTabsInContainer(el, defaultTabPx, 1);
+  }
+
+  for (const s of saved) {
+    s.el.style.width = s.width;
+    s.el.style.boxSizing = s.boxSizing;
+  }
+  if (hfRegistry) {
+    hfRegistry.style.display = prevHfDisplay;
+    hfRegistry.style.visibility = '';
+  }
+}
 
 export interface PagesView {
   /** How many pages the document has. */
@@ -473,12 +747,50 @@ export async function layOut(host: HTMLElement, model: RedlineModel): Promise<Pa
   await fontsSettled(() => void staging.offsetHeight);
   // The viewer may have been emptied, or given another document, while the fonts were on their way.
   if (!model.body.isConnected) throw new Error('the viewer was given another document');
+  const fnRestartEachPage = new Map<string, { start: number; fmt: string }>();
+  for (const sec of Array.from(staging.querySelectorAll<HTMLElement>(':scope > div[data-section-index][data-fn-restart="eachPage"]'))) {
+    const idx = sec.dataset.sectionIndex ?? '';
+    const start = Number(sec.dataset.fnStart) || 1;
+    const fmt = sec.dataset.fnFmt || 'decimal';
+    fnRestartEachPage.set(idx, { start, fmt });
+  }
+  container.dataset.docxDefaultTab = staging.dataset.docxDefaultTab ?? '36';
+  resolveBrowserTabs(staging);
   staging.querySelectorAll('tr').forEach((tr, i) => tr.setAttribute('data-rl-row', String(i + 1)));
   new PaginationEngine(staging, container, { showPageNumbers: false, fragmentParagraphs: true, alignBaselinesToWord: true, commentColumnPlacement: 'outside' }).paginate();
   // The pages now hold everything; what they were made from is no longer needed.
   staging.remove();
 
   const boxes = pageBoxes(root);
+  if (fnRestartEachPage.size > 0) {
+    for (const box of boxes) {
+      const cfg = fnRestartEachPage.get(box.dataset.sectionIndex ?? '');
+      if (!cfg) continue;
+      let num = cfg.start;
+      const labelById = new Map<string, string>();
+      for (const ref of Array.from(box.querySelectorAll<HTMLElement>('.footnote-ref[data-footnote-id]'))) {
+        if (ref.dataset.customMark === 'true') continue;
+        const id = ref.dataset.footnoteId!;
+        let label = labelById.get(id);
+        if (!label) {
+          label = formatEachPageNum(num++, cfg.fmt);
+          labelById.set(id, label);
+        }
+        const sup = ref.querySelector('sup');
+        if (sup) sup.textContent = label;
+      }
+      for (const item of Array.from(box.querySelectorAll<HTMLElement>('.page-footnotes .footnote-item[data-footnote-id]'))) {
+        if (item.dataset.customMark === 'true') continue;
+        const id = item.dataset.footnoteId!;
+        const label = labelById.get(id);
+        if (!label) continue;
+        item.dataset.displayNumber = label;
+        const numSpan = item.querySelector('.footnote-number span') ?? item.querySelector('.footnote-number');
+        if (numSpan) numSpan.textContent = label;
+      }
+    }
+  }
+
   const changed: number[] = [];
   const repeats: number[] = [];
   const shown = new Set<string>();
@@ -522,13 +834,25 @@ export const naturalWidth = (box: HTMLElement, zoom: number): number => ('curren
 
 /** Pages are shown at their real size, scaled by user zoom and shrunk where the viewer is narrower than a page. */
 export function fit(host: HTMLElement, userZoom = 1): void {
-  const boxes = pageBoxes(contentOf(host));
+  const root = contentOf(host);
+  const boxes = pageBoxes(root);
   if (!boxes.length || !host.clientWidth) return;
   const now = Number(host.style.getPropertyValue('--rl-zoom')) || 1;
   const widest = Math.max(...boxes.map((box) => naturalWidth(box, now)));
   const base = Math.min(1, host.clientWidth / widest);
   const zoom = Math.max(0.4, Math.min(2.5, base * userZoom));
   host.style.setProperty('--rl-zoom', zoom.toFixed(4));
+  const container = root.querySelector<HTMLElement>('#pagination-container');
+  const defaultTabPt = Number(container?.dataset.docxDefaultTab) || 36;
+  const defaultTabPx = defaultTabPt * (96 / 72);
+  for (const box of boxes) {
+    if (box.hidden) continue;
+    const natW = naturalWidth(box, zoom);
+    const rectW = box.getBoundingClientRect().width;
+    if (rectW <= 1) continue;
+    const scale = natW > 0 ? rectW / natW : zoom;
+    resolveTabsInContainer(box, defaultTabPx, scale);
+  }
 }
 
 /** "pages 4 to 7" as a reader would say it. */
@@ -582,7 +906,10 @@ export interface ViewerBlockSnap {
   text: string;
   listMarker?: string;
   symbolCount?: number;
+  symbols?: string[];
   noteNumber?: string;
+  noteId?: string;
+  customMark?: boolean;
   sourceAnchor?: string;
   fragmentIndex?: number;
 }
@@ -628,21 +955,22 @@ function cleanBlockText(el: Element): string {
   return out.join('');
 }
 
-function countSymbols(el: Element, skipNestedTextboxes = false): number {
-  let count = 0;
+function extractSymbols(el: Element, skipNestedTextboxes = false): string[] {
+  const out: string[] = [];
   const walk = (node: Node): void => {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const child = node as Element;
     if (child.matches(SKIP_INLINE_SELECTOR)) return;
     if (skipNestedTextboxes && child.matches('[data-docx-textbox]')) return;
     if (child.matches('[data-docx-symbol="true"], [data-docx-symbol-text]')) {
-      count += 1;
+      const sym = (child.getAttribute('data-docx-symbol-text') ?? child.textContent ?? '').trim();
+      out.push(sym);
       return;
     }
     for (let c = child.firstChild; c; c = c.nextSibling) walk(c);
   };
   walk(el);
-  return count;
+  return out;
 }
 
 function listMarkerText(p: Element): string | undefined {
@@ -690,16 +1018,23 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
       kind: ViewerBlockSnap['kind'],
       target: ViewerBlockSnap[],
       noteNumber?: string,
+      customMark?: boolean,
+      noteId?: string,
     ): void => {
       if (el.closest('[data-docx-repeated-header-row="true"], [data-footnote-separator]')) return;
       const listMarker = kind === 'body' ? listMarkerText(el) : undefined;
       const text = cleanBlockText(el);
-      const symbolCount = countSymbols(el);
-      if (text.trim() || listMarker || symbolCount > 0 || noteNumber) {
+      const symbols = extractSymbols(el);
+      if (text.trim() || listMarker || symbols.length > 0 || noteNumber || customMark) {
         const snap: ViewerBlockSnap = { kind, text };
         if (listMarker) snap.listMarker = listMarker;
-        if (symbolCount > 0) snap.symbolCount = symbolCount;
+        if (symbols.length > 0) {
+          snap.symbolCount = symbols.length;
+          snap.symbols = symbols;
+        }
         if (noteNumber) snap.noteNumber = noteNumber;
+        if (noteId) snap.noteId = noteId;
+        if (customMark) snap.customMark = true;
         attachFragmentMeta(snap, el);
         target.push(snap);
       }
@@ -728,21 +1063,20 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
           if (c.matches('section.endnotes, [data-pagination-safe-endnote="true"]')) {
             if (!inCell) flushOpenRow();
             if (c.localName === 'p') {
+              const isCustom = c.getAttribute('data-custom-mark') === 'true';
               const enEl = c.querySelector('.endnote-number');
               const num = (enEl?.textContent ?? c.getAttribute('data-endnote-number') ?? '').replace(/\s+/g, '').trim() || undefined;
-              pushEl(c, 'endnote', target, num);
+              const nid = c.getAttribute('id') || undefined;
+              pushEl(c, 'endnote', target, num, isCustom || undefined, nid);
             } else {
               const lis = Array.from(c.querySelectorAll('li'));
               if (lis.length > 0) {
                 for (const li of lis) {
+                  const isCustom = li.getAttribute('data-custom-mark') === 'true';
                   const enEl = li.querySelector('.endnote-number');
                   const num = (enEl?.textContent ?? li.getAttribute('data-endnote-number') ?? '').replace(/\s+/g, '').trim() || undefined;
-                  const ps = Array.from(li.querySelectorAll('p'));
-                  if (ps.length > 0) {
-                    ps.forEach((p, pi) => pushEl(p, 'endnote', target, pi === 0 ? num : undefined));
-                  } else {
-                    pushEl(li, 'endnote', target, num);
-                  }
+                  const nid = li.getAttribute('id') || undefined;
+                  pushEl(li, 'endnote', target, num, isCustom || undefined, nid);
                 }
               } else {
                 for (const p of Array.from(c.querySelectorAll('p'))) pushEl(p, 'endnote', target);
@@ -758,7 +1092,7 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
               pushEl(c, 'body', target);
             } else {
               const listMarker = listMarkerText(c);
-              const symbolCount = countSymbols(c, true);
+              const symbols = extractSymbols(c, true);
               const parts: string[] = [];
               const walkP = (node: Node): void => {
                 if (node.nodeType === Node.TEXT_NODE) {
@@ -776,10 +1110,13 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
               };
               walkP(c);
               const text = parts.join('');
-              if (text.trim() || listMarker || symbolCount > 0) {
+              if (text.trim() || listMarker || symbols.length > 0) {
                 const snap: ViewerBlockSnap = { kind: 'body', text };
                 if (listMarker) snap.listMarker = listMarker;
-                if (symbolCount > 0) snap.symbolCount = symbolCount;
+                if (symbols.length > 0) {
+                  snap.symbolCount = symbols.length;
+                  snap.symbols = symbols;
+                }
                 attachFragmentMeta(snap, c);
                 target.push(snap);
               }
@@ -821,14 +1158,21 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
     }
 
     for (const fnItem of Array.from(box.querySelectorAll(':scope > .page-footnotes .footnote-item'))) {
+      const isCustom = fnItem.getAttribute('data-custom-mark') === 'true';
+      const noteId = fnItem.getAttribute('data-footnote-id') || undefined;
       const text = cleanBlockText(fnItem);
-      const symbolCount = countSymbols(fnItem);
+      const symbols = extractSymbols(fnItem);
       const numEl = fnItem.querySelector('.footnote-number');
       const noteNumber = (numEl?.textContent ?? '').replace(/\s+/g, '').trim() || undefined;
-      if (text.trim() || symbolCount > 0 || noteNumber) {
+      if (text.trim() || symbols.length > 0 || noteNumber || isCustom) {
         const snap: ViewerBlockSnap = { kind: 'footnote', text };
-        if (symbolCount > 0) snap.symbolCount = symbolCount;
+        if (symbols.length > 0) {
+          snap.symbolCount = symbols.length;
+          snap.symbols = symbols;
+        }
         if (noteNumber) snap.noteNumber = noteNumber;
+        if (noteId) snap.noteId = noteId;
+        if (isCustom) snap.customMark = true;
         blocks.push(snap);
       }
     }

@@ -87,6 +87,17 @@ pub fn is_hex6(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub fn is_dark_hex(hex: &str) -> bool {
+    let h = hex.trim().trim_start_matches('#');
+    if !is_hex6(h) {
+        return false;
+    }
+    let Ok(r) = u8::from_str_radix(&h[0..2], 16) else { return false };
+    let Ok(g) = u8::from_str_radix(&h[2..4], 16) else { return false };
+    let Ok(b) = u8::from_str_radix(&h[4..6], 16) else { return false };
+    (0.299 * (r as f64) + 0.587 * (g as f64) + 0.114 * (b as f64)) < 110.0
+}
+
 pub fn parse_bool_on(el: &XmlElement) -> bool {
     match el.get_w_attr("val") {
         Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "none"),
@@ -422,7 +433,7 @@ impl RunStyle {
                 "color" => {
                     if let Some(col) = c.get_w_attr("val") {
                         if col.eq_ignore_ascii_case("auto") {
-                            self.color = Some("000000".to_string());
+                            self.color = None;
                         } else if is_hex6(col) {
                             self.color = Some(col.to_ascii_uppercase());
                         }
@@ -510,9 +521,19 @@ impl RunStyle {
         self.hidden == Some(true)
     }
 
-    pub fn to_css_decls(&self) -> String {
+    pub fn to_css_decls_with_bg(&self, parent_bg: Option<&str>) -> String {
         let mut d: Vec<String> = Vec::new();
-        let color = self.color.as_deref().unwrap_or("000000");
+        let eff_bg = self.bg_color.as_deref().or(parent_bg);
+        let color = match &self.color {
+            Some(c) => c.as_str(),
+            None => {
+                if eff_bg.is_some_and(is_dark_hex) {
+                    "FFFFFF"
+                } else {
+                    "000000"
+                }
+            }
+        };
         d.push(format!("color: #{color}"));
         let font = self.effective_font();
         d.push(format!("font-family: '{font}', {}", generic_font_fallback(font)));
@@ -921,6 +942,10 @@ impl RenderStyles {
                         if is_hex6(fill) {
                             tbl_style.bg_color = Some(fill.to_ascii_uppercase());
                         }
+                    } else if let Some(tc) = shd.get_w_attr("themeFill") {
+                        if let Some(hex) = rs.theme.resolve_color(tc) {
+                            tbl_style.bg_color = Some(hex);
+                        }
                     }
                 }
                 if let Some(b) = tcp.first_child("tcBorders") {
@@ -940,6 +965,10 @@ impl RenderStyles {
                             if let Some(fill) = shd.get_w_attr("fill") {
                                 if is_hex6(fill) {
                                     tbl_style.first_row_bg = Some(fill.to_ascii_uppercase());
+                                }
+                            } else if let Some(tc) = shd.get_w_attr("themeFill") {
+                                if let Some(hex) = rs.theme.resolve_color(tc) {
+                                    tbl_style.first_row_bg = Some(hex);
                                 }
                             }
                         }

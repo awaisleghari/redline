@@ -137,6 +137,126 @@ fn format_roman(mut n: i64, upper: bool) -> String {
     }
 }
 
+fn format_ordinal(n: i64) -> String {
+    if n < 0 {
+        return n.to_string();
+    }
+    let abs = n.abs();
+    let suffix = match abs % 100 {
+        11..=13 => "th",
+        _ => match abs % 10 {
+            1 => "st",
+            2 => "nd",
+            3 => "rd",
+            _ => "th",
+        },
+    };
+    format!("{n}{suffix}")
+}
+
+fn format_cardinal_en(n: i64) -> String {
+    const ONES: &[&str] = &[
+        "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+        "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen",
+        "Nineteen",
+    ];
+    const TENS: &[&str] = &[
+        "", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety",
+    ];
+    if n < 0 {
+        return format!("Minus {}", format_cardinal_en(-n));
+    }
+    if n < 20 {
+        return ONES[n as usize].to_string();
+    }
+    if n < 100 {
+        let t = TENS[(n / 10) as usize];
+        let r = n % 10;
+        return if r == 0 {
+            t.to_string()
+        } else {
+            format!("{t}-{}", ONES[r as usize])
+        };
+    }
+    if n < 1000 {
+        let h = format!("{} Hundred", ONES[(n / 100) as usize]);
+        let r = n % 100;
+        return if r == 0 {
+            h
+        } else {
+            format!("{h} {}", format_cardinal_en(r))
+        };
+    }
+    if n < 1_000_000 {
+        let th = format!("{} Thousand", format_cardinal_en(n / 1000));
+        let r = n % 1000;
+        return if r == 0 {
+            th
+        } else {
+            format!("{th} {}", format_cardinal_en(r))
+        };
+    }
+    n.to_string()
+}
+
+fn format_ordinal_en(n: i64) -> String {
+    const ONES_ORD: &[&str] = &[
+        "Zeroth", "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth",
+        "Ninth", "Tenth", "Eleventh", "Twelfth", "Thirteenth", "Fourteenth", "Fifteenth",
+        "Sixteenth", "Seventeenth", "Eighteenth", "Nineteenth",
+    ];
+    const TENS_ORD: &[&str] = &[
+        "", "", "Twentieth", "Thirtieth", "Fortieth", "Fiftieth", "Sixtieth", "Seventieth",
+        "Eightieth", "Ninetieth",
+    ];
+    const TENS: &[&str] = &[
+        "", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety",
+    ];
+    if n < 0 {
+        return format_ordinal(n);
+    }
+    if n < 20 {
+        return ONES_ORD[n as usize].to_string();
+    }
+    if n < 100 {
+        let r = n % 10;
+        return if r == 0 {
+            TENS_ORD[(n / 10) as usize].to_string()
+        } else {
+            format!("{}-{}", TENS[(n / 10) as usize], ONES_ORD[r as usize])
+        };
+    }
+    if n < 1000 {
+        let r = n % 100;
+        let h = format!("{} Hundred", format_cardinal_en(n / 100));
+        return if r == 0 {
+            format!("{h}th")
+        } else {
+            format!("{h} {}", format_ordinal_en(r))
+        };
+    }
+    if n < 1_000_000 {
+        let r = n % 1000;
+        let th = format!("{} Thousand", format_cardinal_en(n / 1000));
+        return if r == 0 {
+            format!("{th}th")
+        } else {
+            format!("{th} {}", format_ordinal_en(r))
+        };
+    }
+    format_ordinal(n)
+}
+
+fn format_chicago(n: i64) -> String {
+    const SYMS: &[&str] = &["*", "†", "‡", "§"];
+    if n < 1 {
+        return String::new();
+    }
+    let idx = ((n - 1) % 4) as usize;
+    let rep = (((n - 1) / 4) + 1) as usize;
+    SYMS[idx].repeat(rep)
+}
+
 pub fn format_num(n: i64, fmt: &str) -> String {
     match fmt {
         "decimal" => n.to_string(),
@@ -151,6 +271,10 @@ pub fn format_num(n: i64, fmt: &str) -> String {
         "upperLetter" => format_letters(n, true),
         "lowerRoman" => format_roman(n, false),
         "upperRoman" => format_roman(n, true),
+        "ordinal" => format_ordinal(n),
+        "cardinalText" => format_cardinal_en(n),
+        "ordinalText" => format_ordinal_en(n),
+        "chicago" => format_chicago(n),
         "none" => String::new(),
         _ => n.to_string(),
     }

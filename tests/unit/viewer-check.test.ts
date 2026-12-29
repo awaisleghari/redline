@@ -31,11 +31,21 @@ interface Block {
   kind: 'body' | 'textbox' | 'footnote' | 'endnote' | 'header' | 'footer';
   text: string;
   listMarker?: string;
+  symbolCount?: number;
+  symbols?: string[];
+  noteNumber?: string;
+  customMark?: boolean;
+  sourceAnchor?: string;
+  fragmentIndex?: number;
 }
 
 interface PageSnap {
   page: number;
   blocks: Block[];
+  sectionIndex?: number;
+  pageInSection?: number;
+  displayedPageNumber?: string;
+  isSectionFiller?: boolean;
 }
 
 function callCheckViewer(staticRedline: Uint8Array, pages: PageSnap[]) {
@@ -56,6 +66,7 @@ async function makeSimpleStaticDocx(
     footnotes?: string;
     endnotesXml?: string;
     numbering?: string;
+    settings?: string;
   } = {},
 ): Promise<Uint8Array> {
   const entries = new Map<string, Uint8Array>();
@@ -67,6 +78,11 @@ async function makeSimpleStaticDocx(
     entries.set('word/numbering.xml', enc.encode(opts.numbering));
     rels.push(`<Relationship Id="rIdNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>`);
     overrides.push('<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>');
+  }
+  if (opts.settings) {
+    entries.set('word/settings.xml', enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="${W}">${opts.settings}</w:settings>`));
+    rels.push(`<Relationship Id="rIdSet" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>`);
+    overrides.push('<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>');
   }
   for (const [id, xml] of Object.entries(opts.headers ?? {})) {
     entries.set(`word/${id}.xml`, enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="${W}" xmlns:r="${R}">${xml}</w:hdr>`));
@@ -90,7 +106,7 @@ async function makeSimpleStaticDocx(
   }
   entries.set(
     'word/document.xml',
-    enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${bodyXml}</w:body></w:document>`),
+    enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:r="${R}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>${bodyXml}</w:body></w:document>`),
   );
   entries.set(
     '[Content_Types].xml',
@@ -680,5 +696,483 @@ describe('independent viewer completeness check (checkViewerPages)', () => {
       } as PageSnap,
     ]);
     expect(report.passed).toBe(true);
+  });
+
+  it('Follow-up 1: verifies math delimiters (m:d), radicals (m:rad), and n-ary operators (m:nary)', async () => {
+    const body =
+      `<w:p><m:oMath>` +
+      `<m:d><m:dPr><m:ctrlPr/></m:dPr><m:e><m:r><m:t>1-X</m:t></m:r></m:e></m:d>` +
+      `<m:r><m:t>*100</m:t></m:r>` +
+      `</m:oMath></w:p>` +
+      `<w:p><m:oMath>` +
+      `<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val="]"/></m:dPr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:d>` +
+      `</m:oMath></w:p>` +
+      `<w:p><m:oMath><m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:oMath></w:p>` +
+      `<w:p><m:oMath><m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>i</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:r><m:t>k</m:t></m:r></m:e></m:nary></m:oMath></w:p>` +
+      `<w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const ok = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: '(1-X)*100' },
+          { kind: 'body', text: '[a|b]' },
+          { kind: 'body', text: '√x' },
+          { kind: 'body', text: '∑ink' },
+        ],
+      },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const missingParens = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: '1-X*100' },
+          { kind: 'body', text: '[a|b]' },
+          { kind: 'body', text: '√x' },
+          { kind: 'body', text: '∑ink' },
+        ],
+      },
+    ]);
+    expect(missingParens.passed).toBe(false);
+
+    const missingRad = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: '(1-X)*100' },
+          { kind: 'body', text: '[a|b]' },
+          { kind: 'body', text: 'x' },
+          { kind: 'body', text: '∑ink' },
+        ],
+      },
+    ]);
+    expect(missingRad.passed).toBe(false);
+
+    const missingSum = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: '(1-X)*100' },
+          { kind: 'body', text: '[a|b]' },
+          { kind: 'body', text: '√x' },
+          { kind: 'body', text: 'ink' },
+        ],
+      },
+    ]);
+    expect(missingSum.passed).toBe(false);
+  });
+
+  it('Follow-up 2: expects FORMCHECKBOX glyphs and chosen FORMDROPDOWN value from w:ffData', async () => {
+    const body =
+      `<w:p><w:r><w:t xml:space="preserve">Yes </w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:sizeAuto/><w:default w:val="1"/></w:checkBox></w:ffData></w:fldChar></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `<w:r><w:t xml:space="preserve"> No </w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:sizeAuto/><w:default w:val="0"/></w:checkBox></w:ffData></w:fldChar></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `<w:r><w:t xml:space="preserve"> Term: </w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList><w:result w:val="1"/><w:listEntry w:val="Monthly"/><w:listEntry w:val="Quarterly"/></w:ddList></w:ffData></w:fldChar></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> FORMDROPDOWN </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `</w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Yes ☑ No ☐ Term: Quarterly', symbols: ['☑', '☐'], symbolCount: 2 }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const missingBox = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Yes No ☐ Term: Quarterly', symbols: ['☐'], symbolCount: 1 }] },
+    ]);
+    expect(missingBox.passed).toBe(false);
+
+    const flippedBox = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Yes ☐ No ☑ Term: Quarterly', symbols: ['☐', '☑'], symbolCount: 2 }] },
+    ]);
+    expect(flippedBox.passed).toBe(false);
+
+    const wrongDropdown = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Yes ☑ No ☐ Term: Monthly', symbols: ['☑', '☐'], symbolCount: 2 }] },
+    ]);
+    expect(wrongDropdown.passed).toBe(false);
+  });
+
+  it('Follow-up 3: checks per-section footnotePr numFmt/numStart/numRestart and customMarkFollows', async () => {
+    const body =
+      `<w:p><w:r><w:t>First</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>` +
+      `<w:r><w:t xml:space="preserve"> Second</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r>` +
+      `<w:r><w:t xml:space="preserve"> Star</w:t></w:r><w:r><w:footnoteReference w:id="3" w:customMarkFollows="1"/></w:r>` +
+      `<w:pPr><w:sectPr><w:footnotePr><w:numFmt w:val="lowerLetter"/><w:numStart w:val="5"/></w:footnotePr></w:sectPr></w:pPr></w:p>` +
+      `<w:p><w:r><w:t>Sec2</w:t></w:r><w:r><w:footnoteReference w:id="4"/></w:r></w:p>` +
+      `<w:sectPr><w:footnotePr><w:numFmt w:val="decimal"/><w:numStart w:val="1"/><w:numRestart w:val="eachSect"/></w:footnotePr></w:sectPr>`;
+    const footnotes =
+      `<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Note E.</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Note F.</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="3"><w:p><w:r><w:t>* Custom star note.</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="4"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Restarted note.</w:t></w:r></w:p></w:footnote>`;
+    const docx = await makeSimpleStaticDocx(body, { footnotes });
+
+    const ok = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'First Second Star' },
+          { kind: 'footnote', text: 'Note E.', noteNumber: 'e' },
+          { kind: 'footnote', text: 'Note F.', noteNumber: 'f' },
+          { kind: 'footnote', text: '* Custom star note.', customMark: true },
+        ],
+      },
+      {
+        page: 2,
+        sectionIndex: 1,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'Sec2' },
+          { kind: 'footnote', text: 'Restarted note.', noteNumber: '1' },
+        ],
+      },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const wrongLetters = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'First Second Star' },
+          { kind: 'footnote', text: 'Note E.', noteNumber: '1' },
+          { kind: 'footnote', text: 'Note F.', noteNumber: '2' },
+          { kind: 'footnote', text: '* Custom star note.', customMark: true },
+        ],
+      },
+      {
+        page: 2,
+        sectionIndex: 1,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'Sec2' },
+          { kind: 'footnote', text: 'Restarted note.', noteNumber: '1' },
+        ],
+      },
+    ]);
+    expect(wrongLetters.passed).toBe(false);
+
+    const autoNumOnCustom = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'First Second Star' },
+          { kind: 'footnote', text: 'Note E.', noteNumber: 'e' },
+          { kind: 'footnote', text: 'Note F.', noteNumber: 'f' },
+          { kind: 'footnote', text: '* Custom star note.', noteNumber: '1', customMark: true },
+        ],
+      },
+      {
+        page: 2,
+        sectionIndex: 1,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'Sec2' },
+          { kind: 'footnote', text: 'Restarted note.', noteNumber: '1' },
+        ],
+      },
+    ]);
+    expect(autoNumOnCustom.passed).toBe(false);
+
+    const missingStar = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'First Second Star' },
+          { kind: 'footnote', text: 'Note E.', noteNumber: 'e' },
+          { kind: 'footnote', text: 'Note F.', noteNumber: 'f' },
+          { kind: 'footnote', text: 'Custom star note.', customMark: true },
+        ],
+      },
+      {
+        page: 2,
+        sectionIndex: 1,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'Sec2' },
+          { kind: 'footnote', text: 'Restarted note.', noteNumber: '1' },
+        ],
+      },
+    ]);
+    expect(missingStar.passed).toBe(false);
+
+    // eachPage restart check
+    const eachPageDocx = await makeSimpleStaticDocx(
+      `<w:p><w:r><w:t>P1</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>` +
+        `<w:p><w:r><w:t>P2</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>` +
+        `<w:sectPr><w:footnotePr><w:numFmt w:val="decimal"/><w:numStart w:val="1"/><w:numRestart w:val="eachPage"/></w:footnotePr></w:sectPr>`,
+      {
+        footnotes:
+          `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> One.</w:t></w:r></w:p></w:footnote>` +
+          `<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Also one.</w:t></w:r></w:p></w:footnote>`,
+      },
+    );
+    const eachPageOk = await callCheckViewer(eachPageDocx, [
+      { page: 1, sectionIndex: 0, pageInSection: 1, blocks: [{ kind: 'body', text: 'P1' }, { kind: 'footnote', text: 'One.', noteNumber: '1' }] },
+      { page: 2, sectionIndex: 0, pageInSection: 2, blocks: [{ kind: 'body', text: 'P2' }, { kind: 'footnote', text: 'Also one.', noteNumber: '1' }] },
+    ]);
+    expect(eachPageOk.passed).toBe(true);
+    const eachPageBad = await callCheckViewer(eachPageDocx, [
+      { page: 1, sectionIndex: 0, pageInSection: 1, blocks: [{ kind: 'body', text: 'P1' }, { kind: 'footnote', text: 'One.', noteNumber: '1' }] },
+      { page: 2, sectionIndex: 0, pageInSection: 2, blocks: [{ kind: 'body', text: 'P2' }, { kind: 'footnote', text: 'Also one.', noteNumber: '2' }] },
+    ]);
+    expect(eachPageBad.passed).toBe(false);
+
+    // Split continuation footnote sharing noteId across pages passes; unnumbered second note still fails.
+    const splitFnDocx = await makeSimpleStaticDocx(
+      `<w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="10"/></w:r><w:r><w:footnoteReference w:id="11"/></w:r></w:p><w:sectPr/>`,
+      {
+        footnotes:
+          `<w:footnote w:id="10"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> First half second half.</w:t></w:r></w:p></w:footnote>` +
+          `<w:footnote w:id="11"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Second note.</w:t></w:r></w:p></w:footnote>`,
+      },
+    );
+    const splitFnOk = await callCheckViewer(splitFnDocx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Body' }, { kind: 'footnote', text: 'First half', noteNumber: '1', noteId: '10' } as Block] },
+      { page: 2, blocks: [{ kind: 'footnote', text: 'second half.', noteId: '10' } as Block, { kind: 'footnote', text: 'Second note.', noteNumber: '2', noteId: '11' } as Block] },
+    ]);
+    expect(splitFnOk.passed).toBe(true);
+    const unnumberedSecondBad = await callCheckViewer(splitFnDocx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Body' }, { kind: 'footnote', text: 'First half second half.', noteNumber: '1', noteId: '10' } as Block] },
+      { page: 2, blocks: [{ kind: 'footnote', text: 'Second note.', noteId: '11' } as Block] },
+    ]);
+    expect(unnumberedSecondBad.passed).toBe(false);
+  });
+
+  it('Follow-up 5: skips nested field instruction text (IF containing MERGEFIELD) while keeping interleaved field results', async () => {
+    const nestedBody =
+      `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> MERGEFIELD Term </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
+      `<w:r><w:t>12</w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> = 12 "twelve months" "other" </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
+      `<w:r><w:t>twelve months</w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr/>`;
+    const nestedDocx = await makeSimpleStaticDocx(nestedBody);
+
+    const ok = await callCheckViewer(nestedDocx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'twelve months' }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const leaked = await callCheckViewer(nestedDocx, [
+      { page: 1, blocks: [{ kind: 'body', text: '12twelve months' }] },
+    ]);
+    expect(leaked.passed).toBe(false);
+
+    // Interleaved fields (backwards-01675 pattern): begin1, begin2, sep1, "6", sep2, "6", end1, end2.
+    const interleavedBody =
+      `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> REF A </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> REF B </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
+      `<w:r><w:t>6</w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
+      `<w:r><w:t>6</w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr/>`;
+    const interleavedDocx = await makeSimpleStaticDocx(interleavedBody);
+    const interOk = await callCheckViewer(interleavedDocx, [
+      { page: 1, blocks: [{ kind: 'body', text: '66' }] },
+    ]);
+    expect(interOk.passed).toBe(true);
+  });
+
+  it('Follow-up 8: compares exact symbol glyphs for Wingdings, Wingdings 2, and Symbol instead of only counting them', async () => {
+    const body =
+      `<w:p>` +
+      `<w:r><w:sym w:font="Wingdings" w:char="F071"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings" w:char="F072"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings" w:char="F078"/></w:r>` +
+      `<w:r><w:sym w:font="Wingdings 2" w:char="F050"/></w:r>` +
+      `<w:r><w:sym w:font="Symbol" w:char="F061"/></w:r>` +
+      `<w:r><w:sym w:font="Symbol" w:char="F057"/></w:r>` +
+      `</w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '☐☐☒✓αΩ', symbols: ['☐', '☐', '☒', '✓', 'α', 'Ω'], symbolCount: 6 }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    // Same count (6), wrong glyph (◆ instead of ☐) MUST fail.
+    const wrongGlyph = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '◆☐☒✓αΩ', symbols: ['◆', '☐', '☒', '✓', 'α', 'Ω'], symbolCount: 6 }] },
+    ]);
+    expect(wrongGlyph.passed).toBe(false);
+  });
+
+  it('Follow-up 12: rejoins an unhyphenated word split mid-token across page fragments with matching sourceAnchor', async () => {
+    const body = `<w:p><w:r><w:t>The supercalifragilistic clause applies.</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const splitOk = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'The supercalifragi', sourceAnchor: 'p:body-s0:1', fragmentIndex: 0 }] },
+      { page: 2, blocks: [{ kind: 'body', text: 'listic clause applies.', sourceAnchor: 'p:body-s0:1', fragmentIndex: 1 }] },
+    ]);
+    expect(splitOk.passed).toBe(true);
+
+    const separateWordsDocx = await makeSimpleStaticDocx(
+      `<w:p><w:r><w:t>The agreement applies.</w:t></w:r></w:p><w:sectPr/>`,
+    );
+    const separateWordsOk = await callCheckViewer(separateWordsDocx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'The', sourceAnchor: 'p:body-s0:1', fragmentIndex: 0 }] },
+      { page: 2, blocks: [{ kind: 'body', text: 'agreement applies.', sourceAnchor: 'p:body-s0:1', fragmentIndex: 1 }] },
+    ]);
+    expect(separateWordsOk.passed).toBe(true);
+
+    const unanchoredBad = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'The supercalifragi listic clause applies.' }] },
+    ]);
+    expect(unanchoredBad.passed).toBe(false);
+  });
+
+  it('Follow-up 16: accepts cardinalText clause label ARTICLE One and rejects ARTICLE 1', async () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="cardinalText"/><w:lvlText w:val="ARTICLE %1"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body = `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Definitions</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body, { numbering });
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Definitions', listMarker: 'ARTICLE One' }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const bad = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Definitions', listMarker: 'ARTICLE 1' }] },
+    ]);
+    expect(bad.passed).toBe(false);
+  });
+
+  it('Follow-up 2 (adjacent FORMDROPDOWN): does not insert synthetic spaces around chosen dropdown text', async () => {
+    const body =
+      `<w:p><w:r><w:t>l</w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList><w:result w:val="0"/><w:listEntry w:val="Pass/Fail"/><w:listEntry w:val="Scored"/></w:ddList></w:ffData></w:fldChar></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> FORMDROPDOWN </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>` +
+      `</w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'lPass/Fail' }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const missing = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'l' }] },
+    ]);
+    expect(missing.passed).toBe(false);
+  });
+
+  it('Follow-up 3 (nested sectPr): restarts footnotes across w:sectPr wrapped in w:sdt/w:sdtContent', async () => {
+    const body =
+      `<w:p><w:r><w:t>First</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>` +
+      `<w:sdt><w:sdtContent><w:p><w:pPr><w:sectPr><w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr></w:sectPr></w:pPr></w:p></w:sdtContent></w:sdt>` +
+      `<w:p><w:r><w:t>Second</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>` +
+      `<w:sectPr><w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr></w:sectPr>`;
+    const footnotes =
+      `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Note one.</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Restarted one.</w:t></w:r></w:p></w:footnote>`;
+    const docx = await makeSimpleStaticDocx(body, { footnotes });
+
+    const ok = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'First' },
+          { kind: 'footnote', text: 'Note one.', noteNumber: '1' },
+        ],
+      },
+      {
+        page: 2,
+        sectionIndex: 1,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'Second' },
+          { kind: 'footnote', text: 'Restarted one.', noteNumber: '1' },
+        ],
+      },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const bad = await callCheckViewer(docx, [
+      {
+        page: 1,
+        sectionIndex: 0,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'First' },
+          { kind: 'footnote', text: 'Note one.', noteNumber: '1' },
+        ],
+      },
+      {
+        page: 2,
+        sectionIndex: 1,
+        pageInSection: 1,
+        blocks: [
+          { kind: 'body', text: 'Second' },
+          { kind: 'footnote', text: 'Restarted one.', noteNumber: '2' },
+        ],
+      },
+    ]);
+    expect(bad.passed).toBe(false);
+  });
+
+  it('Follow-up 3 (empty intervening eachSect section): resets footnote counter when passing through an empty eachSect section', async () => {
+    const body =
+      `<w:p><w:r><w:t>Sec0</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>` +
+      `<w:pPr><w:sectPr><w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr></w:sectPr></w:pPr></w:p>` +
+      `<w:p><w:r><w:t>Sec1</w:t></w:r>` +
+      `<w:pPr><w:sectPr><w:footnotePr><w:numRestart w:val="eachSect"/></w:footnotePr></w:sectPr></w:pPr></w:p>` +
+      `<w:p><w:r><w:t>Sec2</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>` +
+      `<w:sectPr/>`;
+    const footnotes =
+      `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> First note.</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Reset note.</w:t></w:r></w:p></w:footnote>`;
+    const docx = await makeSimpleStaticDocx(body, { footnotes });
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, sectionIndex: 0, pageInSection: 1, blocks: [{ kind: 'body', text: 'Sec0' }, { kind: 'footnote', text: 'First note.', noteNumber: '1' }] },
+      { page: 2, sectionIndex: 1, pageInSection: 1, blocks: [{ kind: 'body', text: 'Sec1' }] },
+      { page: 3, sectionIndex: 2, pageInSection: 1, blocks: [{ kind: 'body', text: 'Sec2' }, { kind: 'footnote', text: 'Reset note.', noteNumber: '1' }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const bad = await callCheckViewer(docx, [
+      { page: 1, sectionIndex: 0, pageInSection: 1, blocks: [{ kind: 'body', text: 'Sec0' }, { kind: 'footnote', text: 'First note.', noteNumber: '1' }] },
+      { page: 2, sectionIndex: 1, pageInSection: 1, blocks: [{ kind: 'body', text: 'Sec1' }] },
+      { page: 3, sectionIndex: 2, pageInSection: 1, blocks: [{ kind: 'body', text: 'Sec2' }, { kind: 'footnote', text: 'Reset note.', noteNumber: '2' }] },
+    ]);
+    expect(bad.passed).toBe(false);
   });
 });

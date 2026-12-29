@@ -385,5 +385,42 @@ describe('notes, headers and text boxes', () => {
     const nums = reading.stories[0]!.details.map((d) => d.number);
     expect(nums).toEqual(['1.', '']);
   });
+
+  it('Follow-up 16: supports cardinalText, ordinalText, and ordinal numbering formats', async () => {
+    const numbering =
+      `<w:abstractNum w:abstractNumId="3">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="cardinalText"/><w:lvlText w:val="ARTICLE %1"/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="ordinalText"/><w:lvlText w:val="%2 Schedule"/></w:lvl>` +
+      `<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="ordinal"/><w:lvlText w:val="%3"/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>` +
+      `<w:abstractNum w:abstractNumId="4">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="11"/><w:numFmt w:val="ordinal"/><w:lvlText w:val="%1"/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="21"/><w:numFmt w:val="ordinalText"/><w:lvlText w:val="%2"/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:num w:numId="4"><w:abstractNumId w:val="4"/></w:num>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Definitions')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Pricing')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Scope')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('First')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Second')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Third')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="4"/></w:numPr></w:pPr>${r('Eleventh')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="4"/></w:numPr></w:pPr>${r('Twenty-First')}</w:p>`;
+    const reading = readStories(await pkg(body, { numbering }), 'accepted');
+    expect(reading.problems).toEqual([]);
+    const nums = reading.stories[0]!.details.map((d) => d.number);
+    expect(nums).toEqual([
+      'ARTICLE One',
+      'First Schedule',
+      'Second Schedule',
+      '1st',
+      '2nd',
+      '3rd',
+      '11th',
+      'Twenty-First',
+    ]);
+  });
 });
 

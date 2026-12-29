@@ -263,18 +263,6 @@ pub fn emit_table(
             }
         }
     }
-    if let Some(b) = &borders.top {
-        tbl_decls.push(format!("border-top: {}", b.to_css()));
-    }
-    if let Some(b) = &borders.right {
-        tbl_decls.push(format!("border-right: {}", b.to_css()));
-    }
-    if let Some(b) = &borders.bottom {
-        tbl_decls.push(format!("border-bottom: {}", b.to_css()));
-    }
-    if let Some(b) = &borders.left {
-        tbl_decls.push(format!("border-left: {}", b.to_css()));
-    }
     let tbl_cls = ctx.css.class_for("table", "t", tbl_decls.join("; "));
 
     out.push_str(r#"<div align=""#);
@@ -464,6 +452,8 @@ pub fn emit_table(
             out.push_str(&td_cls);
             out.push_str(r#"">"#);
             let saved_cw = ctx.content_width_pt;
+            let saved_bg = ctx.cell_bg_color.clone();
+            ctx.cell_bg_color = bg.clone();
             let cell_outer_w: f64 = (cell.col_start..cell.col_start + cell.col_span)
                 .filter_map(|k| grid_cols_pt.get(k).copied())
                 .sum();
@@ -473,6 +463,7 @@ pub fn emit_table(
             }
             emit_cell_content(ctx, numbering, cell.tc, &tbl_style.ppr_chain, cell_rstyle.as_ref(), out);
             ctx.content_width_pt = saved_cw;
+            ctx.cell_bg_color = saved_bg;
             out.push_str("</td>");
         }
         if grid_after > 0 {

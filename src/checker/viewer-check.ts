@@ -24,7 +24,10 @@ export interface ViewerBlockSnapshot {
   text: string;
   listMarker?: string;
   symbolCount?: number;
+  symbols?: string[];
   noteNumber?: string;
+  noteId?: string;
+  customMark?: boolean;
   sourceAnchor?: string;
   fragmentIndex?: number;
 }
@@ -46,6 +49,7 @@ export interface ViewerCheckInput {
 }
 
 const W = NS.w;
+const M_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
 
 function normalizeText(raw: string): string {
   return raw
@@ -75,14 +79,146 @@ function isPageNumberFieldInstr(instr: string): boolean {
 
 const SPACE_MARKERS = ['⟦alignment tab⟧', MARK.pageBreak, MARK.columnBreak];
 
-function visibleParaText(para: Para): { text: string; symbols: number } {
-  let out = '';
-  let symbols = 0;
-  const fieldStack: { inResult: boolean; instr: string; skipResult: boolean }[] = [];
+/** Independent OOXML w:sym glyph mapping for Wingdings, Wingdings 2, Wingdings 3, Symbol, and Webdings. */
+function mapExpectedSymbol(font: string, charHex: string): string {
+  const raw = Number.parseInt(charHex.trim(), 16);
+  if (!Number.isFinite(raw)) return '□';
+  const low = raw & 0xff;
+  const fl = font.trim().toLowerCase();
+  if (fl === 'wingdings 2') {
+    const tbl: Record<number, string> = {
+      0x4f: '✗', 0x50: '✓', 0x51: '☒', 0x52: '☑', 0x53: '☒', 0x54: '☒', 0x55: '✗', 0x56: '✗', 0x57: '✗',
+      0x97: '●', 0x98: '○', 0xa0: '▪', 0xa2: '•', 0xa3: '☐', 0xa4: '■', 0xa5: '▪', 0xa6: '▪', 0xa7: '▪', 0xa8: '□',
+    };
+    return tbl[low] ?? (raw >= 0x20 && raw <= 0x7e ? String.fromCharCode(raw) : '□');
+  }
+  if (fl === 'wingdings 3') {
+    const tbl: Record<number, string> = {
+      0x66: '←', 0x67: '→', 0x68: '↑', 0x69: '↓',
+      0x6f: '←', 0x70: '→', 0x71: '↑', 0x72: '↓',
+      0x7b: '▴', 0x7c: '◂', 0x7d: '▸', 0x7e: '▾',
+      0x7f: '←', 0x80: '→', 0x81: '↑', 0x82: '↓', 0x83: '▸',
+      0xac: '←', 0xad: '↑', 0xae: '→', 0xaf: '↓',
+    };
+    return tbl[low] ?? (raw >= 0x20 && raw <= 0x7e ? String.fromCharCode(raw) : '□');
+  }
+  if (fl === 'wingdings') {
+    const tbl: Record<number, string> = {
+      0x28: '☎', 0x29: '✆', 0x2a: '✉', 0x2b: '✉',
+      0x4a: '☺', 0x4b: '😐', 0x4c: '☹',
+      0x6c: '●', 0x6d: '❍', 0x6e: '■',
+      0x6f: '☐', 0x70: '☐', 0x71: '☐', 0x72: '☐',
+      0x73: '◆', 0x74: '◆', 0x75: '◆', 0x76: '❖', 0x77: '◆',
+      0x78: '☒', 0x96: '–', 0x97: '—', 0x9f: '•',
+      0xa0: '▪', 0xa1: '○', 0xa2: '●', 0xa7: '▪', 0xa8: '☐', 0xab: '★',
+      0xac: '←', 0xad: '↑', 0xae: '→', 0xaf: '↓',
+      0xd7: '←', 0xd8: '→', 0xd9: '↑', 0xda: '↓',
+      0xdf: '←', 0xe0: '→', 0xe1: '↑', 0xe2: '↓',
+      0xe7: '←', 0xe8: '→', 0xe9: '↑', 0xea: '↓',
+      0xef: '←', 0xf0: '→', 0xf1: '↑', 0xf2: '↓',
+      0xf3: '↔', 0xf4: '↕',
+      0xfb: '✗', 0xfc: '✓', 0xfd: '☒', 0xfe: '☑',
+    };
+    return tbl[low] ?? '□';
+  }
+  if (fl === 'symbol') {
+    if (low >= 0x30 && low <= 0x39) return String.fromCharCode(low);
+    const tbl: Record<number, string> = {
+      0x22: '∀', 0x24: '∃', 0x27: '∋', 0x28: '(', 0x29: ')', 0x2a: '∗', 0x2b: '+', 0x2c: ',', 0x2d: '−', 0x2e: '.', 0x2f: '/',
+      0x3a: ':', 0x3b: ';', 0x3c: '<', 0x3d: '=', 0x3e: '>', 0x3f: '?',
+      0x40: '≅', 0x41: 'Α', 0x42: 'Β', 0x43: 'Χ', 0x44: 'Δ', 0x45: 'Ε', 0x46: 'Φ', 0x47: 'Γ',
+      0x48: 'Η', 0x49: 'Ι', 0x4a: 'ϑ', 0x4b: 'Κ', 0x4c: 'Λ', 0x4d: 'Μ', 0x4e: 'Ν', 0x4f: 'Ο',
+      0x50: 'Π', 0x51: 'Θ', 0x52: 'Ρ', 0x53: 'Σ', 0x54: 'Τ', 0x55: 'Υ', 0x56: 'ς', 0x57: 'Ω',
+      0x58: 'Ξ', 0x59: 'Ψ', 0x5a: 'Ζ', 0x5b: '[', 0x5c: '∴', 0x5d: ']', 0x5e: '⊥', 0x5f: '_',
+      0x61: 'α', 0x62: 'β', 0x63: 'χ', 0x64: 'δ', 0x65: 'ε', 0x66: 'φ', 0x67: 'γ', 0x68: 'η',
+      0x69: 'ι', 0x6a: 'ϕ', 0x6b: 'κ', 0x6c: 'λ', 0x6d: 'μ', 0x6e: 'ν', 0x6f: 'ο', 0x70: 'π',
+      0x71: 'θ', 0x72: 'ρ', 0x73: 'σ', 0x74: 'τ', 0x75: 'υ', 0x76: 'ϖ', 0x77: 'ω', 0x78: 'ξ',
+      0x79: 'ψ', 0x7a: 'ζ', 0x7b: '{', 0x7c: '|', 0x7d: '}', 0x7e: '∼',
+      0xa3: '≤', 0xa4: '⁄', 0xa5: '∞', 0xa6: 'ƒ', 0xa7: '♣', 0xa8: '♦', 0xa9: '♥', 0xaa: '♠',
+      0xab: '↔', 0xac: '←', 0xad: '↑', 0xae: '→', 0xaf: '↓', 0xb0: '°', 0xb1: '±', 0xb2: '″',
+      0xb3: '≥', 0xb4: '×', 0xb5: '∝', 0xb6: '∂', 0xb7: '•', 0xb8: '÷', 0xb9: '≠', 0xba: '≡',
+      0xbb: '≈', 0xbc: '…', 0xbe: '—', 0xc0: 'ℵ', 0xc4: '⊗', 0xc5: '⊕', 0xc6: '∅', 0xc7: '∩',
+      0xc8: '∪', 0xc9: '⊃', 0xca: '⊇', 0xcb: '⊄', 0xcc: '⊂', 0xcd: '⊆', 0xce: '∈', 0xcf: '∉',
+      0xd0: '∠', 0xd1: '∇', 0xd2: '®', 0xd3: '©', 0xd4: '™', 0xd5: '∏', 0xd6: '√', 0xd7: '⋅',
+      0xd8: '¬', 0xd9: '∧', 0xda: '∨', 0xdb: '⇔', 0xdc: '⇐', 0xdd: '⇑', 0xde: '⇒', 0xdf: '⇓',
+      0xe0: '◊', 0xe1: '〈', 0xe2: '®', 0xe3: '©', 0xe4: '™', 0xe5: '∑',
+      0xe6: '⎛', 0xe7: '⎜', 0xe8: '⎝', 0xe9: '⎡', 0xea: '⎢', 0xeb: '⎣', 0xec: '⎧', 0xed: '⎨', 0xee: '⎩',
+      0xf1: '〉', 0xf2: '∫', 0xf6: '⎞', 0xf7: '⎟', 0xf8: '⎠', 0xf9: '⎤', 0xfa: '⎥', 0xfb: '⎦', 0xfc: '⎫', 0xfd: '⎬', 0xfe: '⎭',
+    };
+    return tbl[low] ?? '□';
+  }
+  if (fl === 'webdings') {
+    const tbl: Record<number, string> = { 0x61: '✓', 0x63: '☐', 0x72: '✗', 0x67: '■', 0x6e: '●' };
+    return tbl[low] ?? '□';
+  }
+  if (raw >= 0x20 && raw <= 0xd7ff && !(raw >= 0xf000 && raw <= 0xf0ff)) return String.fromCodePoint(raw);
+  return '□';
+}
+
+function visibleParaText(para: Para): { text: string; symbols: string[] } {
   const txt = para.text;
+  // Pre-scan field markers to identify interleaved frames (begin1, begin2, sep1, res1, sep2, res2, end1, end2)
+  // vs strictly nested fields (IF containing MERGEFIELD).
+  const interleavedBegins = new Set<number>();
+  {
+    const scanStack: { beginIdx: number; hasSep: boolean }[] = [];
+    let fIdx = 0;
+    for (let i = 0; i < txt.length; ) {
+      if (txt.startsWith(MARK.fieldBegin, i)) {
+        scanStack.push({ beginIdx: fIdx++, hasSep: false });
+        i += MARK.fieldBegin.length;
+        continue;
+      }
+      if (txt.startsWith(MARK.fieldResult, i)) {
+        const top = scanStack[scanStack.length - 1];
+        for (let j = scanStack.length - 1; j >= 0; j--) {
+          if (!scanStack[j]!.hasSep) {
+            scanStack[j]!.hasSep = true;
+            if (top && top !== scanStack[j] && top.hasSep) {
+              interleavedBegins.add(scanStack[j]!.beginIdx);
+            }
+            break;
+          }
+        }
+        i += MARK.fieldResult.length;
+        continue;
+      }
+      if (txt.startsWith(MARK.fieldEnd, i)) {
+        scanStack.pop();
+        i += MARK.fieldEnd.length;
+        continue;
+      }
+      i++;
+    }
+  }
+
+  let out = '';
+  const symbols: string[] = [];
+  const fieldStack: {
+    inResult: boolean;
+    interleaved: boolean;
+    instr: string;
+    skipResult: boolean;
+    hidden: boolean;
+    hasResultText: boolean;
+    def: NonNullable<Para['fieldDefs']>[number] | undefined;
+  }[] = [];
+  let fieldIdx = 0;
+
   for (let i = 0; i < txt.length; ) {
     if (txt.startsWith(MARK.fieldBegin, i)) {
-      fieldStack.push({ inResult: false, instr: '', skipResult: false });
+      const code = para.meta.charCodeAt(i);
+      const hidden = (code & FORMAT.hidden) !== 0;
+      const idx = fieldIdx++;
+      fieldStack.push({
+        inResult: false,
+        interleaved: interleavedBegins.has(idx),
+        instr: '',
+        skipResult: false,
+        hidden,
+        hasResultText: false,
+        def: para.fieldDefs?.[idx] ?? undefined,
+      });
       i += MARK.fieldBegin.length;
       continue;
     }
@@ -99,13 +235,22 @@ function visibleParaText(para: Para): { text: string; symbols: number } {
       continue;
     }
     if (txt.startsWith(MARK.fieldEnd, i)) {
-      fieldStack.pop();
+      const frame = fieldStack.pop();
+      const outerSkipped = fieldStack.some((f) => (!f.inResult && !f.interleaved) || f.skipResult);
+      if (frame && !frame.hidden && !outerSkipped && frame.def) {
+        if (frame.def.kind === 'checkbox') {
+          symbols.push(frame.def.checked ? '☑' : '☐');
+          out += ' ';
+        } else if (frame.def.kind === 'dropdown' && frame.def.value && !frame.hasResultText) {
+          out += frame.def.value;
+        }
+      }
       i += MARK.fieldEnd.length;
       continue;
     }
     const spaceMarker = SPACE_MARKERS.find((m) => txt.startsWith(m, i));
     if (spaceMarker) {
-      if (!fieldStack.some((f) => !f.inResult || f.skipResult)) out += ' ';
+      if (!fieldStack.some((f) => (!f.inResult && !f.interleaved) || f.skipResult)) out += ' ';
       i += spaceMarker.length;
       continue;
     }
@@ -121,12 +266,13 @@ function visibleParaText(para: Para): { text: string; symbols: number } {
       i++;
       continue;
     }
-    if (fieldStack.some((f) => f.skipResult)) {
+    if (fieldStack.some((f) => (!f.inResult && !f.interleaved) || f.skipResult)) {
       i++;
       continue;
     }
     if ((code & CHAR.isText) !== 0) {
       out += ch;
+      if (ch.trim() && top) top.hasResultText = true;
     } else if (ch === '\t' || ch === '\n' || ch === ' ') {
       out += ' ';
     } else if (ch === '\u2011') {
@@ -135,8 +281,13 @@ function visibleParaText(para: Para): { text: string; symbols: number } {
       const end = txt.indexOf('⟧', i);
       const token = end >= 0 ? txt.slice(i, end + 1) : '';
       if (token.startsWith('⟦symbol ')) {
-        symbols += 1;
-        out += ' ';
+        const inner = token.slice('⟦symbol '.length, -1).trim();
+        const lastSp = inner.lastIndexOf(' ');
+        const font = lastSp >= 0 ? inner.slice(0, lastSp) : '';
+        const hex = lastSp >= 0 ? inner.slice(lastSp + 1) : inner;
+        const sym = mapExpectedSymbol(font, hex);
+        symbols.push(sym);
+        out += /[\p{L}\p{N}]/u.test(sym) ? sym : ' ';
       }
       i = end >= 0 ? end + 1 : i + 1;
       continue;
@@ -146,9 +297,34 @@ function visibleParaText(para: Para): { text: string; symbols: number } {
   return { text: out, symbols };
 }
 
+interface NotePrSpec {
+  numFmt?: string;
+  numStart?: number;
+  numRestart?: string;
+}
+
+function readNotePr(parent: XmlElement, tag: 'footnotePr' | 'endnotePr'): NotePrSpec {
+  const el = child(parent, W, tag);
+  if (!el) return {};
+  const fmtEl = child(el, W, 'numFmt');
+  const startEl = child(el, W, 'numStart');
+  const restartEl = child(el, W, 'numRestart');
+  const startRaw = startEl ? Number(attribute(startEl, W, 'val')) : Number.NaN;
+  return {
+    numFmt: fmtEl ? attribute(fmtEl, W, 'val') : undefined,
+    numStart: Number.isFinite(startRaw) && startRaw >= 1 ? startRaw : undefined,
+    numRestart: restartEl ? attribute(restartEl, W, 'val') : undefined,
+  };
+}
+
 function formatNoteNum(n: number, fmt: string): string {
   if (fmt === 'decimal') return String(n);
   if (fmt === 'decimalZero') return n < 10 ? `0${n}` : String(n);
+  if (fmt === 'chicago') {
+    const syms = ['*', '†', '‡', '§'];
+    if (n < 1) return '';
+    return syms[(n - 1) % 4]!.repeat(Math.floor((n - 1) / 4) + 1);
+  }
   if (fmt === 'lowerLetter' || fmt === 'upperLetter') {
     if (n < 1) return '';
     const ch = String.fromCharCode((fmt === 'upperLetter' ? 65 : 97) + ((n - 1) % 26));
@@ -173,21 +349,11 @@ function formatNoteNum(n: number, fmt: string): string {
   return String(n);
 }
 
-function readNoteFormats(pkg: DocxPackage, main: string): { fnFmt: string; enFmt: string } {
-  let fnFmt = 'decimal';
-  let enFmt = 'lowerRoman';
+function readSettingsNotePr(pkg: DocxPackage, main: string): { fn: NotePrSpec; en: NotePrSpec } {
   const settingsPart = pkg.relationshipsOfType(main, 'settings')[0]?.partName;
-  if (!settingsPart || !pkg.has(settingsPart)) return { fnFmt, enFmt };
+  if (!settingsPart || !pkg.has(settingsPart)) return { fn: {}, en: {} };
   const root = pkg.xml(settingsPart);
-  const fnPr = child(root, W, 'footnotePr');
-  const enPr = child(root, W, 'endnotePr');
-  const fnEl = fnPr && child(fnPr, W, 'numFmt');
-  const enEl = enPr && child(enPr, W, 'numFmt');
-  const fnVal = fnEl && attribute(fnEl, W, 'val');
-  const enVal = enEl && attribute(enEl, W, 'val');
-  if (fnVal) fnFmt = fnVal;
-  if (enVal) enFmt = enVal;
-  return { fnFmt, enFmt };
+  return { fn: readNotePr(root, 'footnotePr'), en: readNotePr(root, 'endnotePr') };
 }
 
 function isBulletMarker(marker: string): boolean {
@@ -296,26 +462,58 @@ function formatTokenForReport(tok: string): string {
   return tok.startsWith(NUM_SENTINEL_PREFIX) ? `[#${tok.slice(NUM_SENTINEL_PREFIX.length)}]` : tok;
 }
 
+interface SplitRejoin {
+  consume: number;
+  joined: string[];
+}
+
+interface MergedBlock extends ViewerBlockSnapshot {
+  /** Token indices inside `tokenize(text)` where an unhyphenated no-space fragment boundary occurred. */
+  splitBoundaries?: { tokIdx: number; joined: string[] }[];
+}
+
 function firstSequenceMismatch(
   expected: string[],
   found: string[],
   label: string,
+  splitRejoins?: Map<number, SplitRejoin>,
 ): CheckFailure | undefined {
-  const len = Math.max(expected.length, found.length);
-  for (let i = 0; i < len; i++) {
-    const exp = expected[i];
-    const fnd = found[i];
-    if (exp === fnd) continue;
+  let ei = 0;
+  let fi = 0;
+  while (ei < expected.length || fi < found.length) {
+    const exp = expected[ei];
+    const fnd = found[fi];
+    if (exp === fnd) {
+      ei += 1;
+      fi += 1;
+      continue;
+    }
+    const rejoin = splitRejoins?.get(fi);
+    if (rejoin && rejoin.joined.length > 0 && fi + rejoin.consume <= found.length && ei + rejoin.joined.length <= expected.length) {
+      let ok = true;
+      for (let k = 0; k < rejoin.joined.length; k++) {
+        if (expected[ei + k] !== rejoin.joined[k]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        ei += rejoin.joined.length;
+        fi += rejoin.consume;
+        continue;
+      }
+    }
     const isNumMismatch =
       (exp?.startsWith(NUM_SENTINEL_PREFIX) ?? false) ||
       (fnd?.startsWith(NUM_SENTINEL_PREFIX) ?? false);
     const effectiveLabel = isNumMismatch ? 'clause numbers' : label;
-    const from = Math.max(0, i - 3);
-    const expSlice = expected.slice(from, i + 6).map(formatTokenForReport).join(' ');
-    const fndSlice = found.slice(from, i + 6).map(formatTokenForReport).join(' ');
+    const expFrom = Math.max(0, ei - 3);
+    const fndFrom = Math.max(0, fi - 3);
+    const expSlice = expected.slice(expFrom, ei + 6).map(formatTokenForReport).join(' ');
+    const fndSlice = found.slice(fndFrom, fi + 6).map(formatTokenForReport).join(' ');
     return {
       message: `The ${effectiveLabel} on screen does not match the Word file.`,
-      where: `${effectiveLabel}, token ${i + 1}`,
+      where: `${effectiveLabel}, token ${ei + 1}`,
       expected: expSlice || '(end of text)',
       found: fndSlice || '(end of text)',
     };
@@ -323,19 +521,19 @@ function firstSequenceMismatch(
   return undefined;
 }
 
-function joinFragmentText(prev: string, next: string): string {
+function joinFragmentText(prev: string, next: string): { text: string; hyphenJoined: boolean } {
   const prevTrim = prev.replace(/\s+$/g, '');
   const nextTrim = next.replace(/^\s+/g, '');
-  if (!prevTrim) return next;
-  if (!nextTrim) return prev;
+  if (!prevTrim) return { text: next, hyphenJoined: false };
+  if (!nextTrim) return { text: prev, hyphenJoined: false };
   if (/[\u002D\u2010\u2011]$/.test(prevTrim) && /^[\p{L}\p{N}]/u.test(nextTrim)) {
-    return `${prevTrim}${nextTrim}`;
+    return { text: `${prevTrim}${nextTrim}`, hyphenJoined: true };
   }
-  return `${prev} ${next}`;
+  return { text: `${prev} ${next}`, hyphenJoined: false };
 }
 
-function rejoinFragmentBlocks(blocks: ViewerBlockSnapshot[]): ViewerBlockSnapshot[] {
-  const out: ViewerBlockSnapshot[] = [];
+function rejoinFragmentBlocks(blocks: ViewerBlockSnapshot[]): MergedBlock[] {
+  const out: MergedBlock[] = [];
   for (const blk of blocks) {
     const prev = out[out.length - 1];
     const canJoin =
@@ -346,16 +544,222 @@ function rejoinFragmentBlocks(blocks: ViewerBlockSnapshot[]): ViewerBlockSnapsho
       ((prev.fragmentIndex !== undefined && blk.fragmentIndex !== undefined && blk.fragmentIndex > prev.fragmentIndex) ||
         (prev.fragmentIndex === undefined && blk.fragmentIndex === undefined));
     if (canJoin && prev) {
-      prev.text = joinFragmentText(prev.text, blk.text);
+      const prevRaw = prev.text;
+      const joined = joinFragmentText(prevRaw, blk.text);
+      if (
+        !joined.hyphenJoined &&
+        !/\s$/.test(prevRaw) &&
+        !/^\s/.test(blk.text) &&
+        /[\p{L}\p{N}]$/u.test(prevRaw) &&
+        /^[\p{L}\p{N}]/u.test(blk.text)
+      ) {
+        const prevToks = tokenize(prevRaw);
+        const tail = prevRaw.match(/\S+$/)?.[0] ?? '';
+        const head = blk.text.match(/^\S+/)?.[0] ?? '';
+        const mergedToks = tokenize(`${tail}${head}`);
+        if (prevToks.length > 0 && mergedToks.length > 0) {
+          prev.splitBoundaries ??= [];
+          prev.splitBoundaries.push({ tokIdx: prevToks.length - 1, joined: mergedToks });
+        }
+      }
+      prev.text = joined.text;
       if (blk.symbolCount) prev.symbolCount = (prev.symbolCount ?? 0) + blk.symbolCount;
+      if (blk.symbols && blk.symbols.length > 0) prev.symbols = [...(prev.symbols ?? []), ...blk.symbols];
       if (!prev.listMarker && blk.listMarker) prev.listMarker = blk.listMarker;
       if (!prev.noteNumber && blk.noteNumber) prev.noteNumber = blk.noteNumber;
+      if (blk.customMark) prev.customMark = true;
       if (blk.fragmentIndex !== undefined) prev.fragmentIndex = blk.fragmentIndex;
     } else {
-      out.push({ ...blk });
+      out.push({ ...blk, ...(blk.symbols ? { symbols: [...blk.symbols] } : {}) });
     }
   }
   return out;
+}
+
+function mathAttr(el: XmlElement, localName: string): string | undefined {
+  return attribute(el, M_NS, localName) ?? [...el.attributes].find(([k]) => k === localName)?.[1];
+}
+
+function normalizeMathStr(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .replace(/[\s\u00a0]+/g, '')
+    .replace(/[\u2010\u2011\u2013\u2212]/g, '-')
+    .toLowerCase();
+}
+
+/** Independent OMML walker extracting structural math expressions containing m:d, m:rad, or m:nary. */
+function collectStructuralMathExprs(root: XmlElement): string[] {
+  const exprs: string[] = [];
+  const renderNode = (el: XmlElement, state: { structural: boolean }): string => {
+    if (el.ns === M_NS) {
+      if (el.name.endsWith('Pr')) return '';
+      if (el.name === 't') return el.text;
+      if (el.name === 'd') {
+        state.structural = true;
+        const dPr = child(el, M_NS, 'dPr');
+        const begChr = (dPr && child(dPr, M_NS, 'begChr') && mathAttr(child(dPr, M_NS, 'begChr')!, 'val')) ?? '(';
+        const endChr = (dPr && child(dPr, M_NS, 'endChr') && mathAttr(child(dPr, M_NS, 'endChr')!, 'val')) ?? ')';
+        const sepChr = (dPr && child(dPr, M_NS, 'sepChr') && mathAttr(child(dPr, M_NS, 'sepChr')!, 'val')) ?? '|';
+        const parts = el.children.filter((c) => c.ns === M_NS && c.name === 'e').map((e) => renderNode(e, state));
+        return `${begChr}${parts.join(sepChr)}${endChr}`;
+      }
+      if (el.name === 'rad') {
+        state.structural = true;
+        const radPr = child(el, M_NS, 'radPr');
+        const degHideEl = radPr && child(radPr, M_NS, 'degHide');
+        const degHidden = degHideEl !== undefined && (mathAttr(degHideEl, 'val') ?? '1') !== '0';
+        const degEl = child(el, M_NS, 'deg');
+        const deg = !degHidden && degEl ? renderNode(degEl, state) : '';
+        const body = child(el, M_NS, 'e') ? renderNode(child(el, M_NS, 'e')!, state) : '';
+        return `${deg}√${body}`;
+      }
+      if (el.name === 'nary') {
+        state.structural = true;
+        const naryPr = child(el, M_NS, 'naryPr');
+        const chrEl = naryPr && child(naryPr, M_NS, 'chr');
+        const chr = (chrEl && mathAttr(chrEl, 'val')) ?? '∫';
+        const subEl = child(el, M_NS, 'sub');
+        const supEl = child(el, M_NS, 'sup');
+        const bodyEl = child(el, M_NS, 'e');
+        const sub = subEl ? renderNode(subEl, state) : '';
+        const sup = supEl ? renderNode(supEl, state) : '';
+        const body = bodyEl ? renderNode(bodyEl, state) : '';
+        return `${chr}${sub}${sup}${body}`;
+      }
+    }
+    if (el.ns === W && el.name === 'r' && isRunHidden(el)) return '';
+    if (el.ns === W && (el.name === 'rPr' || el.name === 'pPr')) return '';
+    if (el.ns === W && (el.name === 't' || el.name === 'delText')) return el.text;
+    return el.children.map((c) => renderNode(c, state)).join('');
+  };
+  const walk = (el: XmlElement): void => {
+    if (el.ns === MC_NS && el.name === 'AlternateContent') {
+      const pick = el.children.find((c) => c.ns === MC_NS && c.name === 'Choice') ?? el.children.find((c) => c.ns === MC_NS && c.name === 'Fallback');
+      if (pick) for (const c of pick.children) walk(c);
+      return;
+    }
+    if (el.ns === W && el.name === 'r' && isRunHidden(el)) return;
+    if (el.ns === M_NS && el.name === 'oMath') {
+      const state = { structural: false };
+      const text = renderNode(el, state);
+      const norm = normalizeMathStr(text);
+      if (state.structural && norm.length > 0) exprs.push(norm);
+      return;
+    }
+    for (const c of el.children) walk(c);
+  };
+  walk(root);
+  return exprs;
+}
+
+interface NoteRefInfo {
+  id: string;
+  sectionIndex: number;
+  customMark: boolean;
+}
+
+function scanSectionNoteState(bodyEl: XmlElement | undefined): {
+  secFnPr: NotePrSpec[];
+  secEnPr: NotePrSpec[];
+  fnRefs: NoteRefInfo[];
+  enRefs: NoteRefInfo[];
+} {
+  const secFnPr: NotePrSpec[] = [];
+  const secEnPr: NotePrSpec[] = [];
+  const fnRefs: NoteRefInfo[] = [];
+  const enRefs: NoteRefInfo[] = [];
+  const seenFn = new Set<string>();
+  const seenEn = new Set<string>();
+  if (!bodyEl) return { secFnPr, secEnPr, fnRefs, enRefs };
+
+  const scanRefs = (el: XmlElement, secIdx: number): void => {
+    if (el.ns === MC_NS && el.name === 'AlternateContent') {
+      const pick = el.children.find((c) => c.ns === MC_NS && c.name === 'Choice') ?? el.children.find((c) => c.ns === MC_NS && c.name === 'Fallback');
+      if (pick) for (const c of pick.children) scanRefs(c, secIdx);
+      return;
+    }
+    if (el.ns === W && el.name === 'footnoteReference') {
+      const id = attribute(el, W, 'id') ?? '';
+      if (id && !seenFn.has(id)) {
+        seenFn.add(id);
+        const cm = attribute(el, W, 'customMarkFollows');
+        const customMark = cm !== undefined && cm !== '0' && cm !== 'false' && cm !== 'off';
+        fnRefs.push({ id, sectionIndex: secIdx, customMark });
+      }
+      return;
+    }
+    if (el.ns === W && el.name === 'endnoteReference') {
+      const id = attribute(el, W, 'id') ?? '';
+      if (id && !seenEn.has(id)) {
+        seenEn.add(id);
+        const cm = attribute(el, W, 'customMarkFollows');
+        const customMark = cm !== undefined && cm !== '0' && cm !== 'false' && cm !== 'off';
+        enRefs.push({ id, sectionIndex: secIdx, customMark });
+      }
+      return;
+    }
+    for (const c of el.children) scanRefs(c, secIdx);
+  };
+
+  let curSec = 0;
+  const walkBlocks = (children: XmlElement[]): void => {
+    for (const el of children) {
+      if (is(el, W, 'sectPr')) {
+        secFnPr[curSec] = readNotePr(el, 'footnotePr');
+        secEnPr[curSec] = readNotePr(el, 'endnotePr');
+        continue;
+      }
+      if (is(el, W, 'sdt')) {
+        const content = child(el, W, 'sdtContent');
+        if (content) walkBlocks(content.children);
+        continue;
+      }
+      if (is(el, W, 'sdtContent') || is(el, W, 'customXml') || is(el, W, 'ins') || is(el, W, 'del')) {
+        walkBlocks(el.children);
+        continue;
+      }
+      if (el.ns === MC_NS && el.name === 'AlternateContent') {
+        const pick =
+          el.children.find((c) => c.ns === MC_NS && c.name === 'Choice') ??
+          el.children.find((c) => c.ns === MC_NS && c.name === 'Fallback');
+        if (pick) walkBlocks(pick.children);
+        continue;
+      }
+      scanRefs(el, curSec);
+      if (is(el, W, 'p')) {
+        const pPr = child(el, W, 'pPr');
+        const sect = pPr && child(pPr, W, 'sectPr');
+        if (sect) {
+          secFnPr[curSec] = readNotePr(sect, 'footnotePr');
+          secEnPr[curSec] = readNotePr(sect, 'endnotePr');
+          curSec += 1;
+        }
+      }
+    }
+  };
+  walkBlocks(bodyEl.children);
+  return { secFnPr, secEnPr, fnRefs, enRefs };
+}
+
+function firstCustomMarkSymbol(pkg: DocxPackage, main: string, relType: 'footnotes' | 'endnotes', id: string): string | undefined {
+  const partName = pkg.relationshipsOfType(main, relType)[0]?.partName;
+  if (!partName || !pkg.has(partName)) return undefined;
+  const tag = relType === 'footnotes' ? 'footnote' : 'endnote';
+  const noteEl = pkg.xml(partName).children.find((c) => is(c, W, tag) && attribute(c, W, 'id') === id);
+  if (!noteEl) return undefined;
+  let found = '';
+  const walk = (el: XmlElement): void => {
+    if (found) return;
+    if (el.ns === W && (el.name === 'rPr' || el.name === 'pPr')) return;
+    if (el.ns === W && el.name === 't' && el.text.trim()) {
+      found = el.text.trim()[0]!;
+      return;
+    }
+    for (const c of el.children) walk(c);
+  };
+  walk(noteEl);
+  return found && !/[\p{L}\p{N}]/u.test(found) ? found : undefined;
 }
 
 /** Check laid-out viewer pages against the verified static redline `.docx`. */
@@ -368,7 +772,10 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     const reading = readStories(pkg, 'all', 'static');
 
     const main = pkg.mainDocumentPart();
-    const { fnFmt, enFmt } = readNoteFormats(pkg, main);
+    const docXml = pkg.xml(main);
+    const bodyEl = child(docXml, W, 'body');
+    const settingsNotePr = readSettingsNotePr(pkg, main);
+    const { secFnPr, secEnPr, fnRefs, enRefs } = scanSectionNoteState(bodyEl);
     const evenAndOdd = readEvenAndOddHeaders(pkg, main);
 
     const expBodyWithNums: string[] = [];
@@ -377,18 +784,16 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     const footnoteParts: string[] = [];
     const endnoteParts: string[] = [];
     const expectedNumbers: string[] = [];
-    const expectedFnNums: string[] = [];
-    const expectedEnNums: string[] = [];
-    let expectedSymbols = 0;
-    let fnOrdinal = 0;
-    let enOrdinal = 0;
+    const expectedSymbols: string[] = [];
+    const fnStoryCount = { count: 0 };
+    const enStoryCount = { count: 0 };
 
     for (const story of reading.stories) {
       if (story.kind === 'body') {
         for (const para of story.details) {
           const vis = visibleParaText(para);
           const toks = tokenize(vis.text);
-          const fullyVanished = !!para.markHidden && vis.text.trim() === '' && vis.symbols === 0;
+          const fullyVanished = !!para.markHidden && vis.text.trim() === '' && vis.symbols.length === 0;
           if (!fullyVanished && para.number && !isBulletMarker(para.number)) {
             const normNum = normalizeMarker(para.number);
             expectedNumbers.push(normNum);
@@ -396,29 +801,27 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
           }
           expBodyWithNums.push(...toks);
           expBodyWordCount.count += toks.length;
-          expectedSymbols += vis.symbols;
+          expectedSymbols.push(...vis.symbols);
         }
       } else if (story.kind === 'text box' && story.key.startsWith('body')) {
         for (const para of story.details) {
           const vis = visibleParaText(para);
           textboxParts.push(vis.text);
-          expectedSymbols += vis.symbols;
+          expectedSymbols.push(...vis.symbols);
         }
       } else if (story.kind === 'footnote' && story.key.startsWith('footnote/')) {
-        fnOrdinal += 1;
-        expectedFnNums.push(normalizeMarker(formatNoteNum(fnOrdinal, fnFmt)));
+        fnStoryCount.count += 1;
         for (const para of story.details) {
           const vis = visibleParaText(para);
           footnoteParts.push(vis.text);
-          expectedSymbols += vis.symbols;
+          expectedSymbols.push(...vis.symbols);
         }
       } else if (story.kind === 'endnote' && story.key.startsWith('endnote/')) {
-        enOrdinal += 1;
-        expectedEnNums.push(normalizeMarker(formatNoteNum(enOrdinal, enFmt)));
+        enStoryCount.count += 1;
         for (const para of story.details) {
           const vis = visibleParaText(para);
           endnoteParts.push(vis.text);
-          expectedSymbols += vis.symbols;
+          expectedSymbols.push(...vis.symbols);
         }
       }
     }
@@ -427,6 +830,8 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     const flatNonHf: ViewerBlockSnapshot[] = [];
     const domHeaderTokens = new Set<string>();
     const domFooterTokens = new Set<string>();
+    const domFnPages: number[] = [];
+    const domEnPages: number[] = [];
     for (const page of input.pages) {
       for (const blk of page.blocks) {
         if (blk.kind === 'header') {
@@ -435,22 +840,37 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
           for (const tok of tokenize(blk.text)) domFooterTokens.add(tok);
         } else {
           flatNonHf.push(blk);
+          if (blk.kind === 'footnote') domFnPages.push(page.page);
+          if (blk.kind === 'endnote') domEnPages.push(page.page);
         }
       }
     }
     const mergedBlocks = rejoinFragmentBlocks(flatNonHf);
 
     const fndBodyWithNums: string[] = [];
+    const bodySplitRejoins = new Map<number, SplitRejoin>();
     const domTextboxParts: string[] = [];
     const domFootnoteParts: string[] = [];
     const domEndnoteParts: string[] = [];
     const domNumbers: string[] = [];
-    const domFnNums: string[] = [];
-    const domEnNums: string[] = [];
-    let domSymbols = 0;
+    const domFnBlocks: ViewerBlockSnapshot[] = [];
+    const domFnPagesMerged: number[] = [];
+    const fnBlockById = new Map<string, ViewerBlockSnapshot>();
+    const domEnBlocks: ViewerBlockSnapshot[] = [];
+    const domEnPagesMerged: number[] = [];
+    const enBlockById = new Map<string, ViewerBlockSnapshot>();
+    const domSymbolsArr: string[] = [];
+    let domSymbolCount = 0;
+    let sawSymbolsArray = false;
+    let fnSeenIdx = 0;
+    let enSeenIdx = 0;
 
     for (const blk of mergedBlocks) {
-      domSymbols += blk.symbolCount ?? 0;
+      domSymbolCount += blk.symbolCount ?? 0;
+      if (blk.symbols && blk.symbols.length > 0) {
+        sawSymbolsArray = true;
+        domSymbolsArr.push(...blk.symbols);
+      }
       switch (blk.kind) {
         case 'body': {
           const toks = tokenize(blk.text);
@@ -459,22 +879,119 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
             domNumbers.push(normNum);
             fndBodyWithNums.push(`${NUM_SENTINEL_PREFIX}${normNum}`);
           }
+          const baseIdx = fndBodyWithNums.length;
+          if (blk.splitBoundaries) {
+            for (const sb of blk.splitBoundaries) {
+              bodySplitRejoins.set(baseIdx + sb.tokIdx, { consume: 2, joined: sb.joined });
+            }
+          }
           fndBodyWithNums.push(...toks);
           break;
         }
         case 'textbox':
           domTextboxParts.push(blk.text);
           break;
-        case 'footnote':
+        case 'footnote': {
+          const pg = domFnPages[fnSeenIdx++] ?? -1;
           domFootnoteParts.push(blk.text);
-          if (blk.noteNumber) domFnNums.push(normalizeMarker(blk.noteNumber));
+          if (blk.noteId && fnBlockById.has(blk.noteId)) {
+            const existing = fnBlockById.get(blk.noteId)!;
+            existing.text = `${existing.text} ${blk.text}`;
+            if (!existing.noteNumber && blk.noteNumber) existing.noteNumber = blk.noteNumber;
+            if (blk.customMark) existing.customMark = true;
+          } else {
+            const copy = { ...blk };
+            if (copy.noteId) fnBlockById.set(copy.noteId, copy);
+            domFnBlocks.push(copy);
+            domFnPagesMerged.push(pg);
+          }
           break;
-        case 'endnote':
+        }
+        case 'endnote': {
+          const pg = domEnPages[enSeenIdx++] ?? -1;
           domEndnoteParts.push(blk.text);
-          if (blk.noteNumber) domEnNums.push(normalizeMarker(blk.noteNumber));
+          if (blk.noteId && enBlockById.has(blk.noteId)) {
+            const existing = enBlockById.get(blk.noteId)!;
+            existing.text = `${existing.text} ${blk.text}`;
+            if (!existing.noteNumber && blk.noteNumber) existing.noteNumber = blk.noteNumber;
+            if (blk.customMark) existing.customMark = true;
+          } else {
+            const copy = { ...blk };
+            if (copy.noteId) enBlockById.set(copy.noteId, copy);
+            domEnBlocks.push(copy);
+            domEnPagesMerged.push(pg);
+          }
           break;
+        }
       }
     }
+
+    const resolveNoteLabels = (
+      refs: NoteRefInfo[],
+      secPrs: NotePrSpec[],
+      basePr: NotePrSpec,
+      defaultFmt: string,
+      domPages: number[],
+      domBlocks: ViewerBlockSnapshot[],
+      relType: 'footnotes' | 'endnotes',
+      label: string,
+    ): CheckFailure | undefined => {
+      const expAuto: string[] = [];
+      const fndAuto: string[] = [];
+      const baseFmt = basePr.numFmt ?? defaultFmt;
+      const baseStart = basePr.numStart ?? 1;
+      const baseRestart = basePr.numRestart ?? 'continuous';
+      let counter = baseStart;
+      let prevSec = -1;
+      let prevPage = -1;
+      for (let idx = 0; idx < refs.length; idx++) {
+        const ref = refs[idx]!;
+        const sp = secPrs[ref.sectionIndex] ?? {};
+        const fmt = sp.numFmt ?? baseFmt;
+        const start = sp.numStart ?? baseStart;
+        const restart = sp.numRestart ?? baseRestart;
+        const page = domPages[idx] ?? -1;
+        const blk = domBlocks[idx];
+        if (ref.sectionIndex !== prevSec) {
+          for (let s = prevSec + 1; s <= ref.sectionIndex; s++) {
+            const ssp = secPrs[s] ?? {};
+            const sRestart = ssp.numRestart ?? baseRestart;
+            const sStart = ssp.numStart ?? baseStart;
+            if (s === 0 || sRestart === 'eachSect' || sRestart === 'eachPage' || ssp.numStart !== undefined) {
+              counter = sStart;
+            }
+          }
+          prevSec = ref.sectionIndex;
+          prevPage = page;
+        } else if (restart === 'eachPage' && page !== prevPage) {
+          counter = start;
+          prevPage = page;
+        }
+        if (ref.customMark) {
+          if (blk?.noteNumber) {
+            return {
+              message: `A custom-marked ${label} unexpectedly shows an automatic number.`,
+              where: `${label} ${idx + 1}`,
+              expected: '(custom mark only)',
+              found: blk.noteNumber,
+            };
+          }
+          const customSym = firstCustomMarkSymbol(pkg, main, relType, ref.id);
+          if (customSym && blk && !blk.text.includes(customSym)) {
+            return {
+              message: `A custom-marked ${label} is missing its mark on screen.`,
+              where: `${label} ${idx + 1}`,
+              expected: customSym,
+              found: blk.text.slice(0, 24) || '(empty)',
+            };
+          }
+        } else {
+          expAuto.push(normalizeMarker(formatNoteNum(counter++, fmt)));
+          if (blk?.noteNumber) fndAuto.push(normalizeMarker(blk.noteNumber));
+        }
+      }
+      return firstSequenceMismatch(expAuto, fndAuto, `${label} numbers`);
+    };
 
     const expFn = tokenize(footnoteParts.join(' '));
     const fndFn = tokenize(domFootnoteParts.join(' '));
@@ -484,20 +1001,59 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     const fndTb = tokenize(domTextboxParts.join(' '));
 
     failure =
-      firstSequenceMismatch(expBodyWithNums, fndBodyWithNums, 'main text') ??
+      firstSequenceMismatch(expBodyWithNums, fndBodyWithNums, 'main text', bodySplitRejoins) ??
       firstSequenceMismatch(expectedNumbers, domNumbers, 'clause numbers') ??
-      firstSequenceMismatch(expectedFnNums, domFnNums, 'footnote numbers') ??
+      resolveNoteLabels(fnRefs.slice(0, fnStoryCount.count), secFnPr, settingsNotePr.fn, 'decimal', domFnPagesMerged, domFnBlocks, 'footnotes', 'footnote') ??
       firstSequenceMismatch(expFn, fndFn, 'footnotes') ??
-      firstSequenceMismatch(expectedEnNums, domEnNums, 'endnote numbers') ??
+      resolveNoteLabels(enRefs.slice(0, enStoryCount.count), secEnPr, settingsNotePr.en, 'lowerRoman', domEnPagesMerged, domEnBlocks, 'endnotes', 'endnote') ??
       firstSequenceMismatch(expEn, fndEn, 'endnotes');
 
-    if (!failure && expectedSymbols !== domSymbols) {
-      failure = {
-        message: 'The symbols on screen do not match the Word file.',
-        where: 'symbols',
-        expected: `${expectedSymbols} symbol${expectedSymbols === 1 ? '' : 's'}`,
-        found: `${domSymbols} symbol${domSymbols === 1 ? '' : 's'}`,
-      };
+    if (!failure) {
+      if (expectedSymbols.length !== domSymbolCount) {
+        failure = {
+          message: 'The symbols on screen do not match the Word file.',
+          where: 'symbols',
+          expected: `${expectedSymbols.length} symbol${expectedSymbols.length === 1 ? '' : 's'}`,
+          found: `${domSymbolCount} symbol${domSymbolCount === 1 ? '' : 's'}`,
+        };
+      } else if (sawSymbolsArray && expectedSymbols.length === domSymbolsArr.length) {
+        for (let si = 0; si < expectedSymbols.length; si++) {
+          if (expectedSymbols[si] !== domSymbolsArr[si]) {
+            failure = {
+              message: 'A symbol on screen does not match the Word file.',
+              where: `symbol ${si + 1}`,
+              expected: expectedSymbols[si]!,
+              found: domSymbolsArr[si]!,
+            };
+            break;
+          }
+        }
+      }
+    }
+
+    // Structural math expressions (m:d delimiters, m:rad roots, m:nary operators).
+    if (!failure) {
+      const mathExprs = collectStructuralMathExprs(docXml);
+      if (mathExprs.length > 0) {
+        const renderedMathPool = normalizeMathStr(
+          mergedBlocks.filter((b) => b.kind === 'body' || b.kind === 'textbox').map((b) => b.text).join(' '),
+        );
+        let searchFrom = 0;
+        for (let mi = 0; mi < mathExprs.length; mi++) {
+          const expr = mathExprs[mi]!;
+          const foundAt = renderedMathPool.indexOf(expr, searchFrom);
+          if (foundAt < 0) {
+            failure = {
+              message: 'A formula on screen is missing brackets, roots, or operators from the Word file.',
+              where: `formula ${mi + 1}`,
+              expected: expr,
+              found: renderedMathPool.slice(Math.max(0, searchFrom), Math.max(0, searchFrom) + 40) || '(missing)',
+            };
+            break;
+          }
+          searchFrom = foundAt + expr.length;
+        }
+      }
     }
 
     // Body-anchored text boxes.
@@ -521,19 +1077,31 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     // Running headers & footers: ignore PAGE/NUMPAGES/SECTIONPAGES and repeated pages;
     // when sectionIndex metadata is present, compare page-by-page in BOTH directions (missing and extra).
     if (!failure && input.pages.length > 0) {
-      const bodyEl = child(pkg.xml(main), W, 'body');
       const relMap = new Map(pkg.relationships(main).map((r) => [r.id, r.partName]));
       const sectEls: XmlElement[] = [];
       if (bodyEl) {
-        for (const el of bodyEl.children) {
-          if (is(el, W, 'p')) {
-            const pPr = child(el, W, 'pPr');
-            const s = pPr && child(pPr, W, 'sectPr');
-            if (s) sectEls.push(s);
-          } else if (is(el, W, 'sectPr')) {
-            sectEls.push(el);
+        const walkSectBlocks = (children: XmlElement[]): void => {
+          for (const el of children) {
+            if (is(el, W, 'p')) {
+              const pPr = child(el, W, 'pPr');
+              const s = pPr && child(pPr, W, 'sectPr');
+              if (s) sectEls.push(s);
+            } else if (is(el, W, 'sectPr')) {
+              sectEls.push(el);
+            } else if (is(el, W, 'sdt')) {
+              const content = child(el, W, 'sdtContent');
+              if (content) walkSectBlocks(content.children);
+            } else if (is(el, W, 'sdtContent') || is(el, W, 'customXml') || is(el, W, 'ins') || is(el, W, 'del')) {
+              walkSectBlocks(el.children);
+            } else if (el.ns === MC_NS && el.name === 'AlternateContent') {
+              const pick =
+                el.children.find((c) => c.ns === MC_NS && c.name === 'Choice') ??
+                el.children.find((c) => c.ns === MC_NS && c.name === 'Fallback');
+              if (pick) walkSectBlocks(pick.children);
+            }
           }
-        }
+        };
+        walkSectBlocks(bodyEl.children);
       }
 
       type HfSlots = { default?: string; first?: string; even?: string };

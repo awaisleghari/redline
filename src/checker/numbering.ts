@@ -55,6 +55,69 @@ function roman(n: number, upper: boolean): string {
   return upper ? out.toUpperCase() : out;
 }
 
+function ordinalSuffix(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return 'th';
+  const mod10 = n % 10;
+  if (mod10 === 1) return 'st';
+  if (mod10 === 2) return 'nd';
+  if (mod10 === 3) return 'rd';
+  return 'th';
+}
+
+const CARDINAL_SMALL = [
+  'Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+  'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen',
+];
+const CARDINAL_TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+const ORDINAL_SMALL = [
+  'Zeroth', 'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth',
+  'Tenth', 'Eleventh', 'Twelfth', 'Thirteenth', 'Fourteenth', 'Fifteenth', 'Sixteenth', 'Seventeenth', 'Eighteenth', 'Nineteenth',
+];
+const ORDINAL_TENS = ['', '', 'Twentieth', 'Thirtieth', 'Fortieth', 'Fiftieth', 'Sixtieth', 'Seventieth', 'Eightieth', 'Ninetieth'];
+
+function cardinalWords(n: number): string {
+  if (n < 0) return `Minus ${cardinalWords(-n)}`;
+  if (n < 20) return CARDINAL_SMALL[n]!;
+  if (n < 100) {
+    const rest = n % 10;
+    const tens = CARDINAL_TENS[Math.floor(n / 10)]!;
+    return rest === 0 ? tens : `${tens}-${CARDINAL_SMALL[rest]!}`;
+  }
+  if (n < 1000) {
+    const rest = n % 100;
+    const head = `${CARDINAL_SMALL[Math.floor(n / 100)]!} Hundred`;
+    return rest === 0 ? head : `${head} ${cardinalWords(rest)}`;
+  }
+  if (n < 1_000_000) {
+    const rest = n % 1000;
+    const head = `${cardinalWords(Math.floor(n / 1000))} Thousand`;
+    return rest === 0 ? head : `${head} ${cardinalWords(rest)}`;
+  }
+  return String(n);
+}
+
+function ordinalWords(n: number): string {
+  if (n < 0) return `${n}${ordinalSuffix(Math.abs(n))}`;
+  if (n < 20) return ORDINAL_SMALL[n]!;
+  if (n < 100) {
+    const rest = n % 10;
+    const idx = Math.floor(n / 10);
+    return rest === 0 ? ORDINAL_TENS[idx]! : `${CARDINAL_TENS[idx]!}-${ORDINAL_SMALL[rest]!}`;
+  }
+  if (n < 1000) {
+    const rest = n % 100;
+    const head = `${CARDINAL_SMALL[Math.floor(n / 100)]!} Hundred`;
+    return rest === 0 ? `${head}th` : `${head} ${ordinalWords(rest)}`;
+  }
+  if (n < 1_000_000) {
+    const rest = n % 1000;
+    const head = `${cardinalWords(Math.floor(n / 1000))} Thousand`;
+    return rest === 0 ? `${head}th` : `${head} ${ordinalWords(rest)}`;
+  }
+  return `${n}${ordinalSuffix(n)}`;
+}
+
 /** A number in a given format, or undefined if the format is not supported. */
 function formatNumber(n: number, format: string): string | undefined {
   switch (format) {
@@ -70,6 +133,12 @@ function formatNumber(n: number, format: string): string | undefined {
       return roman(n, false);
     case 'upperRoman':
       return roman(n, true);
+    case 'ordinal':
+      return n < 0 ? String(n) : `${n}${ordinalSuffix(n)}`;
+    case 'cardinalText':
+      return cardinalWords(n);
+    case 'ordinalText':
+      return ordinalWords(n);
     case 'none':
       return '';
     default:
