@@ -55,6 +55,69 @@ function roman(n: number, upper: boolean): string {
   return upper ? out.toUpperCase() : out;
 }
 
+function ordinalSuffix(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return 'th';
+  const mod10 = n % 10;
+  if (mod10 === 1) return 'st';
+  if (mod10 === 2) return 'nd';
+  if (mod10 === 3) return 'rd';
+  return 'th';
+}
+
+const CARDINAL_SMALL = [
+  'Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+  'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen',
+];
+const CARDINAL_TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+const ORDINAL_SMALL = [
+  'Zeroth', 'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth',
+  'Tenth', 'Eleventh', 'Twelfth', 'Thirteenth', 'Fourteenth', 'Fifteenth', 'Sixteenth', 'Seventeenth', 'Eighteenth', 'Nineteenth',
+];
+const ORDINAL_TENS = ['', '', 'Twentieth', 'Thirtieth', 'Fortieth', 'Fiftieth', 'Sixtieth', 'Seventieth', 'Eightieth', 'Ninetieth'];
+
+function cardinalWords(n: number): string {
+  if (n < 0) return `Minus ${cardinalWords(-n)}`;
+  if (n < 20) return CARDINAL_SMALL[n]!;
+  if (n < 100) {
+    const rest = n % 10;
+    const tens = CARDINAL_TENS[Math.floor(n / 10)]!;
+    return rest === 0 ? tens : `${tens}-${CARDINAL_SMALL[rest]!}`;
+  }
+  if (n < 1000) {
+    const rest = n % 100;
+    const head = `${CARDINAL_SMALL[Math.floor(n / 100)]!} Hundred`;
+    return rest === 0 ? head : `${head} ${cardinalWords(rest)}`;
+  }
+  if (n < 1_000_000) {
+    const rest = n % 1000;
+    const head = `${cardinalWords(Math.floor(n / 1000))} Thousand`;
+    return rest === 0 ? head : `${head} ${cardinalWords(rest)}`;
+  }
+  return String(n);
+}
+
+function ordinalWords(n: number): string {
+  if (n < 0) return `${n}${ordinalSuffix(Math.abs(n))}`;
+  if (n < 20) return ORDINAL_SMALL[n]!;
+  if (n < 100) {
+    const rest = n % 10;
+    const idx = Math.floor(n / 10);
+    return rest === 0 ? ORDINAL_TENS[idx]! : `${CARDINAL_TENS[idx]!}-${ORDINAL_SMALL[rest]!}`;
+  }
+  if (n < 1000) {
+    const rest = n % 100;
+    const head = `${CARDINAL_SMALL[Math.floor(n / 100)]!} Hundred`;
+    return rest === 0 ? `${head}th` : `${head} ${ordinalWords(rest)}`;
+  }
+  if (n < 1_000_000) {
+    const rest = n % 1000;
+    const head = `${cardinalWords(Math.floor(n / 1000))} Thousand`;
+    return rest === 0 ? `${head}th` : `${head} ${ordinalWords(rest)}`;
+  }
+  return `${n}${ordinalSuffix(n)}`;
+}
+
 /** A number in a given format, or undefined if the format is not supported. */
 function formatNumber(n: number, format: string): string | undefined {
   switch (format) {
@@ -70,6 +133,14 @@ function formatNumber(n: number, format: string): string | undefined {
       return roman(n, false);
     case 'upperRoman':
       return roman(n, true);
+    case 'ordinal':
+      return n < 0 ? String(n) : `${n}${ordinalSuffix(n)}`;
+    case 'cardinalText':
+      return cardinalWords(n);
+    case 'ordinalText':
+      return ordinalWords(n);
+    case 'none':
+      return '';
     default:
       return undefined;
   }
@@ -88,15 +159,65 @@ export class Numbering {
     const partName = pkg.relationshipsOfType(mainPart, 'numbering')[0]?.partName;
     if (!partName || !pkg.has(partName)) return;
     const root = pkg.xml(partName);
+    const styleLinkToAbs = new Map<string, string>();
+    const numStyleLink = new Map<string, string>();
     for (const node of root.children) {
       if (!is(node, W, 'abstractNum')) continue;
+      const aid = attribute(node, W, 'abstractNumId') ?? '';
+      const sl = value(node, 'styleLink');
+      if (sl) styleLinkToAbs.set(sl, aid);
+      const nsl = value(node, 'numStyleLink');
+      if (nsl) numStyleLink.set(aid, nsl);
       const levels = new Map<number, Level>();
       for (const lvl of node.children) if (is(lvl, W, 'lvl')) levels.set(Number(attribute(lvl, W, 'ilvl') ?? 0), readLevel(lvl));
-      this.definitions.set(attribute(node, W, 'abstractNumId') ?? '', levels);
+      this.definitions.set(aid, levels);
     }
+
+    const styleToNum = new Map<string, string>();
+    const stylesPart = pkg.relationshipsOfType(mainPart, 'styles')[0]?.partName;
+    if (stylesPart && pkg.has(stylesPart)) {
+      const sRoot = pkg.xml(stylesPart);
+      for (const st of sRoot.children) {
+        if (!is(st, W, 'style') || attribute(st, W, 'type') !== 'numbering') continue;
+        const sid = attribute(st, W, 'styleId') ?? '';
+        const pPr = child(st, W, 'pPr');
+        const numId = value(pPr && child(pPr, W, 'numPr'), 'numId');
+        if (sid && numId) styleToNum.set(sid, numId);
+      }
+    }
+    const numToAbs = new Map<string, string>();
     for (const node of root.children) {
       if (!is(node, W, 'num')) continue;
-      const definition = value(node, 'abstractNumId') ?? '';
+      const nid = attribute(node, W, 'numId') ?? '';
+      const aid = value(node, 'abstractNumId') ?? '';
+      if (nid && aid) numToAbs.set(nid, aid);
+    }
+
+    const resolveDefinition = (start: string): string => {
+      let cur = start;
+      for (let step = 0; step < 8; step++) {
+        const linkedStyle = numStyleLink.get(cur);
+        if (!linkedStyle) break;
+        const direct = styleLinkToAbs.get(linkedStyle);
+        if (direct && direct !== cur) {
+          cur = direct;
+          continue;
+        }
+        const viaNum = styleToNum.get(linkedStyle);
+        const viaAbs = viaNum ? numToAbs.get(viaNum) : undefined;
+        if (viaAbs && viaAbs !== cur) {
+          cur = viaAbs;
+          continue;
+        }
+        break;
+      }
+      return cur;
+    };
+
+    for (const node of root.children) {
+      if (!is(node, W, 'num')) continue;
+      const rawDefinition = value(node, 'abstractNumId') ?? '';
+      const definition = resolveDefinition(rawDefinition);
       const levels = new Map(this.definitions.get(definition) ?? []);
       const restarts = new Map<number, number>();
       for (const override of node.children) {
@@ -151,20 +272,23 @@ export class Numbering {
     let counters = this.counters.get(list.definition);
     if (!counters) this.counters.set(list.definition, (counters = []));
 
-    // A list that says "start again at N" does so the first time it is used.
-    if (!this.started.has(numId)) {
-      this.started.add(numId);
-      for (const [level, start] of list.restarts) {
-        counters[level] = start - 1;
-        for (let deeper = level + 1; deeper < counters.length; deeper++) counters[deeper] = undefined;
-      }
-    }
-
     const level = list.levels.get(ilvl);
     if (!level) return '';
-    // Shallower levels that have not been used yet count from their start.
+    // Fill unset shallower levels without resetting any counter that is already set.
     for (let shallower = 0; shallower < ilvl; shallower++) {
-      if (counters[shallower] === undefined) counters[shallower] = list.levels.get(shallower)?.start ?? 1;
+      if (counters[shallower] === undefined) {
+        counters[shallower] = list.restarts.get(shallower) ?? list.levels.get(shallower)?.start ?? 1;
+        this.started.add(`${numId}:${shallower}`);
+      }
+    }
+    const levelKey = `${numId}:${ilvl}`;
+    if (!this.started.has(levelKey)) {
+      this.started.add(levelKey);
+      const overrideStart = list.restarts.get(ilvl);
+      if (overrideStart !== undefined) {
+        counters[ilvl] = overrideStart - 1;
+        for (let deeper = ilvl + 1; deeper < counters.length; deeper++) counters[deeper] = undefined;
+      }
     }
     counters[ilvl] = (counters[ilvl] ?? level.start - 1) + 1;
     // Deeper levels start again, unless a level says it restarts only after a particular shallower one.

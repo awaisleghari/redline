@@ -1215,9 +1215,15 @@ test.describe('the PDF', () => {
 });
 
 test('the Producer and the Checker each run in their own Web Worker, not on the page', async ({ page }) => {
+  const wasmRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/wasm/')) wasmRequests.push(req.url());
+  });
   const pair = await buildPair(PAIR_SPECS[0]!);
   await compare(page, pair.original, pair.modified);
-  const loadedEngine = (): boolean =>
+  const loadedRust = (): boolean =>
+    performance.getEntriesByType('resource').some((entry) => entry.name.includes('/docx-wasm/') && entry.name.endsWith('.wasm'));
+  const loadedDotnet = (): boolean =>
     performance.getEntriesByType('resource').some((entry) => entry.name.includes('/wasm/_framework/') && entry.name.endsWith('.wasm'));
   const workers = page.workers();
   expect(workers).toHaveLength(2);
@@ -1225,10 +1231,101 @@ test('the Producer and the Checker each run in their own Web Worker, not on the 
   const checkerWorker = workers.find((w) => w.url().includes('checker.worker'));
   expect(compareWorker).toBeDefined();
   expect(checkerWorker).toBeDefined();
-  expect(await compareWorker!.evaluate(loadedEngine)).toBe(true);
-  // The Checker never loads the engine; nor does the page's own thread.
-  expect(await checkerWorker!.evaluate(loadedEngine)).toBe(false);
-  expect(await page.evaluate(loadedEngine)).toBe(false);
+  expect(await compareWorker!.evaluate(loadedRust)).toBe(true);
+  // On a normal comparison, the .NET docxodus runtime is never fetched.
+  expect(await compareWorker!.evaluate(loadedDotnet)).toBe(false);
+  expect(wasmRequests).toEqual([]);
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-engine', 'rust');
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-checked', 'passed');
+  await expect(page.locator('#viewer-warning')).toBeHidden();
+  // The Checker never loads either engine; nor does the page's own thread.
+  expect(await checkerWorker!.evaluate(loadedRust)).toBe(false);
+  expect(await checkerWorker!.evaluate(loadedDotnet)).toBe(false);
+  expect(await page.evaluate(loadedRust)).toBe(false);
+  expect(await page.evaluate(loadedDotnet)).toBe(false);
+});
+
+test('forced Rust failure lazily loads docxodus and still produces a checked redline', async ({ page }) => {
+  const wasmRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/wasm/_framework/')) wasmRequests.push(req.url());
+  });
+  await page.route('**/docx-wasm/**', (route) => route.abort());
+  const pair = await buildPair(PAIR_SPECS[0]!);
+  await compare(page, pair.original, pair.modified);
+  expect(wasmRequests.length).toBeGreaterThan(0);
+  await expect(page.locator('#status')).toHaveAttribute('data-used-fallback', 'true');
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-engine', 'docxodus');
+  await expect(page.locator('#report-tracked li[data-passed="true"]')).toHaveCount(6);
+  await expect(page.locator('#report-static li[data-passed="true"]')).toHaveCount(9);
+});
+
+test('Item 20: crashed viewer check keeps finished Rust pages visible with warning and zero /wasm/ requests', async ({ page }) => {
+  const wasmRequests: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/wasm/')) wasmRequests.push(req.url());
+  });
+  await page.addInitScript(() => {
+    const orig = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, msg: unknown, ...rest: unknown[]) {
+      if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'check-viewer') {
+        const id = (msg as { id?: number }).id;
+        queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent('message', { data: { type: 'check-crashed', id, message: 'simulated viewer check crash' } }));
+        });
+        return;
+      }
+      return (orig as (this: Worker, m: unknown, ...r: unknown[]) => void).call(this, msg, ...rest);
+    };
+  });
+  const pair = await buildPair(PAIR_SPECS[0]!);
+  await compare(page, pair.original, pair.modified);
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-engine', 'rust');
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-checked', 'warn');
+  await expect(page.locator('#viewer-warning')).toBeVisible();
+  const pageCount = await page.locator('#doc').evaluate((host) => host.shadowRoot?.querySelectorAll('.page-box').length ?? 0);
+  expect(pageCount).toBeGreaterThanOrEqual(2);
+  expect(wasmRequests).toEqual([]);
+});
+
+test('Item 20: failed docxodus fallback redraws Rust pages so DOM and stop counter never mix engines', async ({ page }) => {
+  await page.addInitScript(() => {
+    const orig = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, msg: unknown, ...rest: unknown[]) {
+      if (msg && typeof msg === 'object') {
+        const m = msg as { type?: string; id?: number; engine?: string };
+        if (m.type === 'check-viewer') {
+          queueMicrotask(() => {
+            this.dispatchEvent(new MessageEvent('message', {
+              data: {
+                type: 'checked',
+                id: m.id,
+                report: { output: 'viewer', passed: false, checks: [{ id: 'viewer-complete', title: 'Viewer check', passed: false, failure: { message: 'simulated mismatch' } }] },
+              },
+            }));
+          });
+          return;
+        }
+        if (m.type === 'render-html' && m.engine === 'docxodus') {
+          queueMicrotask(() => {
+            this.dispatchEvent(new MessageEvent('message', {
+              data: { type: 'rendered', id: m.id, html: '<div>broken fallback without pagination staging</div>' },
+            }));
+          });
+          return;
+        }
+      }
+      return (orig as (this: Worker, m: unknown, ...r: unknown[]) => void).call(this, msg, ...rest);
+    };
+  });
+  const pair = await buildPair(PAIR_SPECS[0]!);
+  await compare(page, pair.original, pair.modified);
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-engine', 'rust');
+  await expect(page.locator('#status')).toHaveAttribute('data-viewer-checked', 'warn');
+  await expect(page.locator('#viewer-warning')).toBeVisible();
+  const pageCount = await page.locator('#doc').evaluate((host) => host.shadowRoot?.querySelectorAll('.page-box').length ?? 0);
+  expect(pageCount).toBeGreaterThanOrEqual(2);
+  await expect(page.locator('#change-counter')).toContainText('/');
 });
 
 test.describe('refusals, in plain English, under the slot the file was added to', { tag: '@browser-only' }, () => {

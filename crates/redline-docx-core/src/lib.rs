@@ -2,6 +2,7 @@ pub mod accept;
 pub mod diff;
 pub mod numbering;
 pub mod package;
+pub mod render_html;
 pub mod styles;
 pub mod xml_tree;
 
@@ -36,6 +37,10 @@ pub fn compare_docx_bytes(
     diff::compare_docx(original, modified, options)
 }
 
+pub fn render_docx_to_html_bytes(docx: &[u8]) -> Result<String, String> {
+    render_html::render_docx_to_html_bytes(docx)
+}
+
 #[wasm_bindgen]
 pub fn roundtrip_docx(docx: &[u8]) -> Result<Vec<u8>, JsValue> {
     roundtrip_docx_bytes(docx).map_err(|e| JsValue::from_str(&e))
@@ -64,4 +69,9 @@ pub fn compare_docx(
         _ => None,
     };
     compare_docx_bytes(original, modified, opts.as_ref()).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn render_docx_to_html(docx: &[u8]) -> Result<String, JsValue> {
+    render_docx_to_html_bytes(docx).map_err(|e| JsValue::from_str(&e))
 }

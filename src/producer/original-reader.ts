@@ -170,12 +170,43 @@ export class StyleSheet {
     return { color, strike: (bits & BIT.strike!) !== 0, doubleUnderline, hidden: (bits & BIT.vanish!) !== 0 };
   }
 
-  /** A paragraph's numbering: its own, or its style's. */
+  /** A paragraph's numbering: numId and ilvl inherited separately across direct properties and style chain. */
   numPr(paragraph: El): El | undefined {
     const pPr = kid(paragraph, 'pPr');
     const own = kid(pPr, 'numPr');
-    if (own) return own;
-    return this.lineage(valOf(pPr, 'pStyle') ?? this.defaultParagraph).find((s) => s.numPr)?.numPr;
+    const candidates: El[] = [];
+    if (own) candidates.push(own);
+    for (const s of this.lineage(valOf(pPr, 'pStyle') ?? this.defaultParagraph)) {
+      if (s.numPr) candidates.push(s.numPr);
+    }
+    let numIdEl: El | undefined;
+    let ilvlEl: El | undefined;
+    let numIdFrom: El | undefined;
+    let ilvlFrom: El | undefined;
+    for (const np of candidates) {
+      if (!numIdEl) {
+        const el = kid(np, 'numId');
+        if (el) {
+          numIdEl = el;
+          numIdFrom = np;
+        }
+      }
+      if (!ilvlEl) {
+        const el = kid(np, 'ilvl');
+        if (el) {
+          ilvlEl = el;
+          ilvlFrom = np;
+        }
+      }
+      if (numIdEl && ilvlEl) break;
+    }
+    if (!numIdEl) return own ?? undefined;
+    if (numIdFrom === ilvlFrom || !ilvlEl) return numIdFrom;
+    const doc = numIdEl.ownerDocument!;
+    const merged = doc.createElementNS(W, 'w:numPr');
+    merged.appendChild(ilvlEl.cloneNode(true));
+    merged.appendChild(numIdEl.cloneNode(true));
+    return merged;
   }
 }
 
@@ -284,6 +315,48 @@ function levelDef(lvl: El, inherit?: LevelDef): LevelDef {
 
 const ROMAN: [number, string][] = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
 
+function formatOrdinal(n: number): string {
+  if (n < 0) return String(n);
+  const mod100 = n % 100;
+  const suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th';
+  return `${n}${suffix}`;
+}
+
+const ONES_WORD = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const TENS_WORD = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+const ONES_ORD = ['Zeroth', 'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth', 'Tenth', 'Eleventh', 'Twelfth', 'Thirteenth', 'Fourteenth', 'Fifteenth', 'Sixteenth', 'Seventeenth', 'Eighteenth', 'Nineteenth'];
+const TENS_ORD = ['', '', 'Twentieth', 'Thirtieth', 'Fortieth', 'Fiftieth', 'Sixtieth', 'Seventieth', 'Eightieth', 'Ninetieth'];
+
+function formatCardinalText(n: number): string {
+  if (n < 0) return `Minus ${formatCardinalText(-n)}`;
+  if (n < 20) return ONES_WORD[n]!;
+  if (n < 100) return n % 10 === 0 ? TENS_WORD[Math.floor(n / 10)]! : `${TENS_WORD[Math.floor(n / 10)]}-${ONES_WORD[n % 10]}`;
+  if (n < 1000) {
+    const head = `${ONES_WORD[Math.floor(n / 100)]} Hundred`;
+    return n % 100 === 0 ? head : `${head} ${formatCardinalText(n % 100)}`;
+  }
+  if (n < 1_000_000) {
+    const head = `${formatCardinalText(Math.floor(n / 1000))} Thousand`;
+    return n % 1000 === 0 ? head : `${head} ${formatCardinalText(n % 1000)}`;
+  }
+  return String(n);
+}
+
+function formatOrdinalText(n: number): string {
+  if (n < 0) return formatOrdinal(n);
+  if (n < 20) return ONES_ORD[n]!;
+  if (n < 100) return n % 10 === 0 ? TENS_ORD[Math.floor(n / 10)]! : `${TENS_WORD[Math.floor(n / 10)]}-${ONES_ORD[n % 10]}`;
+  if (n < 1000) {
+    const head = `${formatCardinalText(Math.floor(n / 100))} Hundred`;
+    return n % 100 === 0 ? `${head}th` : `${head} ${formatOrdinalText(n % 100)}`;
+  }
+  if (n < 1_000_000) {
+    const head = `${formatCardinalText(Math.floor(n / 1000))} Thousand`;
+    return n % 1000 === 0 ? `${head}th` : `${head} ${formatOrdinalText(n % 1000)}`;
+  }
+  return formatOrdinal(n);
+}
+
 function render(n: number, format: string): string | null {
   const alpha = (base: number): string => (n < 1 ? '' : String.fromCharCode(base + ((n - 1) % 26)).repeat(1 + Math.floor((n - 1) / 26)));
   const roman = (): string => {
@@ -299,6 +372,10 @@ function render(n: number, format: string): string | null {
   if (format === 'upperLetter') return alpha(65);
   if (format === 'lowerRoman') return roman();
   if (format === 'upperRoman') return roman().toUpperCase();
+  if (format === 'ordinal') return formatOrdinal(n);
+  if (format === 'cardinalText') return formatCardinalText(n);
+  if (format === 'ordinalText') return formatOrdinalText(n);
+  if (format === 'none') return '';
   return null;
 }
 

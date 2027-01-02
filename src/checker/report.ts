@@ -24,7 +24,8 @@ export type CheckId =
   | 'issues-list-fidelity'
   | 'scrub-content-intact'
   | 'scrub-metadata-clean'
-  | 'scrub-structure';
+  | 'scrub-structure'
+  | 'viewer-complete';
 
 export type OutputKind =
   | 'tracked-changes'
@@ -34,7 +35,8 @@ export type OutputKind =
   | 'pdf-compare'
   | 'annotated-original-pdf'
   | 'issues-list'
-  | 'scrubbed-docx';
+  | 'scrubbed-docx'
+  | 'viewer';
 
 export const PDF_COMPARE_TIER = 'Verified Character Coverage (Layout Reconstructed)';
 
@@ -55,6 +57,7 @@ export const CHECKS_FOR: Record<OutputKind, CheckId[]> = {
   'annotated-original-pdf': ['pdf-cmp-boxes'],
   'issues-list': ['issues-list-structure', 'issues-list-fidelity'],
   'scrubbed-docx': ['scrub-content-intact', 'scrub-metadata-clean', 'scrub-structure'],
+  viewer: ['viewer-complete'],
 };
 
 /**
@@ -72,6 +75,7 @@ export const OUTPUT_NAME: Record<OutputKind, string> = {
   'annotated-original-pdf': 'Annotated original PDF',
   'issues-list': 'Issues List export',
   'scrubbed-docx': 'Scrubbed Word file (metadata removed)',
+  viewer: 'On-screen redline viewer',
 };
 
 export interface CheckFailure {
@@ -128,6 +132,7 @@ export const CHECK_TITLES: Record<CheckId, string> = {
   'scrub-content-intact': 'Every visible word, figure, link, and formatting attribute matches the accepted document',
   'scrub-metadata-clean': 'No targeted metadata, comments, tracked changes, or revision IDs remain',
   'scrub-structure': 'The scrubbed Word file is structurally sound',
+  'viewer-complete': 'The pages on screen match the words, order, and clause numbers of the static redline',
 };
 
 /** Render a report as the short text file a user can keep with the redline. */

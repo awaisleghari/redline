@@ -18,7 +18,7 @@ import {
   resolvePhase1ExportAvailability,
 } from './app/pdf-viewer-state';
 import { wireTheme } from './app/theme';
-import { buildRedline, clear, contentOf, fit, layOut, measureStopPositions, showPages, type PagesView, type RedlineModel } from './app/redline-view';
+import { buildRedline, clear, contentOf, extractViewerSnapshot, fit, layOut, measureStopPositions, showPages, type PagesView, type RedlineModel } from './app/redline-view';
 import {
   estimateOcrRemainingSeconds,
   fileKindOf,
@@ -426,6 +426,9 @@ function clearResults(): void {
   setHidden('group-clean', true);
   resetOptions();
   setHidden('tracked-notice', true);
+  setHidden('viewer-warning', true);
+  delete status.dataset.viewerEngine;
+  delete status.dataset.viewerChecked;
   pdfStatus.textContent = '';
   pdfStatus.dataset.state = '';
   for (const id of ['withheld-note', 'withheld-notice', 'export-notice']) setHidden(id, true);
@@ -1837,6 +1840,9 @@ element('banner-dismiss').addEventListener('click', () => {
 });
 
 // Pages are shown at their real size, scaled by user zoom and shrunk where the viewer is narrower than a page.
+element('viewer-warning-dismiss').addEventListener('click', () => {
+  setHidden('viewer-warning', true);
+});
 new ResizeObserver(() => applyZoom()).observe(viewer);
 
 // ---------- showing a finished comparison ----------
@@ -1862,21 +1868,97 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
   }
 
   // The viewer shows the static redline, and only if the Checker passed it.
+  // Try native Rust HTML first, check the laid-out pages against the Word file,
+  // lazily fall back to docxodus if Rust fails or disagrees, and warn (never block downloads) if both disagree.
   model = undefined;
+  pages = undefined;
+  setHidden('viewer-warning', true);
   if (result.staticRedline.file) {
-    try {
-      model = buildRedline(await producer.renderHtml(result.staticRedline.file));
-      // The page layout measures real text, so the viewer must take up room while it runs; it stays out of sight until the redline is shown.
+    const file = result.staticRedline.file;
+    const drawHtml = async (html: string): Promise<{ model: RedlineModel; pages: PagesView }> => {
+      const renderedModel = buildRedline(html);
       await new Promise((resolve) => requestAnimationFrame(resolve));
       viewer.hidden = false;
       viewer.classList.add('is-measuring');
       try {
-        pages = await layOut(doc, model);
+        const laidOut = await layOut(doc, renderedModel);
+        return { model: renderedModel, pages: laidOut };
       } finally {
         viewer.classList.remove('is-measuring');
         viewer.hidden = true;
       }
+    };
+    const safeCheckViewer = async (): Promise<{ passed: boolean; crashed: boolean }> => {
+      try {
+        let pagesSnap: ReturnType<typeof extractViewerSnapshot>;
+        viewer.hidden = false;
+        viewer.classList.add('is-measuring');
+        try {
+          pagesSnap = extractViewerSnapshot(contentOf(doc));
+        } finally {
+          viewer.classList.remove('is-measuring');
+          viewer.hidden = true;
+        }
+        const report = await checker.checkViewerPages({ staticRedline: file, pages: pagesSnap });
+        return { passed: report.passed, crashed: false };
+      } catch {
+        return { passed: false, crashed: true };
+      }
+    };
+
+    let rustHtml: string | undefined;
+    let rustDrawn: { model: RedlineModel; pages: PagesView } | undefined;
+    let check: { passed: boolean; crashed: boolean } = { passed: false, crashed: false };
+    let usedEngine: 'rust' | 'docxodus' = 'rust';
+    let attempt: { model: RedlineModel; pages: PagesView } | undefined;
+
+    try {
+      rustHtml = await producer.renderHtml(file, 'rust');
+      rustDrawn = await drawHtml(rustHtml);
+      attempt = rustDrawn;
+      check = await safeCheckViewer();
     } catch {
+      rustDrawn = undefined;
+      attempt = undefined;
+    }
+
+    const shouldTryFallback = !attempt || (!check.passed && !check.crashed);
+    if (shouldTryFallback) {
+      let touchedDom = false;
+      try {
+        const fallbackHtml = await producer.renderHtml(file, 'docxodus');
+        touchedDom = true;
+        const fallbackDrawn = await drawHtml(fallbackHtml);
+        attempt = fallbackDrawn;
+        usedEngine = 'docxodus';
+        check = await safeCheckViewer();
+      } catch {
+        if (rustHtml && rustDrawn) {
+          usedEngine = 'rust';
+          if (touchedDom) {
+            try {
+              attempt = await drawHtml(rustHtml);
+            } catch {
+              attempt = rustDrawn;
+            }
+          } else {
+            attempt = rustDrawn;
+          }
+          if (!check.crashed) check = { passed: false, crashed: false };
+        }
+      }
+    }
+
+    if (attempt) {
+      model = attempt.model;
+      pages = attempt.pages;
+      status.dataset.viewerEngine = usedEngine;
+      status.dataset.viewerChecked = check.passed ? 'passed' : 'warn';
+      if (!check.passed) {
+        element('viewer-warning-text').textContent = 'Some words or clause numbers on screen may differ from the Word file. The downloaded Word files passed every check.';
+        setHidden('viewer-warning', false);
+      }
+    } else {
       model = undefined;
       pages = undefined;
       clear(doc);

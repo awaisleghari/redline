@@ -12,11 +12,11 @@ Replace Redline's third-party `.NET` WebAssembly black box (`docxodus` v17) with
 - **Non-Goals (PR 1):** No changes to live comparison (`src/producer/produce.ts`), worker (`src/producer/compare.worker.ts`), UI (`src/app/`), independent Checker (`src/checker/`), `crates/redline-pdf-core`, or GitHub Actions CI workflows (`.github/workflows/ci.yml`).
 - **Anti-Goals:** Weakening any Checker rule or test, introducing GPL/AGPL crates, or shipping any `import.meta.url` fallback in generated WASM glue.
 
-## Approved 3-PR Structure (Consolidated from 4)
-Owner selected **3 PRs** on 2026-12-22:
-1. **PR 1 (this branch `pillar3/rust-docx-core`, combines 3A + 3B):** Standalone `crates/redline-docx-core` (lossless OOXML ZIP/XML reader+writer, native tracked-change acceptance, styles/numbering merge, hierarchical legal-aware diff engine, WASM build script) + side-by-side shadow-mode benchmark vs `docxodus` + Owner Word Check samples. Live site 100% untouched.
-2. **PR 2 (was 3C):** Cutover `src/producer/produce.ts` to `redline-docx-core` WASM and retire obsolete `docxodus` workaround scripts.
-3. **PR 3 (was 3D):** Native Rust DOCX→HTML renderer + clean browser paginator replacing `convertDocxToHtml` / `PaginationEngine`, full removal of `docxodus` and `public/wasm/_framework/` (~27 MB removed).
+## PR Structure (Updated 2026-12-29)
+1. **PR 1 (#74, merged):** Standalone `crates/redline-docx-core` (lossless OOXML ZIP/XML reader+writer, native tracked-change acceptance, styles/numbering merge, hierarchical legal-aware diff engine, WASM build script) + side-by-side shadow-mode benchmark vs `docxodus` + Owner Word Check samples. Live site untouched.
+2. **PR 2 (#75 + #76, merged):** Cutover live Word comparison to `redline-docx-core` WASM with safe `docxodus` fallback, plus stress-hardening and correctness fixes across 72 real-contract reference pairs and 1,141-pair re-tests.
+3. **PR 3 (`pillar3/rust-viewer`, this PR):** Native Rust DOCX→HTML renderer in `crates/redline-docx-core` replacing `convertDocxToHtml` (keeping `docxodus`'s plain-JS `PaginationEngine`), lazy on-demand `.NET` `docxodus` loading, and independent `checkViewerPages` runtime check with non-blocking warning. See `docs/superpowers/specs/2026-12-29-pillar3-rust-viewer-design.md`.
+4. **PR 4 (later):** Complete removal of `docxodus` and `public/wasm/_framework/` (~26–27 MB removed), retirement of obsolete workaround scripts, migration of Checker tests to Rust, and fixes for `versions-01641` and unsupported block types.
 
 ## Architecture (`crates/redline-docx-core`)
 - `src/xml_tree.rs` — Lossless XML DOM over `quick-xml` preserving declarations, prefixes, attribute order, comments, and unknown namespaces; inherited `xml:space="preserve"` normalization; OOXML XSD child-order insertion helpers for `w:pPr`, `w:rPr`, `w:trPr`, `w:sectPr`.

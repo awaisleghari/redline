@@ -5,7 +5,7 @@
  * Documents are handed over in memory and never leave the browser.
  */
 import { convertDocxToHtml, initialize, PaginationMode } from 'docxodus/core';
-import initDocxWasm, { compare_docx } from './docx-wasm/docx_compare_wasm.js';
+import initDocxWasm, { compare_docx, render_docx_to_html } from './docx-wasm/docx_compare_wasm.js';
 import { inspectUploadBytes } from './inspect-upload';
 import { makeStaticRedline } from './make-static-redline';
 import { makePrintCopy } from './print-copy';
@@ -23,9 +23,9 @@ self.requestAnimationFrame = (callback: FrameRequestCallback): number =>
   self.setTimeout(() => callback(performance.now()), 0);
 self.cancelAnimationFrame = (handle: number): void => self.clearTimeout(handle);
 
-// The .NET runtime files are served from <site root>/wasm/ (used for viewing and PR 2 fallback).
+// The .NET runtime files are served from <site root>/wasm/ (loaded lazily ONLY on Rust failure/refusal).
 const WASM_BASE = new URL(`${import.meta.env.BASE_URL}wasm/`, self.location.origin).href;
-// The native Rust Word comparison engine is served from <site root>/docx-wasm/.
+// The native Rust Word comparison & viewer engine is served from <site root>/docx-wasm/.
 const DOCX_WASM_URL = new URL(`${import.meta.env.BASE_URL}docx-wasm/docx_compare_wasm_bg.wasm`, self.location.origin).href;
 
 let ready: Promise<void> | undefined;
@@ -95,9 +95,25 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
       response = { type: 'static-made', id: request.id, staticRedline, counts: made.counts };
       transfer = [staticRedline];
     } else if (request.type === 'render-html') {
-      await engineReady();
-      // Prepared for real pages: the page lays it out with the engine's own page layout (src/app/redline-view.ts).
-      const html = await convertDocxToHtml(new Uint8Array(request.docx), { renderHeadersAndFooters: true, renderFootnotesAndEndnotes: true, paginationMode: PaginationMode.Paginated });
+      const engine = request.engine ?? 'rust';
+      const bytes = new Uint8Array(request.docx);
+      let html: string;
+      if (engine === 'rust') {
+        await rustReady();
+        try {
+          html = render_docx_to_html(bytes);
+        } catch (error) {
+          if (error instanceof WebAssembly.RuntimeError) {
+            rustReadyPromise = undefined;
+            fatal = true;
+          }
+          throw error;
+        }
+      } else {
+        await engineReady();
+        // Fallback: docxodus .NET HTML converter, laid out by the same JS PaginationEngine (src/app/redline-view.ts).
+        html = await convertDocxToHtml(bytes, { renderHeadersAndFooters: true, renderFootnotesAndEndnotes: true, paginationMode: PaginationMode.Paginated });
+      }
       response = { type: 'rendered', id: request.id, html };
     } else if (request.type === 'changed-pages') {
       // (Loaded when first asked for: most comparisons never need it.)
@@ -130,7 +146,6 @@ self.addEventListener('message', async (event: MessageEvent<ProducerRequest>) =>
   self.postMessage(response, transfer);
 });
 
-// Start loading both runtimes straight away, while the user is still choosing files.
-// A failure here is surfaced by the first request that needs it, which retries.
+// Preload only the lightweight Rust WASM engine (~1 MiB).
+// The .NET docxodus runtime (~26 MiB) loads lazily only if Rust fails or is refused.
 rustReady().catch(() => undefined);
-engineReady().catch(() => undefined);

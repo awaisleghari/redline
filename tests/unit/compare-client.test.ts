@@ -96,4 +96,26 @@ describe('CompareClient worker crash recovery', () => {
 
     client.terminate();
   });
+
+  it('defaults renderHtml to rust and forwards explicit docxodus fallback', async () => {
+    const { records, create } = makeMockWorkerFactory();
+    const client = new CompareClient(create);
+    const bytes = new TextEncoder().encode('docx');
+
+    const first = client.renderHtml(bytes);
+    const req1 = records[0]!.sent[0]!;
+    expect(req1.type).toBe('render-html');
+    if (req1.type === 'render-html') expect(req1.engine).toBe('rust');
+    records[0]!.emit({ type: 'rendered', id: req1.id, html: '<div>rust</div>' });
+    expect(await first).toBe('<div>rust</div>');
+
+    const second = client.renderHtml(bytes, 'docxodus');
+    const req2 = records[0]!.sent[1]!;
+    expect(req2.type).toBe('render-html');
+    if (req2.type === 'render-html') expect(req2.engine).toBe('docxodus');
+    records[0]!.emit({ type: 'rendered', id: req2.id, html: '<div>net</div>' });
+    expect(await second).toBe('<div>net</div>');
+
+    client.terminate();
+  });
 });

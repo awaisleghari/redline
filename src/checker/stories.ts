@@ -54,6 +54,11 @@ export const STATIC_KINDS: readonly StaticKind[] = ['inserted', 'deleted', 'move
 /** The kind of change a character code records, if any. */
 export const kindOfCode = (code: number): StaticKind | undefined => STATIC_KINDS[Math.floor(code / CHAR.kindUnit) - 1];
 
+/** Optional legacy form-field definition carried on a `fldChar begin` (only populated in view='all'). */
+export type FieldDef =
+  | { kind: 'checkbox'; checked: boolean }
+  | { kind: 'dropdown'; value: string };
+
 /** One paragraph (or structure marker) of a story, with what the checks beyond plain text need. */
 export interface Para {
   text: string;
@@ -77,12 +82,16 @@ export interface Para {
   links?: LinkSpan[];
   /** In a static redline: true when this paragraph belongs to the cover page rather than the document. */
   cover?: boolean;
+  /** True when the paragraph mark's own resolved rPr carries w:vanish (hidden text). */
+  markHidden?: boolean;
   /**
    * In a static redline: the places in `text` (each the index of the character that follows) where a paragraph
    * break that a note stands for is joined in this reading. Ordinary spaces at exactly such a place are not
    * compared with the upload (break-notes.ts). Absent when there are none.
    */
   joins?: number[];
+  /** Only in `view === 'all'`: form-field definitions aligned with each `MARK.fieldBegin` in `text`. */
+  fieldDefs?: (FieldDef | null)[];
 }
 
 /** One link within a paragraph: characters `start` (included) to `end` (not included) point to `target`. */
@@ -356,6 +365,8 @@ interface Context {
   cellEnd?: { paragraph: XmlElement; first: boolean; rowKind?: StaticKind };
   /** Where, in the text being assembled, a paragraph break that a note stands for has been joined (see Para.joins). */
   joins: number[];
+  /** Form-field definitions aligned with MARK.fieldBegin (populated only when view === 'all'). */
+  fieldDefs: (FieldDef | null)[];
   /** Paragraphs of text boxes met while reading this story. */
   textBoxes: Para[];
   notes: NoteRef[];
@@ -391,10 +402,12 @@ interface Source {
    * one would otherwise be seen by nobody (review finding, Stage 9).
    */
   rootProblems: string[];
+  /** When true (viewer-check only), skip empty covered vMerge continuation cells so hidden numbered paragraphs do not advance counters. */
+  skipCoveredVMerge?: boolean;
 }
 
 function newContext(view: View, problems: string[], source: Source): Context {
-  return { view, paragraphs: [], pending: '', meta: '', code: 0, spans: [], layoutNotes: [], topLevel: false, paragraphStyle: undefined, oldNumber: '', lastMarkRemoved: false, lastMarkNoted: false, joins: [], textBoxes: [], notes: [], sections: [], sectionEnds: [], problems, source };
+  return { view, paragraphs: [], pending: '', meta: '', code: 0, spans: [], layoutNotes: [], topLevel: false, paragraphStyle: undefined, oldNumber: '', lastMarkRemoved: false, lastMarkNoted: false, joins: [], fieldDefs: [], textBoxes: [], notes: [], sections: [], sectionEnds: [], problems, source };
 }
 
 /** Record text being emitted, with the current character code, and hand it back. */
@@ -708,6 +721,29 @@ function inlineText(element: XmlElement, context: Context): string {
           continue;
         case 'fldChar': {
           const type = attribute(node, W, 'fldCharType');
+          if (type === 'begin' && context.view === 'all') {
+            const ff = child(node, W, 'ffData');
+            let def: FieldDef | null = null;
+            if (ff) {
+              const cb = child(ff, W, 'checkBox');
+              const dd = child(ff, W, 'ddList');
+              if (cb) {
+                const chEl = child(cb, W, 'checked');
+                const defEl = child(cb, W, 'default');
+                const flagEl = chEl ?? defEl;
+                const raw = flagEl ? (attribute(flagEl, W, 'val') ?? '1').toLowerCase() : '0';
+                const checked = flagEl !== undefined && raw !== '0' && raw !== 'false' && raw !== 'off';
+                def = { kind: 'checkbox', checked };
+              } else if (dd) {
+                const entries = dd.children.filter((c) => is(c, W, 'listEntry')).map((c) => attribute(c, W, 'val') ?? '');
+                const resEl = child(dd, W, 'result') ?? child(dd, W, 'default');
+                const idx = resEl ? Number(attribute(resEl, W, 'val') ?? 0) : 0;
+                const chosen = Number.isInteger(idx) && idx >= 0 && idx < entries.length ? entries[idx]! : '';
+                def = { kind: 'dropdown', value: chosen };
+              }
+            }
+            context.fieldDefs.push(def);
+          }
           text += emit(context, type === 'begin' ? MARK.fieldBegin : type === 'separate' ? MARK.fieldResult : type === 'end' ? MARK.fieldEnd : '');
           continue;
         }
@@ -716,6 +752,7 @@ function inlineText(element: XmlElement, context: Context): string {
           text += emit(context, node.text); // the field's code: compared, so a cross-reference cannot be silently repointed
           continue;
         case 'fldSimple':
+          if (context.view === 'all') context.fieldDefs.push(null);
           text += emit(context, `${MARK.fieldBegin}${attribute(node, W, 'instr') ?? ''}${MARK.fieldResult}`);
           text += inlineText(node, context);
           text += emit(context, MARK.fieldEnd);
@@ -775,6 +812,23 @@ function inlineText(element: XmlElement, context: Context): string {
         default:
           break;
       }
+    } else if (context.view === 'all' && node.ns === M_NS && node.name === 'd') {
+      const dPr = child(node, M_NS, 'dPr');
+      const dAttr = (tag: string): string | undefined => {
+        const el = dPr && child(dPr, M_NS, tag);
+        return el ? (attribute(el, M_NS, 'val') ?? [...el.attributes].find(([k]) => k === 'val')?.[1]) : undefined;
+      };
+      const begChr = dAttr('begChr') ?? '(';
+      const endChr = dAttr('endChr') ?? ')';
+      const sepChr = dAttr('sepChr') ?? '|';
+      const args = node.children.filter((c) => c.ns === M_NS && c.name === 'e');
+      if (begChr) text += emit(context, begChr, true);
+      args.forEach((arg, idx) => {
+        if (idx > 0 && sepChr) text += emit(context, sepChr, true);
+        text += inlineText(arg, context);
+      });
+      if (endChr) text += emit(context, endChr, true);
+      continue;
     }
     text += inlineText(node, context);
   }
@@ -784,10 +838,13 @@ function inlineText(element: XmlElement, context: Context): string {
 /** Close the paragraph being assembled and add it to the story. */
 function closeParagraph(context: Context, number: string, removed: boolean, listed = false, bullet = '', markKind?: StaticKind): void {
   if (context.meta.length !== context.pending.length) throw new Error('internal error: character details are out of step with the text');
-  context.paragraphs.push({ text: context.pending, meta: context.meta, number, oldNumber: context.oldNumber, removed, listed, bullet, markKind });
-  if (context.spans.length > 0) context.paragraphs[context.paragraphs.length - 1]!.links = context.spans;
-  if (context.joins.length > 0) context.paragraphs[context.paragraphs.length - 1]!.joins = context.joins;
+  const para: Para = { text: context.pending, meta: context.meta, number, oldNumber: context.oldNumber, removed, listed, bullet, markKind };
+  if (context.spans.length > 0) para.links = context.spans;
+  if (context.joins.length > 0) para.joins = context.joins;
+  if (context.fieldDefs.some((d) => d !== null)) para.fieldDefs = context.fieldDefs;
+  context.paragraphs.push(para);
   context.joins = [];
+  context.fieldDefs = [];
   context.spans = [];
   context.pending = '';
   context.meta = '';
@@ -1064,6 +1121,7 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
   }
   const text = inlineText(paragraph, context);
   const markProperties = properties && child(properties, W, 'rPr');
+  const markHidden = (styles.formatOf(markProperties, context.paragraphStyle) & FORMAT.hidden) !== 0;
   // In a static redline a paragraph mark that came or went says so by its formatting, or (where the change is of
   // paragraph marks alone) is left plain and has a note in words say so.
   const formatKind = markup !== 'static' ? undefined : staticKindOf(markProperties, context.source.colours);
@@ -1103,6 +1161,7 @@ function readParagraph(paragraph: XmlElement, context: Context, siblings: XmlEle
   if (markRemoved) return; // this paragraph joins the next one in this view
   closeParagraph(context, number, removed, listed, numbering.bulletOf(numPr), markKind);
   const closed = context.paragraphs[context.paragraphs.length - 1]!;
+  if (markHidden) closed.markHidden = true;
   if (styles.hasLeaderTab(properties)) closed.leader = true;
   if (markup === 'static' && context.view === 'all' && ownStyle && (attribute(ownStyle, W, 'val') ?? '').startsWith(STATIC_STYLE.coverPrefix)) closed.cover = true;
   const section = properties && child(properties, W, 'sectPr');
@@ -1142,10 +1201,51 @@ function readBlocks(container: XmlElement, context: Context): void {
         flushPending(context);
         const tableStart = context.paragraphs.length;
         context.paragraphs.push(marker(MARK.table));
-        for (const row of node.children) {
-          if (droppedIn(row, context.view)) continue;
-          if (w(row, 'tr')) readRow(row, context);
-          else if (w(row, 'sdt') || w(row, 'customXml') || w(row, 'ins') || w(row, 'del') || w(row, 'moveFrom') || w(row, 'moveTo')) readTableContainer(row, context);
+        if (context.source.skipCoveredVMerge) {
+          const tableRows: XmlElement[] = [];
+          const gatherRows = (holder: XmlElement): void => {
+            const inner = w(holder, 'sdt') ? child(holder, W, 'sdtContent') : holder;
+            if (!inner) return;
+            for (const row of inner.children) {
+              if (droppedIn(row, context.view)) continue;
+              if (w(row, 'tr')) tableRows.push(row);
+              else if (row.ns === W && (w(row, 'sdt') || w(row, 'customXml') || w(row, 'ins') || w(row, 'del') || w(row, 'moveFrom') || w(row, 'moveTo'))) gatherRows(row);
+            }
+          };
+          gatherRows(node);
+          const activeVMerge = new Map<string, boolean>();
+          for (const row of tableRows) {
+            const trPr = child(row, W, 'trPr');
+            const gbEl = trPr && child(trPr, W, 'gridBefore');
+            let col = gbEl ? Math.max(0, Number(attribute(gbEl, W, 'val')) || 0) : 0;
+            const cells = collectRowCells(row);
+            const skipCells = new Set<XmlElement>();
+            const nextKeys = new Map<string, boolean>();
+            for (const cell of cells) {
+              const tcPr = child(cell, W, 'tcPr');
+              const gsEl = tcPr && child(tcPr, W, 'gridSpan');
+              const span = gsEl ? Math.max(1, Number(attribute(gsEl, W, 'val')) || 1) : 1;
+              const vmEl = tcPr && child(tcPr, W, 'vMerge');
+              const vmVal = vmEl ? (attribute(vmEl, W, 'val') ?? 'continue') : undefined;
+              const key = `${col}:${span}`;
+              if (vmVal === 'restart') {
+                nextKeys.set(key, true);
+              } else if (vmVal !== undefined && activeVMerge.get(key) && cellPlainText(cell).trim() === '') {
+                skipCells.add(cell);
+                nextKeys.set(key, true);
+              }
+              col += span;
+            }
+            activeVMerge.clear();
+            for (const [k, v] of nextKeys) activeVMerge.set(k, v);
+            readRow(row, context, skipCells);
+          }
+        } else {
+          for (const row of node.children) {
+            if (droppedIn(row, context.view)) continue;
+            if (w(row, 'tr')) readRow(row, context);
+            else if (w(row, 'sdt') || w(row, 'customXml') || w(row, 'ins') || w(row, 'del') || w(row, 'moveFrom') || w(row, 'moveTo')) readTableContainer(row, context);
+          }
         }
         // A table none of whose rows exists in this view (wholly inserted or wholly deleted) is not there at all.
         if (!context.paragraphs.some((entry, index) => index > tableStart && entry.text === MARK.row && entry.meta === '')) context.paragraphs.length = tableStart;
@@ -1208,21 +1308,7 @@ function flushPending(context: Context): void {
   context.joins = [];
 }
 
-/** Rows wrapped in a content control or similar. */
-function readTableContainer(wrapper: XmlElement, context: Context): void {
-  const inner = w(wrapper, 'sdt') ? child(wrapper, W, 'sdtContent') : wrapper;
-  if (!inner) return;
-  for (const row of inner.children) {
-    if (droppedIn(row, context.view)) continue;
-    if (w(row, 'tr')) readRow(row, context);
-    else if (row.ns === W) readTableContainer(row, context);
-  }
-}
-
-function readRow(row: XmlElement, context: Context): void {
-  if (context.source.markup === 'tracked' && removedIn(child(row, W, 'trPr'), context.view, ['ins'], ['del'])) return;
-  // The row's cells: its own, and those that stand in a content control or a custom XML wrapper, at any depth.
-  // (Third review: cells in a custom XML wrapper were not read, so nothing in them was compared.)
+function collectRowCells(row: XmlElement): XmlElement[] {
   const cells: XmlElement[] = [];
   const collect = (holder: XmlElement): void => {
     for (const cell of holder.children) {
@@ -1234,11 +1320,41 @@ function readRow(row: XmlElement, context: Context): void {
     }
   };
   collect(row);
+  return cells;
+}
+
+function cellPlainText(el: XmlElement): string {
+  let out = '';
+  for (const c of el.children) {
+    if (w(c, 't') || w(c, 'delText')) out += c.text;
+    else out += cellPlainText(c);
+  }
+  return out;
+}
+
+/** Rows wrapped in a content control or similar. */
+function readTableContainer(wrapper: XmlElement, context: Context): void {
+  const inner = w(wrapper, 'sdt') ? child(wrapper, W, 'sdtContent') : wrapper;
+  if (!inner) return;
+  for (const row of inner.children) {
+    if (droppedIn(row, context.view)) continue;
+    if (w(row, 'tr')) readRow(row, context);
+    else if (row.ns === W) readTableContainer(row, context);
+  }
+}
+
+function readRow(row: XmlElement, context: Context, skipCells?: Set<XmlElement>): void {
+  if (context.source.markup === 'tracked' && removedIn(child(row, W, 'trPr'), context.view, ['ins'], ['del'])) return;
+  // The row's cells: its own, and those that stand in a content control or a custom XML wrapper, at any depth.
+  // (Third review: cells in a custom XML wrapper were not read, so nothing in them was compared.)
+  const cells = collectRowCells(row);
   // Read the cells first: in a static redline a row is gone exactly when every one of its cells is gone.
   // In a static redline a row may say in its first cell that the whole row came or went (ROW_NOTE).
   const says = context.source.markup === 'static' && context.view !== 'all' && cells[0] && cellEndOf(cells[0]) ? noteTextOf(cellEndOf(cells[0])!) : undefined;
   const rowKind = says !== undefined && Object.hasOwn(ROW_NOTE, says) ? ROW_NOTE[says] : undefined;
-  const kept = cells.map((cell, index) => readCell(cell, context, { first: index === 0, rowKind })).filter((cell): cell is Context => cell !== undefined);
+  const kept = cells
+    .map((cell, index) => (skipCells?.has(cell) ? undefined : readCell(cell, context, { first: index === 0, rowKind })))
+    .filter((cell): cell is Context => cell !== undefined);
   // A row of a fixed height would cut off a note that does not fit it: one in a spacer row of 2 points, or one that a
   // narrow cell wraps onto a second line. So no note may stand in such a row, at any depth.
   if (context.source.markup === 'static') {
@@ -1302,7 +1418,7 @@ const storyOf = (key: string, kind: StoryKind, label: string, details: Para[]): 
  * Stories with no text at all are left out, so "a header that exists but is
  * empty" and "no header" compare as equal.
  */
-export function readStories(pkg: DocxPackage, view: View, markup: Markup = 'tracked', colours: ChangeColours = STANDARD_COLOURS): StoryReading {
+export function readStories(pkg: DocxPackage, view: View, markup: Markup = 'tracked', colours: ChangeColours = STANDARD_COLOURS, skipCoveredVMerge = false): StoryReading {
   const stories: Story[] = [];
   const partsRead = new Set<string>();
   const noteIdsRead = new Map<string, Set<string>>();
@@ -1329,7 +1445,7 @@ export function readStories(pkg: DocxPackage, view: View, markup: Markup = 'trac
     return { stories, partsRead, noteIdsRead, problems, links, inks, otherForms, missingShapeTypes: [...shapeTypes.used].filter((id) => !shapeTypes.defined.has(id)).sort(), cover, coverLooks, repeatRows, layout, colours };
   }
   partsRead.add(main);
-  const shared = { pkg, partsRead, links, inks, otherForms, shapeTypes, markup, styles: new Styles(pkg, main), numbering: new Numbering(pkg, main), repeatRows, colours, rootProblems: problems };
+  const shared = { pkg, partsRead, links, inks, otherForms, shapeTypes, markup, styles: new Styles(pkg, main), numbering: new Numbering(pkg, main), repeatRows, colours, rootProblems: problems, skipCoveredVMerge };
 
   if (markup === 'static' && view !== 'all') {
     // The cover page: the leading paragraphs in the cover styles. It is the

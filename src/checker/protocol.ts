@@ -1,6 +1,7 @@
 /** Messages exchanged between the page and the Checker's Web Worker. */
 import type { OcrAudit, Phase1InputKind, VisualPairAudit } from './pdf-compare-check';
 import type { CheckReport } from './report';
+import type { ViewerPageSnapshot } from './viewer-check';
 
 export interface CheckRequest {
   type: 'check-tracked-changes' | 'check-static-redline';
@@ -75,6 +76,13 @@ export interface ScrubDocxCheckRequest {
   removeHiddenText?: boolean;
 }
 
+export interface ViewerCheckRequest {
+  type: 'check-viewer';
+  id: number;
+  staticRedline: ArrayBuffer;
+  pages: ViewerPageSnapshot[];
+}
+
 export type CheckerWorkerRequest =
   | CheckRequest
   | PdfCheckRequest
@@ -82,6 +90,7 @@ export type CheckerWorkerRequest =
   | PdfCompareCheckRequest
   | AnnotatedPdfCheckRequest
   | IssuesListCheckRequest
-  | ScrubDocxCheckRequest;
+  | ScrubDocxCheckRequest
+  | ViewerCheckRequest;
 
 export type CheckResponse = { type: 'checked'; id: number; report: CheckReport } | { type: 'check-crashed'; id: number; message: string };

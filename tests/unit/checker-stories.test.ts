@@ -14,12 +14,22 @@ interface Extra {
   footnotes?: string;
   endnotes?: string;
   header?: string;
+  styles?: string;
+  numbering?: string;
 }
 
 async function pkg(body: string, extra: Extra = {}): Promise<DocxPackage> {
   const zip = new JSZip();
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`);
   const rels: string[] = [];
+  if (extra.styles !== undefined) {
+    rels.push(`<Relationship Id="rSt" Type="${REL}/styles" Target="styles.xml"/>`);
+    zip.file('word/styles.xml', `<w:styles ${NS}>${extra.styles}</w:styles>`);
+  }
+  if (extra.numbering !== undefined) {
+    rels.push(`<Relationship Id="rNum" Type="${REL}/numbering" Target="numbering.xml"/>`);
+    zip.file('word/numbering.xml', `<w:numbering ${NS}>${extra.numbering}</w:numbering>`);
+  }
   if (extra.footnotes !== undefined) {
     rels.push(`<Relationship Id="rFn" Type="${REL}/footnotes" Target="footnotes.xml"/>`);
     zip.file('word/footnotes.xml', `<w:footnotes ${NS}>${extra.footnotes}</w:footnotes>`);
@@ -320,4 +330,97 @@ describe('notes, headers and text boxes', () => {
   it('a picture or other object leaves a marker, so its removal is noticed', async () => {
     expect((await read(p(`${r('Logo: ')}<w:r><w:drawing/></w:r>`), 'accepted')).body).toEqual([`Logo: ${MARK.object}`]);
   });
+
+  it('Item 2: resolves numStyleLink / styleLink numbering definitions in the Checker', async () => {
+    const styles =
+      `<w:style w:type="numbering" w:styleId="ClauseList"><w:name w:val="ClauseList"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>`;
+    const numbering =
+      `<w:abstractNum w:abstractNumId="10"><w:styleLink w:val="ClauseList"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>` +
+      `<w:abstractNum w:abstractNumId="20"><w:numStyleLink w:val="ClauseList"/></w:abstractNum>` +
+      `<w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>` +
+      `<w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>${r('First')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>${r('Second')}</w:p>`;
+    const reading = readStories(await pkg(body, { styles, numbering }), 'accepted');
+    expect(reading.problems).toEqual([]);
+    const nums = reading.stories[0]!.details.map((d) => d.number);
+    expect(nums).toEqual(['1.', '2.']);
+  });
+
+  it('Item 17: inherits numId and ilvl separately across styles and direct numPr', async () => {
+    const styles =
+      `<w:style w:type="paragraph" w:styleId="ClauseL1"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>` +
+      `<w:style w:type="paragraph" w:styleId="ClauseL2"><w:basedOn w:val="ClauseL1"/><w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr></w:style>`;
+    const numbering =
+      `<w:abstractNum w:abstractNumId="1">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>`;
+    const body =
+      `<w:p><w:pPr><w:pStyle w:val="ClauseL1"/></w:pPr>${r('Parent')}</w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="ClauseL2"/></w:pPr>${r('ChildStyle')}</w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="ClauseL1"/><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr>${r('DirectIlvl')}</w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="ClauseL1"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr>${r('Suppressed')}</w:p>`;
+    const reading = readStories(await pkg(body, { styles, numbering }), 'accepted');
+    expect(reading.problems).toEqual([]);
+    const nums = reading.stories[0]!.details.map((d) => d.number);
+    expect(nums).toEqual(['1.', '1.1', '1.2', '']);
+  });
+
+  it('formats cross-level references to numFmt="none" as empty string instead of dropping the label', async () => {
+    const numbering =
+      `<w:abstractNum w:abstractNumId="2">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="none"/><w:lvlText w:val="%2"/></w:lvl>` +
+      `<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%3%2."/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:num w:numId="11"><w:abstractNumId w:val="2"/></w:num>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="11"/></w:numPr></w:pPr>${r('Definitions')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="11"/></w:numPr></w:pPr>${r('SuppressedLevel')}</w:p>`;
+    const reading = readStories(await pkg(body, { numbering }), 'accepted');
+    expect(reading.problems).toEqual([]);
+    const nums = reading.stories[0]!.details.map((d) => d.number);
+    expect(nums).toEqual(['1.', '']);
+  });
+
+  it('Follow-up 16: supports cardinalText, ordinalText, and ordinal numbering formats', async () => {
+    const numbering =
+      `<w:abstractNum w:abstractNumId="3">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="cardinalText"/><w:lvlText w:val="ARTICLE %1"/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="ordinalText"/><w:lvlText w:val="%2 Schedule"/></w:lvl>` +
+      `<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="ordinal"/><w:lvlText w:val="%3"/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>` +
+      `<w:abstractNum w:abstractNumId="4">` +
+      `<w:lvl w:ilvl="0"><w:start w:val="11"/><w:numFmt w:val="ordinal"/><w:lvlText w:val="%1"/></w:lvl>` +
+      `<w:lvl w:ilvl="1"><w:start w:val="21"/><w:numFmt w:val="ordinalText"/><w:lvlText w:val="%2"/></w:lvl>` +
+      `</w:abstractNum>` +
+      `<w:num w:numId="4"><w:abstractNumId w:val="4"/></w:num>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Definitions')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Pricing')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Scope')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('First')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Second')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="3"/></w:numPr></w:pPr>${r('Third')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="4"/></w:numPr></w:pPr>${r('Eleventh')}</w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="4"/></w:numPr></w:pPr>${r('Twenty-First')}</w:p>`;
+    const reading = readStories(await pkg(body, { numbering }), 'accepted');
+    expect(reading.problems).toEqual([]);
+    const nums = reading.stories[0]!.details.map((d) => d.number);
+    expect(nums).toEqual([
+      'ARTICLE One',
+      'First Schedule',
+      'Second Schedule',
+      '1st',
+      '2nd',
+      '3rd',
+      '11th',
+      'Twenty-First',
+    ]);
+  });
 });
+
