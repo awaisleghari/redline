@@ -558,7 +558,7 @@ fn render_paragraph(
             .max_run_font_pt
             .max(base_run.font_size_pt.unwrap_or(10.0));
         let p_cls = ctx.css.class_for(
-            "p",
+            "",
             "p",
             ps.to_css_decls(&para_strut_run, marker.is_some(), seg_max_font, is_col_break),
         );
@@ -936,8 +936,8 @@ fn emit_section_open(geom: &SectionGeom, idx: usize, doc_fn_pr: &NotePr, doc_en_
 const BASE_CSS: &str = "\
 body { margin: 0; padding: 0; background: #FFFFFF; color: #000000; font-family: 'Times New Roman', serif; font-kerning: none; font-variant-ligatures: none; overflow-wrap: break-word; }\n\
 .page-box { background: #FFFFFF; color: #000000; box-sizing: border-box; }\n\
-p { margin: 0; padding: 0; white-space: pre-wrap; overflow-wrap: break-word; }\n\
-p.docx-auto-lh > span { line-height: calc(1lh * var(--docx-auto-line-spacing)); position: relative; top: min(0px, calc(1lh * (1 / var(--docx-auto-line-spacing) - 1) / 2)); }\n\
+p, [data-docx-textbox-paragraph] { margin: 0; padding: 0; white-space: pre-wrap; overflow-wrap: break-word; }\n\
+.docx-auto-lh > span { line-height: calc(1lh * var(--docx-auto-line-spacing)); position: relative; top: min(0px, calc(1lh * (1 / var(--docx-auto-line-spacing) - 1) / 2)); }\n\
 table { border-collapse: collapse; }\n\
 img { display: inline-block; vertical-align: baseline; }\n\
 div.page-break { height: 0; margin: 0; padding: 0; }\n\
@@ -948,7 +948,8 @@ div.page-break { height: 0; margin: 0; padding: 0; }\n\
 section.endnotes hr { width: 144pt; margin: 12pt 0 4pt 0; border: none; border-top: 0.75pt solid #000000; }\n\
 section.endnotes ol { margin: 0; padding-left: 18pt; }\n\
 section.endnotes li p { margin: 0; }\n\
-.docx-textbox { display: block; }\n\
+.docx-textbox, [data-docx-textbox] { display: block; text-align: left; text-indent: 0; line-height: normal; font-size: 10pt; }\n\
+.docx-textbox-nowrap, .docx-textbox-nowrap p, .docx-textbox-nowrap [data-docx-textbox-paragraph] { white-space: nowrap; overflow-wrap: normal; }\n\
 .docx-math { font-style: italic; }\n\
 .docx-math-block { display: block; text-align: center; margin: 4pt 0; }\n\
 .docx-math-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; font-size: 0.85em; line-height: 1.05; margin: 0 1pt; }\n\

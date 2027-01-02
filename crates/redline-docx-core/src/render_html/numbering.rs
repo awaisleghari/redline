@@ -320,7 +320,7 @@ pub struct MarkerResult {
 pub struct NumberingState {
     lists: BTreeMap<String, ListInstance>,
     counters: BTreeMap<String, Vec<Option<i64>>>,
-    started: BTreeSet<String>,
+    started: BTreeSet<(String, i64)>,
 }
 
 impl NumberingState {
@@ -489,28 +489,29 @@ impl NumberingState {
         let ilvl_u = ilvl_i as usize;
         let counters = self.counters.entry(list.definition.clone()).or_default();
 
-        if self.started.insert(nid.to_string()) {
-            for (&lvl, &start) in &list.restarts {
-                if lvl >= 0 {
-                    let lu = lvl as usize;
-                    if counters.len() <= lu {
-                        counters.resize(lu + 1, None);
-                    }
-                    counters[lu] = Some(start - 1);
-                    for c in counters.iter_mut().skip(lu + 1) {
-                        *c = None;
-                    }
-                }
-            }
-        }
-
         let level = list.levels.get(&ilvl_i)?;
         if counters.len() <= ilvl_u {
             counters.resize(ilvl_u + 1, None);
         }
+        // Fill unset shallower levels without resetting any counter that is already set.
         for (shallower, slot) in counters.iter_mut().enumerate().take(ilvl_u) {
             if slot.is_none() {
-                *slot = Some(list.levels.get(&(shallower as i64)).map_or(1, |l| l.start));
+                let s_lvl = shallower as i64;
+                let init = list
+                    .restarts
+                    .get(&s_lvl)
+                    .copied()
+                    .unwrap_or_else(|| list.levels.get(&s_lvl).map_or(1, |l| l.start));
+                *slot = Some(init);
+                self.started.insert((nid.to_string(), s_lvl));
+            }
+        }
+        if self.started.insert((nid.to_string(), ilvl_i)) {
+            if let Some(&start) = list.restarts.get(&ilvl_i) {
+                counters[ilvl_u] = Some(start - 1);
+                for c in counters.iter_mut().skip(ilvl_u + 1) {
+                    *c = None;
+                }
             }
         }
         let prev = counters[ilvl_u].unwrap_or(level.start - 1);

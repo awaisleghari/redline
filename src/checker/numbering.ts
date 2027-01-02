@@ -272,20 +272,23 @@ export class Numbering {
     let counters = this.counters.get(list.definition);
     if (!counters) this.counters.set(list.definition, (counters = []));
 
-    // A list that says "start again at N" does so the first time it is used.
-    if (!this.started.has(numId)) {
-      this.started.add(numId);
-      for (const [level, start] of list.restarts) {
-        counters[level] = start - 1;
-        for (let deeper = level + 1; deeper < counters.length; deeper++) counters[deeper] = undefined;
-      }
-    }
-
     const level = list.levels.get(ilvl);
     if (!level) return '';
-    // Shallower levels that have not been used yet count from their start.
+    // Fill unset shallower levels without resetting any counter that is already set.
     for (let shallower = 0; shallower < ilvl; shallower++) {
-      if (counters[shallower] === undefined) counters[shallower] = list.levels.get(shallower)?.start ?? 1;
+      if (counters[shallower] === undefined) {
+        counters[shallower] = list.restarts.get(shallower) ?? list.levels.get(shallower)?.start ?? 1;
+        this.started.add(`${numId}:${shallower}`);
+      }
+    }
+    const levelKey = `${numId}:${ilvl}`;
+    if (!this.started.has(levelKey)) {
+      this.started.add(levelKey);
+      const overrideStart = list.restarts.get(ilvl);
+      if (overrideStart !== undefined) {
+        counters[ilvl] = overrideStart - 1;
+        for (let deeper = ilvl + 1; deeper < counters.length; deeper++) counters[deeper] = undefined;
+      }
     }
     counters[ilvl] = (counters[ilvl] ?? level.start - 1) + 1;
     // Deeper levels start again, unless a level says it restarts only after a particular shallower one.

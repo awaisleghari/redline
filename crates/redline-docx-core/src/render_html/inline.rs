@@ -262,6 +262,7 @@ struct TextBoxVisual {
     bg_color: Option<String>,
     border_css: Option<String>,
     padding_css: Option<String>,
+    no_wrap: bool,
 }
 
 fn parse_a_color(parent: &XmlElement, theme: &crate::render_html::styles::Theme) -> Option<String> {
@@ -446,6 +447,12 @@ fn extract_dml_shape_visual(
                 fmt_pt(b.unwrap_or(3.6).max(0.0)),
                 fmt_pt(l.unwrap_or(7.2).max(0.0)),
             ));
+        }
+        if bp
+            .get_attr("wrap")
+            .is_some_and(|w| w.eq_ignore_ascii_case("none"))
+        {
+            vis.no_wrap = true;
         }
     }
     vis
@@ -834,12 +841,20 @@ fn render_textbox_html(
     if let Some(pad) = &visual.padding_css {
         decls.push(format!("padding: {pad}"));
     }
+    if visual.no_wrap {
+        decls.push("white-space: nowrap".to_string());
+    }
     let tag = if inline_span { "span" } else { "div" };
+    let nowrap_cls = if visual.no_wrap {
+        " docx-textbox-nowrap"
+    } else {
+        ""
+    };
     let mut tb = if decls.len() > 2 {
         let cls = ctx.css.class_for(tag, "tb", decls.join("; "));
-        format!(r#"<{tag} data-docx-textbox="true" class="docx-textbox {cls}">"#)
+        format!(r#"<{tag} data-docx-textbox="true" class="docx-textbox{nowrap_cls} {cls}">"#)
     } else {
-        format!(r#"<{tag} data-docx-textbox="true" class="docx-textbox">"#)
+        format!(r#"<{tag} data-docx-textbox="true" class="docx-textbox{nowrap_cls}">"#)
     };
     let saved_box_bg = ctx.box_bg_color.clone();
     let saved_in_tb_anchor = ctx.in_textbox_anchor;

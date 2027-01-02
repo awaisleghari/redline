@@ -1043,12 +1043,69 @@ function collectTextboxParas(tb: Element): Element[] {
   });
 }
 
+function hasExplicitHiddenVisibility(el: Element, stopAt: Element): boolean {
+  let cur: Element | null = el;
+  while (cur && cur !== stopAt) {
+    const inlineVis = (cur as HTMLElement).style?.visibility;
+    if (inlineVis === 'hidden' || inlineVis === 'collapse') return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function isWordPositionedOffPage(
+  anc: HTMLElement,
+  side: ViewerOffPageText['side'],
+  box: HTMLElement,
+  pageRect: DOMRect,
+): boolean {
+  const pxToPt = 72 / 96;
+  const pageW = (box.offsetWidth || pageRect.width) * pxToPt;
+  const pageH = (box.offsetHeight || pageRect.height) * pxToPt;
+  if (!(pageW > 0) || !(pageH > 0)) return false;
+
+  const content = box.querySelector<HTMLElement>(':scope > .page-content');
+  const marginLeft = content?.style?.left ? parseFloat(content.style.left) * pxToPt || 72 : 72;
+  const marginTop = content?.style?.top ? parseFloat(content.style.top) * pxToPt || 72 : 72;
+  const contentW = content?.style?.width ? parseFloat(content.style.width) * pxToPt : NaN;
+  const contentH = content?.style?.height ? parseFloat(content.style.height) * pxToPt : NaN;
+  const marginRight = Number.isFinite(contentW) ? Math.max(0, pageW - marginLeft - contentW) : 72;
+  const marginBottom = Number.isFinite(contentH) ? Math.max(0, pageH - marginTop - contentH) : 72;
+
+  if (side === 'left' || side === 'right') {
+    const hRel = anc.dataset.docxAnchorHRelative;
+    const hOff = Number(anc.dataset.docxAnchorHOffset);
+    if (!Number.isFinite(hOff) || !hRel) return false;
+    let wordLeftPt: number;
+    if (hRel === 'page' || hRel === 'leftMargin') wordLeftPt = hOff;
+    else if (hRel === 'rightMargin') wordLeftPt = pageW - marginRight + hOff;
+    else if (hRel === 'margin' || hRel === 'column') wordLeftPt = marginLeft + hOff;
+    else return false;
+    const extW = Number(anc.dataset.docxAnchorExtentWidth);
+    const wordRightPt = Number.isFinite(extW) && extW > 0 ? wordLeftPt + extW : wordLeftPt;
+    return (side === 'left' && wordLeftPt < -1) || (side === 'right' && wordRightPt > pageW + 1);
+  }
+
+  const vRel = anc.dataset.docxAnchorVRelative;
+  const vOff = Number(anc.dataset.docxAnchorVOffset);
+  if (!Number.isFinite(vOff) || !vRel) return false;
+  let wordTopPt: number;
+  if (vRel === 'page' || vRel === 'topMargin') wordTopPt = vOff;
+  else if (vRel === 'bottomMargin') wordTopPt = pageH - marginBottom + vOff;
+  else if (vRel === 'margin') wordTopPt = marginTop + vOff;
+  else return false;
+  const extH = Number(anc.dataset.docxAnchorExtentHeight);
+  const wordBottomPt = Number.isFinite(extH) && extH > 0 ? wordTopPt + extH : wordTopPt;
+  return (side === 'top' && wordTopPt < -1) || (side === 'bottom' && wordBottomPt > pageH + 1);
+}
+
 function measureOffPageTexts(box: HTMLElement): ViewerOffPageText[] {
   if (typeof box.getBoundingClientRect !== 'function' || typeof document === 'undefined') return [];
   const pageRect = box.getBoundingClientRect();
   if (pageRect.width < 10 || pageRect.height < 10) return [];
   const tol = 4;
   const out: ViewerOffPageText[] = [];
+  const boxHidden = typeof getComputedStyle === 'function' && getComputedStyle(box).visibility === 'hidden';
   const containers = Array.from(
     box.querySelectorAll<HTMLElement>(
       ':scope > .page-header, :scope > .page-footer, :scope > .page-content, :scope > .page-footnotes, :scope > [data-docx-drawing-anchor="true"]',
@@ -1085,9 +1142,11 @@ function measureOffPageTexts(box: HTMLElement): ViewerOffPageText[] {
         continue;
       }
       const cs = getComputedStyle(parent);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+      if (cs.display === 'none' || cs.opacity === '0') continue;
+      if (boxHidden ? hasExplicitHiddenVisibility(parent, box) : cs.visibility === 'hidden') continue;
       range.selectNodeContents(node);
       const inFixedTable = !!parent.closest('table[data-docx-fixed-width="true"]');
+      const anc = parent.closest<HTMLElement>('[data-docx-drawing-anchor="true"]');
       for (const r of Array.from(range.getClientRects())) {
         if (r.width <= 0.5 || r.height <= 0.5) continue;
         let side: ViewerOffPageText['side'] | undefined;
@@ -1096,6 +1155,7 @@ function measureOffPageTexts(box: HTMLElement): ViewerOffPageText[] {
         else if (r.left < pageRect.left - tol) side = 'left';
         else if (!inFixedTable && r.right > pageRect.right + tol) side = 'right';
         if (side) {
+          if (anc && isWordPositionedOffPage(anc, side, box, pageRect)) break;
           out.push({ text: txt.slice(0, 40), side });
           break;
         }

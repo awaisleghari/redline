@@ -585,7 +585,7 @@ describe('Rust DOCX->HTML viewer renderer', () => {
       const m = html.match(new RegExp(`<p[^>]*class="[^"]*\\b(docx-p\\d+)\\b[^"]*"[^>]*>(?:(?!<\\/p>)[\\s\\S])*?${text}`));
       expect(m, `missing paragraph for ${text}`).toBeTruthy();
       const cls = m![1]!;
-      const rule = html.match(new RegExp(`p\\.${cls}\\s*\\{([^}]*)\\}`));
+      const rule = html.match(new RegExp(`(?:^|\\n)\\.${cls}\\s*\\{([^}]*)\\}`));
       return rule ? rule[1]! : '';
     };
     const directLvl = classCss('DirectLvlWins');
@@ -643,7 +643,7 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     const html = renderHtml(docx);
     const classCss = (text: string): string => {
       const m = html.match(new RegExp(`<p[^>]*class="[^"]*\\b(docx-p\\d+)\\b[^"]*"[^>]*>(?:(?!<\\/p>)[\\s\\S])*?${text}`));
-      const rule = html.match(new RegExp(`p\\.${m![1]!}\\s*\\{([^}]*)\\}`));
+      const rule = html.match(new RegExp(`(?:^|\\n)\\.${m![1]!}\\s*\\{([^}]*)\\}`));
       return rule ? rule[1]! : '';
     };
     const bigCss = classCss('BigAtLeast');
@@ -729,7 +729,7 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     const html = renderHtml(docx);
     const classCss = (text: string): string => {
       const m = html.match(new RegExp(`<p[^>]*class="[^"]*\\b(docx-p\\d+)\\b[^"]*"[^>]*>(?:(?!<\\/p>)[\\s\\S])*?${text}`));
-      const rule = html.match(new RegExp(`p\\.${m![1]!}\\s*\\{([^}]*)\\}`));
+      const rule = html.match(new RegExp(`(?:^|\\n)\\.${m![1]!}\\s*\\{([^}]*)\\}`));
       return rule ? rule[1]! : '';
     };
     expect(classCss('UsesTblSpacing')).toContain('margin-bottom: 2.0pt');
@@ -751,7 +751,7 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     const html = renderHtml(docx);
     const classCss = (text: string): string => {
       const m = html.match(new RegExp(`<p[^>]*class="[^"]*\\b(docx-p\\d+)\\b[^"]*"[^>]*>(?:(?!<\\/p>)[\\s\\S])*?${text}`));
-      const rule = html.match(new RegExp(`p\\.${m![1]!}\\s*\\{([^}]*)\\}`));
+      const rule = html.match(new RegExp(`(?:^|\\n)\\.${m![1]!}\\s*\\{([^}]*)\\}`));
       return rule ? rule[1]! : '';
     };
     expect(classCss('CtxOne')).toContain('margin-top: 6.0pt');
@@ -827,7 +827,7 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     const docx = await buildDocx(`<w:p><w:r><w:t xml:space="preserve">A    B</w:t></w:r></w:p><w:sectPr/>`);
     const html = renderHtml(docx);
     const bodyRule = html.match(/\bbody\s*\{([^}]*)\}/)?.[1] ?? '';
-    const pRule = html.match(/(?:^|\n)p\s*\{([^}]*)\}/)?.[1] ?? '';
+    const pRule = html.match(/(?:^|\n)p(?:,\s*\[data-docx-textbox-paragraph\])?\s*\{([^}]*)\}/)?.[1] ?? '';
     expect(bodyRule).toContain('overflow-wrap: break-word');
     expect(pRule).toContain('overflow-wrap: break-word');
     expect(pRule).toContain('white-space: pre-wrap');
@@ -1351,5 +1351,69 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     const html = renderHtml(await buildDocx(body, { headers: { rH1: header } }));
     expect(html).not.toContain('OFF_PAPER_DRAFT');
     expect(html).toContain('ON_PAPER_HDR');
+  });
+
+  it('Fix 1 (Rust): applies startOverride per (numId, ilvl) without resetting shallower levels', async () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1">
+        <w:abstractNumId w:val="1"/>
+        <w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>
+        <w:lvlOverride w:ilvl="1"><w:startOverride w:val="1"/></w:lvlOverride>
+      </w:num>
+      <w:num w:numId="2">
+        <w:abstractNumId w:val="1"/>
+        <w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>
+        <w:lvlOverride w:ilvl="1"><w:startOverride w:val="1"/></w:lvlOverride>
+      </w:num>
+    </w:numbering>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>FirstSub</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>NextTop</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>SharedSub</w:t></w:r></w:p>` +
+      `<w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body, { numbering }));
+    const markers = [...html.matchAll(/data-list-marker="true"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    expect(markers).toEqual(['1.1', '2.', '2.1']);
+  });
+
+  it('Fix 2: emits tag-free .docx-pNNN and .docx-auto-lh rules and resets inherited styles on [data-docx-textbox]', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><wp:docPr id="1" name="StyledTB"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent>` +
+      `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:line="360" w:lineRule="auto"/></w:pPr><w:r><w:t>CenteredBox</w:t></w:r></w:p>` +
+      `</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    const spanM = html.match(/<span[^>]*data-docx-textbox-paragraph="true"[^>]*class="[^"]*\b(docx-p\d+)\b[^"]*"/);
+    expect(spanM).toBeTruthy();
+    const cls = spanM![1]!;
+    expect(html).not.toContain(`p.${cls}`);
+    expect(html).toMatch(new RegExp(`(?:^|\\n)\\.${cls}\\s*\\{[^}]*text-align: center`));
+    expect(html).toContain('.docx-auto-lh > span');
+    expect(html).not.toContain('p.docx-auto-lh');
+    expect(html).toMatch(/\[data-docx-textbox\]\s*\{[^}]*text-align:\s*left[^}]*text-indent:\s*0[^}]*line-height:\s*normal[^}]*font-size:\s*10pt/);
+  });
+
+  it('Fix 4: keeps textbox text on one line when bodyPr has wrap="none"', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="635000" cy="254000"/><wp:wrapNone/><wp:docPr id="1" name="NoWrapTB"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent>` +
+      `<w:p><w:r><w:t>OFFICIAL</w:t></w:r></w:p>` +
+      `</w:txbxContent></wps:txbx><wps:bodyPr wrap="none"/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('docx-textbox-nowrap');
+    expect(html).toContain('white-space: nowrap');
+    expect(html).toMatch(/\.docx-textbox-nowrap,\s*\.docx-textbox-nowrap p,\s*\.docx-textbox-nowrap \[data-docx-textbox-paragraph\]\s*\{\s*white-space:\s*nowrap;\s*overflow-wrap:\s*normal;\s*\}/);
   });
 });

@@ -1536,4 +1536,250 @@ describe('independent viewer completeness check (checkViewerPages)', () => {
     ]);
     expect(missingOnPaper.passed).toBe(false);
   });
+
+  it('Fix 1 (Checker): applies startOverride per (numId, ilvl) without resetting shallower levels', async () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1">
+        <w:abstractNumId w:val="1"/>
+        <w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>
+        <w:lvlOverride w:ilvl="1"><w:startOverride w:val="1"/></w:lvlOverride>
+      </w:num>
+      <w:num w:numId="2">
+        <w:abstractNumId w:val="1"/>
+        <w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>
+        <w:lvlOverride w:ilvl="1"><w:startOverride w:val="1"/></w:lvlOverride>
+      </w:num>
+    </w:numbering>`;
+    const body =
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>FirstSub</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>NextTop</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>SharedSub</w:t></w:r></w:p>` +
+      `<w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body, { numbering });
+
+    const ok = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'FirstSub', listMarker: '1.1' },
+          { kind: 'body', text: 'NextTop', listMarker: '2.' },
+          { kind: 'body', text: 'SharedSub', listMarker: '2.1' },
+        ],
+      },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const wrongReset = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'FirstSub', listMarker: '1.1' },
+          { kind: 'body', text: 'NextTop', listMarker: '1.' },
+          { kind: 'body', text: 'SharedSub', listMarker: '1.1' },
+        ],
+      },
+    ]);
+    expect(wrongReset.passed).toBe(false);
+  });
+
+  it('Fix 3: measures off-page text under inherited visibility:hidden and skips Word-positioned off-page anchors', async () => {
+    const { extractViewerSnapshot } = await import('../../src/app/redline-view');
+    const g = globalThis as Record<string, unknown>;
+    const prevNode = g.Node;
+    const prevNodeFilter = g.NodeFilter;
+    const prevDoc = g.document;
+    const prevGCS = g.getComputedStyle;
+    g.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
+    g.NodeFilter = { SHOW_TEXT: 4 };
+    const rect = (left: number, top: number, right: number, bottom: number) => ({
+      left,
+      top,
+      right,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+    });
+    const makeText = (value: string, r: ReturnType<typeof rect>) => ({
+      nodeType: 3,
+      nodeValue: value,
+      firstChild: null,
+      nextSibling: null,
+      parentElement: null as unknown,
+      __rect: r,
+    });
+    const makeEl = (
+      tag: string,
+      attrs: Record<string, string>,
+      children: Array<Record<string, unknown>>,
+      elRect: ReturnType<typeof rect>,
+      styleObj: Record<string, string> = {},
+    ) => {
+      const el: Record<string, unknown> = {
+        nodeType: 1,
+        localName: tag,
+        attributes: attrs,
+        parentElement: null,
+        style: styleObj,
+        offsetWidth: elRect.width,
+        offsetHeight: elRect.height,
+        __rect: elRect,
+        __computed: { display: 'block', visibility: 'hidden', opacity: '1' },
+        dataset: Object.fromEntries(
+          Object.entries(attrs)
+            .filter(([k]) => k.startsWith('data-'))
+            .map(([k, v]) => [k.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()), v]),
+        ),
+        getBoundingClientRect: () => elRect,
+        getAttribute: (name: string) => (name in attrs ? attrs[name]! : null),
+        hasAttribute: (name: string) => name in attrs,
+        matches: (selector: string) =>
+          selector.split(',').some((raw) => {
+            const s = raw.trim();
+            if (s === tag) return true;
+            if (s.startsWith('.') && (attrs.class ?? '').split(/\s+/).includes(s.slice(1))) return true;
+            const attrM = /^\[([a-z0-9-]+)(?:="([^"]*)")?\]$/i.exec(s);
+            if (attrM) {
+              const val = attrs[attrM[1]!];
+              return val !== undefined && (attrM[2] === undefined || val === attrM[2]);
+            }
+            return false;
+          }),
+        closest: (selector: string) => {
+          let cur: Record<string, unknown> | null = el;
+          while (cur) {
+            if ((cur.matches as (s: string) => boolean)(selector)) return cur;
+            cur = cur.parentElement as Record<string, unknown> | null;
+          }
+          return null;
+        },
+        get firstChild() {
+          return children[0] ?? null;
+        },
+        get firstElementChild() {
+          return children.find((c) => c.nodeType === 1) ?? null;
+        },
+        get children() {
+          return children.filter((c) => c.nodeType === 1);
+        },
+        get textContent() {
+          return children.map((c) => (c.nodeType === 3 ? String(c.nodeValue ?? '') : String(c.textContent ?? ''))).join('');
+        },
+        querySelector: (sel: string) => (el.querySelectorAll as (s: string) => Array<Record<string, unknown>>)(sel)[0] ?? null,
+        querySelectorAll: (sel: string) => {
+          const out: Array<Record<string, unknown>> = [];
+          for (const raw of sel.split(',').map((s) => s.trim())) {
+            const visit = (node: Record<string, unknown>, depth: number) => {
+              if (node.nodeType !== 1) return;
+              if (raw.startsWith(':scope > ')) {
+                if (depth === 1 && (node.matches as (s: string) => boolean)(raw.slice(9))) out.push(node);
+                if (depth === 0) for (const ch of children) visit(ch, 1);
+                return;
+              }
+              if (raw.includes(' > ')) {
+                const [parSel, chSel] = raw.split(' > ').map((s) => s.trim());
+                if (depth > 0 && (node.matches as (s: string) => boolean)(parSel!)) {
+                  for (const ch of node.children as Array<Record<string, unknown>>) {
+                    if ((ch.matches as (s: string) => boolean)(chSel!)) out.push(ch);
+                  }
+                }
+                for (const ch of node.children as Array<Record<string, unknown>>) visit(ch, depth + 1);
+                return;
+              }
+              if (depth > 0 && (node.matches as (s: string) => boolean)(raw)) out.push(node);
+              for (const ch of node.children as Array<Record<string, unknown>>) visit(ch, depth + 1);
+            };
+            visit(el, 0);
+          }
+          return out;
+        },
+      };
+      children.forEach((ch, idx) => {
+        ch.parentElement = el;
+        ch.nextSibling = children[idx + 1] ?? null;
+        ch.nextElementSibling = children.slice(idx + 1).find((n) => n.nodeType === 1) ?? null;
+      });
+      return el;
+    };
+    g.document = {
+      createRange: () => {
+        let cur: Record<string, unknown> | null = null;
+        return {
+          selectNodeContents: (n: Record<string, unknown>) => {
+            cur = n;
+          },
+          getClientRects: () => (cur && cur.__rect ? [cur.__rect] : []),
+        };
+      },
+      createTreeWalker: (root: Record<string, unknown>) => {
+        const list: Array<Record<string, unknown>> = [];
+        const walk = (n: Record<string, unknown>) => {
+          if (n.nodeType === 3) list.push(n);
+          else for (const ch of (n.children as Array<Record<string, unknown>> | undefined) ?? []) walk(ch);
+        };
+        const collectAll = (n: Record<string, unknown>) => {
+          if (n.nodeType === 3) list.push(n);
+          else if (n.firstChild) {
+            let c: Record<string, unknown> | null = n.firstChild as Record<string, unknown>;
+            while (c) {
+              collectAll(c);
+              c = (c.nextSibling as Record<string, unknown> | null) ?? null;
+            }
+          }
+        };
+        void walk;
+        collectAll(root);
+        let idx = 0;
+        return { nextNode: () => list[idx++] ?? null };
+      },
+    };
+    g.getComputedStyle = (el: Record<string, unknown>) => el.__computed ?? { display: 'block', visibility: 'hidden', opacity: '1' };
+
+    try {
+      const pageRect = rect(0, 0, 794, 1122); // A4 at 96dpi (~595.5pt x 841.5pt)
+      const wordOffPageDraft = makeEl(
+        'span',
+        {
+          'data-docx-drawing-anchor': 'true',
+          'data-docx-anchor-h-relative': 'margin',
+          'data-docx-anchor-h-offset': '600',
+          'data-docx-anchor-extent-width': '200',
+        },
+        [makeEl('span', {}, [makeText('Draft', rect(900, 100, 1100, 150))], rect(900, 100, 1100, 150))],
+        rect(900, 100, 1100, 150),
+      );
+      const mispositionedFooter = makeEl(
+        'span',
+        {
+          'data-docx-drawing-anchor': 'true',
+          'data-docx-anchor-v-relative': 'page',
+          'data-docx-anchor-v-offset': '750',
+          'data-docx-anchor-extent-height': '20',
+        },
+        [makeEl('span', {}, [makeText('MISPLACED', rect(50, 1200, 200, 1220))], rect(50, 1200, 200, 1220))],
+        rect(50, 1200, 200, 1220),
+      );
+      const page = makeEl(
+        'div',
+        { class: 'page-box', 'data-page': '1' },
+        [
+          makeEl('div', { class: 'page-content' }, [], rect(96, 96, 698, 1026), { left: '96px', top: '96px', width: '602px', height: '930px' }),
+          wordOffPageDraft,
+          mispositionedFooter,
+        ],
+        pageRect,
+      );
+      const root = makeEl('div', {}, [makeEl('div', { class: 'page-container' }, [page], pageRect)], pageRect);
+      const snap = extractViewerSnapshot(root as unknown as ParentNode);
+      expect(snap[0]?.offPageTexts).toEqual([{ text: 'MISPLACED', side: 'bottom' }]);
+    } finally {
+      g.Node = prevNode;
+      g.NodeFilter = prevNodeFilter;
+      g.document = prevDoc;
+      g.getComputedStyle = prevGCS;
+    }
+  });
 });
