@@ -82,9 +82,18 @@ pub struct RenderCtx<'a> {
     pub rels_map: BTreeMap<String, String>,
     pub media_cache: BTreeMap<String, String>,
     pub content_width_pt: f64,
+    pub content_height_pt: f64,
+    pub page_width_pt: f64,
+    pub page_height_pt: f64,
     pub margin_left_pt: f64,
+    pub margin_right_pt: f64,
     pub margin_top_pt: f64,
+    pub margin_bottom_pt: f64,
+    pub header_dist_pt: f64,
+    pub footer_dist_pt: f64,
     pub in_hf: bool,
+    pub hf_kind: Option<&'static str>,
+    pub in_textbox_anchor: bool,
     pub is_multi_column: bool,
     pub cell_bg_color: Option<String>,
     pub box_bg_color: Option<String>,
@@ -123,9 +132,18 @@ impl<'a> RenderCtx<'a> {
             rels_map,
             media_cache: BTreeMap::new(),
             content_width_pt,
+            content_height_pt: 648.0,
+            page_width_pt: 612.0,
+            page_height_pt: 792.0,
             margin_left_pt: 72.0,
+            margin_right_pt: 72.0,
             margin_top_pt: 72.0,
+            margin_bottom_pt: 72.0,
+            header_dist_pt: 36.0,
+            footer_dist_pt: 36.0,
             in_hf: false,
+            hf_kind: None,
+            in_textbox_anchor: false,
             is_multi_column: false,
             cell_bg_color: None,
             box_bg_color: None,
@@ -581,6 +599,10 @@ struct TxbxEntry<'a> {
     txbx: &'a XmlElement,
     visual: TextBoxVisual,
     has_text: bool,
+    x_pt: Option<f64>,
+    y_pt: Option<f64>,
+    w_pt: Option<f64>,
+    h_pt: Option<f64>,
 }
 
 fn find_blip_attr(el: &XmlElement) -> Option<String> {
@@ -681,7 +703,7 @@ fn collect_drawing_items<'a>(
             let mut found_txbx = false;
             if let Some(txbx_wrap) = node.first_child("txbx") {
                 if let Some(tc) = txbx_wrap.first_child("txbxContent") {
-                    let has_text = !tc.word_text().trim().is_empty();
+                    let has_text = element_has_textbox_content(tc);
                     if in_group && !has_text && group_frame.is_none() && (vis.bg_color.is_some() || vis.border_css.is_some()) {
                         *group_frame = Some(vis.clone());
                     }
@@ -689,6 +711,10 @@ fn collect_drawing_items<'a>(
                         txbx: tc,
                         visual: vis.clone(),
                         has_text,
+                        x_pt,
+                        y_pt,
+                        w_pt,
+                        h_pt,
                     });
                     found_txbx = true;
                 }
@@ -713,11 +739,15 @@ fn collect_drawing_items<'a>(
             }
         }
         "txbxContent" => {
-            let has_text = !node.word_text().trim().is_empty();
+            let has_text = element_has_textbox_content(node);
             txbxs.push(TxbxEntry {
                 txbx: node,
                 visual: TextBoxVisual::default(),
                 has_text,
+                x_pt: None,
+                y_pt: None,
+                w_pt: None,
+                h_pt: None,
             });
         }
         _ => {
@@ -726,6 +756,28 @@ fn collect_drawing_items<'a>(
             }
         }
     }
+}
+
+fn element_has_textbox_content(el: &XmlElement) -> bool {
+    if !el.word_text().trim().is_empty() {
+        return true;
+    }
+    fn has_non_text_content(node: &XmlElement) -> bool {
+        if matches!(
+            node.local(),
+            "pPr" | "rPr" | "tblPr" | "tcPr" | "trPr" | "sectPr" | "tabs"
+        ) {
+            return false;
+        }
+        if matches!(
+            node.local(),
+            "tab" | "ptab" | "sym" | "fldChar" | "drawing" | "pict"
+        ) {
+            return true;
+        }
+        node.child_elements().any(has_non_text_content)
+    }
+    has_non_text_content(el)
 }
 
 fn element_has_textbox_or_drawing(el: &XmlElement) -> bool {
@@ -762,10 +814,15 @@ pub(crate) fn emit_styled_span_with_bg(
     out.push_str("</span>");
 }
 
+fn txbx_has_table(el: &XmlElement) -> bool {
+    el.local() == "tbl" || el.child_elements().any(txbx_has_table)
+}
+
 fn render_textbox_html(
     ctx: &mut RenderCtx<'_>,
     txbx: &XmlElement,
     visual: &TextBoxVisual,
+    inline_span: bool,
 ) -> String {
     let mut decls = vec!["display: block".to_string(), "box-sizing: border-box".to_string()];
     if let Some(bg) = &visual.bg_color {
@@ -777,21 +834,27 @@ fn render_textbox_html(
     if let Some(pad) = &visual.padding_css {
         decls.push(format!("padding: {pad}"));
     }
+    let tag = if inline_span { "span" } else { "div" };
     let mut tb = if decls.len() > 2 {
-        let cls = ctx.css.class_for("div", "tb", decls.join("; "));
-        format!(r#"<div data-docx-textbox="true" class="docx-textbox {cls}">"#)
+        let cls = ctx.css.class_for(tag, "tb", decls.join("; "));
+        format!(r#"<{tag} data-docx-textbox="true" class="docx-textbox {cls}">"#)
     } else {
-        String::from(r#"<div data-docx-textbox="true" class="docx-textbox">"#)
+        format!(r#"<{tag} data-docx-textbox="true" class="docx-textbox">"#)
     };
     let saved_box_bg = ctx.box_bg_color.clone();
+    let saved_in_tb_anchor = ctx.in_textbox_anchor;
     if visual.bg_color.is_some() {
         ctx.box_bg_color = visual.bg_color.clone();
+    }
+    if inline_span {
+        ctx.in_textbox_anchor = true;
     }
     for child in txbx.child_elements() {
         (ctx.render_block_fn)(ctx, child, &mut tb);
     }
+    ctx.in_textbox_anchor = saved_in_tb_anchor;
     ctx.box_bg_color = saved_box_bg;
-    tb.push_str("</div>");
+    tb.push_str(&format!("</{tag}>"));
     tb
 }
 
@@ -1006,6 +1069,111 @@ fn emit_img_tag(
     true
 }
 
+/// Find a `<wp:positionH>` / `<wp:positionV>` child, looking through `<mc:AlternateContent>` if wrapped.
+fn find_anchor_pos_el<'a>(anc: &'a XmlElement, name: &str) -> Option<&'a XmlElement> {
+    if let Some(el) = anc.first_child(name) {
+        return Some(el);
+    }
+    for c in anc.child_elements() {
+        if c.local() == "AlternateContent" {
+            if let Some(fb) = c.first_child("Fallback") {
+                if let Some(el) = fb.first_child(name) {
+                    return Some(el);
+                }
+            }
+            if let Some(ch) = c.first_child("Choice") {
+                if let Some(el) = ch.first_child(name) {
+                    return Some(el);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extract `(relative_from, Option<align>, Option<offset_pt>)` from `<wp:positionH>` or `<wp:positionV>`,
+/// honoring `<wp14:pctPosHOffset>` / `<wp14:pctPosVOffset>`, `<mc:AlternateContent>`, `<wp:align>`, and `<wp:posOffset>`.
+fn parse_anchor_axis(
+    anc: &XmlElement,
+    pos_name: &str,
+    default_rel: &str,
+    pct_ref_pt: impl Fn(&str) -> f64,
+    obj_size_pt: f64,
+) -> (String, Option<String>, Option<f64>) {
+    // Check Choice first for pctPos*Offset, then Fallback / direct for posOffset or align.
+    let mut direct_pos: Option<&XmlElement> = anc.first_child(pos_name);
+    let mut pct_val: Option<f64> = None;
+    let mut pct_rel: Option<String> = None;
+    if direct_pos.is_none() {
+        for c in anc.child_elements() {
+            if c.local() == "AlternateContent" {
+                if let Some(ch) = c.first_child("Choice") {
+                    if let Some(p) = ch.first_child(pos_name) {
+                        pct_rel = p.get_attr("relativeFrom").map(String::from);
+                        for pc in p.child_elements() {
+                            if pc.local() == "pctPosHOffset" || pc.local() == "pctPosVOffset" {
+                                if let Ok(v) = pc.text_content().trim().parse::<f64>() {
+                                    pct_val = Some(v / 1000.0);
+                                }
+                            }
+                        }
+                        if direct_pos.is_none() {
+                            direct_pos = Some(p);
+                        }
+                    }
+                }
+                if let Some(fb) = c.first_child("Fallback") {
+                    if let Some(p) = fb.first_child(pos_name) {
+                        direct_pos = Some(p);
+                    }
+                }
+            }
+        }
+    }
+    let Some(pos_el) = direct_pos.or_else(|| find_anchor_pos_el(anc, pos_name)) else {
+        return (default_rel.to_string(), None, Some(0.0));
+    };
+    let rel = pos_el
+        .get_attr("relativeFrom")
+        .map(String::from)
+        .or(pct_rel)
+        .unwrap_or_else(|| default_rel.to_string());
+    if let Some(al) = pos_el.first_child("align") {
+        let a = al.text_content().trim().to_ascii_lowercase();
+        if !a.is_empty() {
+            return (rel, Some(a), None);
+        }
+    }
+    if let Some(off) = pos_el.first_child("posOffset") {
+        if let Some(pt) = emu_to_pt(&off.text_content()) {
+            return (rel, None, Some(pt));
+        }
+    }
+    if let Some(pct) = pct_val {
+        let ref_sz = pct_ref_pt(&rel);
+        let _ = obj_size_pt;
+        return (rel, None, Some(ref_sz * pct / 100.0));
+    }
+    (rel, None, Some(0.0))
+}
+
+/// Extract `<wp14:sizeRelH>` or `<wp14:sizeRelV>` `(relativeFrom, pct)`.
+fn parse_size_rel(anc: &XmlElement, tag: &str, pct_tag: &str) -> Option<(String, f64)> {
+    for c in anc.child_elements() {
+        if c.local() == tag {
+            let rel = c.get_attr("relativeFrom").unwrap_or("margin").to_string();
+            if let Some(p) = c.first_child(pct_tag) {
+                if let Ok(raw) = p.text_content().trim().parse::<f64>() {
+                    if raw > 0.0 {
+                        return Some((rel, raw / 1000.0));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn emit_drawing(ctx: &mut RenderCtx<'_>, el: &XmlElement, seg: &mut ParaSegment) {
     let anchor = el.first_child("anchor");
     let root_node = anchor.or_else(|| el.first_child("inline")).unwrap_or(el);
@@ -1027,75 +1195,115 @@ fn emit_drawing(ctx: &mut RenderCtx<'_>, el: &XmlElement, seg: &mut ParaSegment)
     let text_boxes: Vec<&TxbxEntry<'_>> = txbxs.iter().filter(|t| t.has_text).collect();
 
     if let Some(anc) = anchor {
-        let behind = anc.get_attr("behindDoc").is_some_and(|v| v == "1" || v == "true");
-        let is_wrap_none = anc.first_child("wrapNone").is_some();
-        let pos_h_el = anc.first_child("positionH");
-        let pos_v_el = anc.first_child("positionV");
-        let rel_h = pos_h_el.and_then(|p| p.get_attr("relativeFrom")).unwrap_or("column");
-        let rel_v = pos_v_el.and_then(|p| p.get_attr("relativeFrom")).unwrap_or("paragraph");
-        let mut ax_pt = pos_h_el
-            .and_then(|p| p.first_child("posOffset"))
-            .and_then(|o| emu_to_pt(&o.text_content()))
-            .unwrap_or(0.0);
-        if matches!(rel_h, "page" | "leftMargin") {
-            ax_pt -= ctx.margin_left_pt;
-        } else if let Some(al) = pos_h_el
-            .and_then(|p| p.first_child("align"))
-            .map(|a| a.text_content())
-        {
-            let w = ext_w.unwrap_or(0.0);
-            match al.trim() {
-                "right" => ax_pt = (ctx.content_width_pt - w).max(0.0),
-                "center" => ax_pt = ((ctx.content_width_pt - w) / 2.0).max(0.0),
-                _ => {}
-            }
-        }
-        let mut ay_pt = pos_v_el
-            .and_then(|p| p.first_child("posOffset"))
-            .and_then(|o| emu_to_pt(&o.text_content()))
-            .unwrap_or(0.0);
-        if matches!(rel_v, "page" | "topMargin") {
-            ay_pt -= ctx.margin_top_pt;
-        }
-
-        // Out-of-flow floating placement for headers/footers, pure floating images, or wrapNone.
-        if ctx.in_hf || text_boxes.is_empty() || is_wrap_none {
-            let mut inner = String::new();
-            let multi = pics.len() + text_boxes.len() > 1;
-            for pic in &pics {
-                let extra = if multi {
-                    let px = pic.x_pt.unwrap_or(0.0);
-                    let py = pic.y_pt.unwrap_or(0.0);
-                    format!("position: absolute; left: {}pt; top: {}pt; ", fmt_pt(px), fmt_pt(py))
-                } else {
-                    String::new()
-                };
-                emit_img_tag(ctx, pic, ext_w, ext_h, &extra, &mut inner);
-            }
-            for tb in &text_boxes {
-                inner.push_str(&render_textbox_html(ctx, tb.txbx, &tb.visual));
-            }
-            if !inner.is_empty() {
-                let z = if behind { 0 } else { 1 };
-                let mut dims = String::new();
-                if let Some(w) = ext_w {
-                    dims.push_str(&format!("width: {}pt; ", fmt_pt(w)));
-                }
-                if let Some(h) = ext_h {
-                    dims.push_str(&format!("height: {}pt; ", fmt_pt(h)));
-                }
-                seg.hoisted_before.push(format!(
-                    r#"<div data-docx-floating="true" style="position: relative; height: 0; width: 0; margin: 0; padding: 0; overflow: visible;"><div style="position: absolute; left: {}pt; top: {}pt; {dims}z-index: {z}; pointer-events: none;">{inner}</div></div>"#,
-                    fmt_pt(ax_pt),
-                    fmt_pt(ay_pt),
-                ));
-            }
+        if pics.is_empty() && text_boxes.is_empty() {
             return;
         }
+        let behind = anc.get_attr("behindDoc").is_some_and(|v| v == "1" || v == "true");
+        let simple_pos_on = anc.get_attr("simplePos").is_some_and(|v| v == "1" || v == "true");
+        let rel_height = anc.get_attr("relativeHeight");
+        let dist_t = anc.get_attr("distT").and_then(emu_to_pt).unwrap_or(0.0).max(0.0);
+        let dist_b = anc.get_attr("distB").and_then(emu_to_pt).unwrap_or(0.0).max(0.0);
+        let dist_l = anc.get_attr("distL").and_then(emu_to_pt).unwrap_or(0.0).max(0.0);
+        let dist_r = anc.get_attr("distR").and_then(emu_to_pt).unwrap_or(0.0).max(0.0);
 
-        // In-flow anchored text box(es) and grouped callouts with pictures (e.g., Buyer tip).
-        if pics.is_empty() && text_boxes.len() == 1 {
-            let tb = text_boxes[0];
+        let wrap_mode = if anc.first_child("wrapTopAndBottom").is_some() {
+            "wrapTopAndBottom"
+        } else if anc.first_child("wrapSquare").is_some() {
+            "wrapSquare"
+        } else if anc.first_child("wrapTight").is_some() {
+            "wrapTight"
+        } else if anc.first_child("wrapThrough").is_some() {
+            "wrapThrough"
+        } else {
+            "wrapNone"
+        };
+
+        let (rel_h, h_align, h_offset) = if simple_pos_on {
+            if let Some(sp) = anc.first_child("simplePos") {
+                let x = sp.get_attr("x").and_then(emu_to_pt).unwrap_or(0.0);
+                ("page".to_string(), None, Some(x))
+            } else {
+                ("page".to_string(), None, Some(0.0))
+            }
+        } else {
+            parse_anchor_axis(
+                anc,
+                "positionH",
+                "column",
+                |r| match r {
+                    "page" => ctx.page_width_pt,
+                    "leftMargin" => ctx.margin_left_pt,
+                    "rightMargin" => ctx.margin_right_pt,
+                    _ => ctx.content_width_pt,
+                },
+                ext_w.unwrap_or(0.0),
+            )
+        };
+        let (mut rel_v, v_align, v_offset) = if simple_pos_on {
+            if let Some(sp) = anc.first_child("simplePos") {
+                let y = sp.get_attr("y").and_then(emu_to_pt).unwrap_or(0.0);
+                ("page".to_string(), None, Some(y))
+            } else {
+                ("page".to_string(), None, Some(0.0))
+            }
+        } else {
+            parse_anchor_axis(
+                anc,
+                "positionV",
+                "paragraph",
+                |r| match r {
+                    "page" => ctx.page_height_pt,
+                    "topMargin" => ctx.margin_top_pt,
+                    "bottomMargin" => ctx.margin_bottom_pt,
+                    _ => ctx.content_height_pt,
+                },
+                ext_h.unwrap_or(0.0),
+            )
+        };
+        // Word files (e.g. MIP sensitivity labels in footers) sometimes store a page-top offset with relativeFrom="paragraph".
+        if ctx.hf_kind == Some("footer")
+            && rel_v == "paragraph"
+            && v_offset.is_some_and(|v| v > ctx.page_height_pt * 0.5)
+        {
+            rel_v = "page".to_string();
+        }
+        // Word clips header/footer shapes placed completely outside the physical paper (pasteboard watermarks).
+        if ctx.in_hf && h_align.is_none() {
+            if let Some(off) = h_offset {
+                let eff_x = match rel_h.as_str() {
+                    "page" => off,
+                    "margin" | "column" => ctx.margin_left_pt + off,
+                    "rightMargin" => ctx.page_width_pt - ctx.margin_right_pt + off,
+                    _ => off,
+                };
+                if eff_x >= ctx.page_width_pt || ext_w.is_some_and(|w| eff_x + w <= 0.0) {
+                    return;
+                }
+            }
+        }
+
+        let size_rel_h = parse_size_rel(anc, "sizeRelH", "pctWidth");
+        let size_rel_v = parse_size_rel(anc, "sizeRelV", "pctHeight");
+
+        let has_nested_table = text_boxes.iter().any(|tb| txbx_has_table(tb.txbx));
+        let inline_span = !has_nested_table;
+        let anchor_tag = if inline_span { "span" } else { "div" };
+
+        let mut inner = String::new();
+        let multi = pics.len() + text_boxes.len() > 1;
+        for pic in &pics {
+            let extra = if multi {
+                let px = pic.x_pt.unwrap_or(0.0);
+                let py = pic.y_pt.unwrap_or(0.0);
+                format!("position: absolute; left: {}pt; top: {}pt; ", fmt_pt(px), fmt_pt(py))
+            } else {
+                String::new()
+            };
+            let fw = if multi { None } else { ext_w };
+            let fh = if multi { None } else { ext_h };
+            emit_img_tag(ctx, pic, fw, fh, &extra, &mut inner);
+        }
+        for tb in &text_boxes {
             let mut vis = tb.visual.clone();
             if vis.bg_color.is_none() {
                 vis.bg_color = group_frame.as_ref().and_then(|g| g.bg_color.clone());
@@ -1103,45 +1311,160 @@ fn emit_drawing(ctx: &mut RenderCtx<'_>, el: &XmlElement, seg: &mut ParaSegment)
             if vis.border_css.is_none() {
                 vis.border_css = group_frame.as_ref().and_then(|g| g.border_css.clone());
             }
-            seg.hoisted.push(render_textbox_html(ctx, tb.txbx, &vis));
+            let tb_html = render_textbox_html(ctx, tb.txbx, &vis, inline_span);
+            if multi && tb.x_pt.is_some() && tb.y_pt.is_some() {
+                let tx = tb.x_pt.unwrap_or(0.0);
+                let ty = tb.y_pt.unwrap_or(0.0);
+                let mut pos_style = format!(
+                    "position: absolute; display: block; box-sizing: border-box; left: {}pt; top: {}pt; ",
+                    fmt_pt(tx),
+                    fmt_pt(ty)
+                );
+                if let Some(tw) = tb.w_pt {
+                    pos_style.push_str(&format!("width: {}pt; ", fmt_pt(tw)));
+                }
+                if let Some(th) = tb.h_pt {
+                    pos_style.push_str(&format!("min-height: {}pt; ", fmt_pt(th)));
+                }
+                inner.push_str(&format!(
+                    r#"<{anchor_tag} style="{pos_style}">{tb_html}</{anchor_tag}>"#
+                ));
+            } else {
+                inner.push_str(&tb_html);
+            }
+        }
+        if inner.is_empty() {
             return;
         }
 
-        // Combined group container: draw ALL pictures AND ALL non-empty text boxes.
-        let mut g_decls = vec![
-            "display: flex".to_string(),
-            "align-items: flex-start".to_string(),
-            "gap: 6pt".to_string(),
-            "box-sizing: border-box".to_string(),
-            "padding: 4pt 6pt".to_string(),
-        ];
-        if let Some(gf) = &group_frame {
-            if let Some(bg) = &gf.bg_color {
-                g_decls.push(format!("background-color: #{bg}"));
-            }
-            if let Some(bdr) = &gf.border_css {
-                g_decls.push(format!("border: {bdr}"));
+        // Determine wrapping behavior in the body (headers/footers never wrap body text).
+        let is_para_rel_v = matches!(rel_v.as_str(), "paragraph" | "line");
+        let use_top_bottom_clearance = !ctx.in_hf
+            && is_para_rel_v
+            && (wrap_mode == "wrapTopAndBottom"
+                || (matches!(wrap_mode, "wrapSquare" | "wrapTight" | "wrapThrough")
+                    && ext_w.unwrap_or(0.0) >= ctx.content_width_pt * 0.72));
+        let use_side_exclusion = !ctx.in_hf
+            && is_para_rel_v
+            && !use_top_bottom_clearance
+            && matches!(wrap_mode, "wrapSquare" | "wrapTight" | "wrapThrough")
+            && ext_w.is_some()
+            && ext_h.is_some()
+            && inline_span;
+
+        let effective_wrap = if use_top_bottom_clearance {
+            "wrapTopAndBottom"
+        } else {
+            wrap_mode
+        };
+        let mut attrs = format!(r#" data-docx-drawing-anchor="true" data-docx-anchor-wrap="{effective_wrap}""#);
+        if use_top_bottom_clearance || use_side_exclusion {
+            attrs.push_str(r#" data-docx-shape-anchor="true""#);
+            if dist_b > 0.0 {
+                attrs.push_str(&format!(r#" data-docx-anchor-wrap-bottom="{}""#, fmt_pt(dist_b)));
             }
         }
-        let g_cls = ctx.css.class_for("div", "grp", g_decls.join("; "));
-        let mut grp_html = format!(r#"<div data-docx-group="true" class="{g_cls}">"#);
-        for pic in &pics {
-            let mut img_buf = String::new();
-            let fw = if pics.len() == 1 && text_boxes.is_empty() { ext_w } else { None };
-            let fh = if pics.len() == 1 && text_boxes.is_empty() { ext_h } else { None };
-            if emit_img_tag(ctx, pic, fw, fh, "", &mut img_buf) {
-                grp_html.push_str(&img_buf);
+        attrs.push_str(r#" data-docx-anchor-h-relative=""#);
+        esc_attr(&rel_h, &mut attrs);
+        attrs.push('"');
+        if let Some(al) = &h_align {
+            attrs.push_str(r#" data-docx-anchor-h-align=""#);
+            esc_attr(al, &mut attrs);
+            attrs.push('"');
+        } else if let Some(off) = h_offset {
+            attrs.push_str(&format!(r#" data-docx-anchor-h-offset="{}""#, fmt_pt(off)));
+        }
+        attrs.push_str(r#" data-docx-anchor-v-relative=""#);
+        esc_attr(&rel_v, &mut attrs);
+        attrs.push('"');
+        if let Some(al) = &v_align {
+            attrs.push_str(r#" data-docx-anchor-v-align=""#);
+            esc_attr(al, &mut attrs);
+            attrs.push('"');
+        } else if let Some(off) = v_offset {
+            attrs.push_str(&format!(r#" data-docx-anchor-v-offset="{}""#, fmt_pt(off)));
+        }
+        if let Some(w) = ext_w {
+            attrs.push_str(&format!(r#" data-docx-anchor-extent-width="{}""#, fmt_pt(w)));
+        }
+        if let Some(h) = ext_h {
+            attrs.push_str(&format!(r#" data-docx-anchor-extent-height="{}""#, fmt_pt(h)));
+        }
+        if let Some((sr, sp)) = &size_rel_h {
+            attrs.push_str(r#" data-docx-anchor-width-relative=""#);
+            esc_attr(sr, &mut attrs);
+            attrs.push_str(&format!(r#"" data-docx-anchor-width-percent="{sp:.3}""#));
+        }
+        if let Some((sr, sp)) = &size_rel_v {
+            attrs.push_str(r#" data-docx-anchor-height-relative=""#);
+            esc_attr(sr, &mut attrs);
+            attrs.push_str(&format!(r#"" data-docx-anchor-height-percent="{sp:.3}""#));
+        }
+        if behind {
+            attrs.push_str(r#" data-docx-anchor-behind="true""#);
+        }
+        if let Some(rh) = rel_height {
+            if !rh.is_empty() {
+                attrs.push_str(r#" data-docx-anchor-order=""#);
+                esc_attr(rh, &mut attrs);
+                attrs.push('"');
             }
         }
-        for tb in &text_boxes {
-            let mut vis = tb.visual.clone();
-            if vis.bg_color.is_none() && group_frame.is_some() {
-                vis.bg_color = group_frame.as_ref().and_then(|g| g.bg_color.clone());
-            }
-            grp_html.push_str(&render_textbox_html(ctx, tb.txbx, &vis));
+        if let Some(hk) = ctx.hf_kind {
+            attrs.push_str(&format!(r#" data-docx-anchor-origin="{hk}""#));
         }
-        grp_html.push_str("</div>");
-        seg.hoisted.push(grp_html);
+        if !text_boxes.is_empty() && !pics.is_empty() {
+            attrs.push_str(r#" data-docx-group="true""#);
+        }
+
+        let mut style = String::from("position: absolute; display: block; box-sizing: border-box; overflow: visible; ");
+        if let Some(w) = ext_w {
+            style.push_str(&format!("width: {}pt; ", fmt_pt(w)));
+        }
+        if let Some(h) = ext_h {
+            if text_boxes.is_empty() || multi {
+                style.push_str(&format!("height: {}pt; ", fmt_pt(h)));
+            } else {
+                style.push_str(&format!("min-height: {}pt; ", fmt_pt(h)));
+            }
+        }
+        if behind {
+            style.push_str("pointer-events: none; ");
+        }
+
+        let anchor_html = format!(r#"<{anchor_tag}{attrs} style="{style}">{inner}</{anchor_tag}>"#);
+
+        if !inline_span {
+            seg.hoisted.push(anchor_html);
+            if use_top_bottom_clearance {
+                seg.hoisted.push(r#"<div data-docx-shape-clearance="true" style="display: block; height: 0;"></div>"#.to_string());
+            }
+            return;
+        }
+        if use_side_exclusion {
+            let w = ext_w.unwrap_or(0.0);
+            let h = ext_h.unwrap_or(0.0);
+            let float_right = matches!(h_align.as_deref(), Some("right" | "outside"))
+                || rel_h == "rightMargin"
+                || h_offset.is_some_and(|x| x > 20.0 && (x + w * 0.5) > ctx.content_width_pt * 0.52);
+            let side = if float_right { "right" } else { "left" };
+            let ml = if float_right { dist_l.max(6.0) } else { dist_l };
+            let mr = if float_right { dist_r } else { dist_r.max(6.0) };
+            seg.html.push_str(&format!(
+                r#"<span data-docx-shape-exclusion="true" style="float: {side}; width: {}pt; height: {}pt; margin-top: {}pt; margin-bottom: {}pt; margin-left: {}pt; margin-right: {}pt; box-sizing: border-box;">{anchor_html}</span>"#,
+                fmt_pt(w),
+                fmt_pt(h),
+                fmt_pt(dist_t),
+                fmt_pt(dist_b),
+                fmt_pt(ml),
+                fmt_pt(mr),
+            ));
+            return;
+        }
+        seg.html.push_str(&anchor_html);
+        if use_top_bottom_clearance {
+            seg.html.push_str(r#"<span data-docx-shape-clearance="true" style="display: block; height: 0;"></span>"#);
+        }
         return;
     }
 
@@ -1152,7 +1475,7 @@ fn emit_drawing(ctx: &mut RenderCtx<'_>, el: &XmlElement, seg: &mut ParaSegment)
         emit_img_tag(ctx, pic, fw, fh, "", &mut seg.html);
     }
     for tb in &text_boxes {
-        seg.hoisted.push(render_textbox_html(ctx, tb.txbx, &tb.visual));
+        seg.hoisted.push(render_textbox_html(ctx, tb.txbx, &tb.visual, false));
     }
 }
 
@@ -1171,7 +1494,7 @@ fn emit_pict(ctx: &mut RenderCtx<'_>, el: &XmlElement, seg: &mut ParaSegment) {
             return;
         }
         if node.local() == "txbxContent" {
-            if !node.word_text().trim().is_empty() {
+            if element_has_textbox_content(node) {
                 out.push((node, cur_vis.clone()));
             }
             return;
@@ -1188,7 +1511,7 @@ fn emit_pict(ctx: &mut RenderCtx<'_>, el: &XmlElement, seg: &mut ParaSegment) {
     let mut boxes = Vec::new();
     collect_vml_txbxs(el, &TextBoxVisual::default(), &mut boxes);
     for (tb, vis) in boxes {
-        seg.hoisted.push(render_textbox_html(ctx, tb, &vis));
+        seg.hoisted.push(render_textbox_html(ctx, tb, &vis, false));
     }
 
     let out = &mut seg.html;
@@ -1550,14 +1873,18 @@ fn map_sym_char(font: &str, raw_code: u32) -> (String, bool) {
         }
     } else if fl == "webdings" {
         match low {
-            0x61 => Some('✓'),
-            0x72 => Some('✗'),
-            0x63 | 0x67 => Some('▪'),
+            0x33 => Some('◀'),
+            0x34 => Some('▶'),
+            0x35 => Some('▲'),
+            0x36 => Some('▼'),
+            0x37 => Some('⏪'),
+            0x38 => Some('⏩'),
             0x3D => Some('●'),
-            0x34 | 0x38 => Some('→'),
-            0x33 | 0x37 => Some('←'),
-            0x35 => Some('↑'),
-            0x36 => Some('↓'),
+            0x61 => Some('✓'),
+            0x63 => Some('☐'),
+            0x67 => Some('■'),
+            0x6E => Some('●'),
+            0x72 => Some('✗'),
             _ => None,
         }
     } else {
@@ -1673,6 +2000,8 @@ struct PendingTab {
     is_ptab: bool,
     ptab_align: String,
     ptab_leader: Option<String>,
+    /// CSS border-bottom style when the tab's run is underlined (and no explicit leader overrides it).
+    underline: Option<String>,
     /// Text width accumulated BEFORE this tab on the current line (since line start or previous tab).
     w_before_pt: f64,
     /// Estimated text width following this tab up to next tab / line break / segment end.
@@ -1682,6 +2011,26 @@ struct PendingTab {
     line_idx: usize,
     font_pt: f64,
     run_cls: String,
+}
+
+fn underline_border_css(run_style: &RunStyle) -> Option<String> {
+    let val = run_style.underline.as_deref()?;
+    if val.is_empty() || val.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let style = match val {
+        "dotted" | "dottedHeavy" => "1px dotted",
+        "dash" | "dashedHeavy" | "dashLong" | "dashLongHeavy" | "dotDash" | "dashDotDot" => "1px dashed",
+        "double" => "3px double",
+        "thick" => "2px solid",
+        _ => "1px solid",
+    };
+    let color = run_style
+        .underline_color
+        .as_deref()
+        .map(|c| format!("#{c}"))
+        .unwrap_or_else(|| "currentColor".to_string());
+    Some(format!("{style} {color}"))
 }
 
 fn resolve_segment_tabs(
@@ -1762,11 +2111,25 @@ fn resolve_segment_tabs(
         };
         cur_x += gap_pt;
 
-        let leader_css = match leader.as_deref() {
-            Some("dot") => "; border-bottom: 1px dotted currentColor",
-            Some("hyphen") | Some("middleDot") => "; border-bottom: 1px dashed currentColor",
-            Some("underscore") | Some("heavy") => "; border-bottom: 1px solid currentColor",
-            _ => "",
+        let leader_border = match leader.as_deref() {
+            Some("dot") => Some("1px dotted currentColor"),
+            Some("hyphen") | Some("middleDot") => Some("1px dashed currentColor"),
+            Some("underscore") | Some("heavy") => Some("1px solid currentColor"),
+            _ => None,
+        };
+        let leader_css = if let Some(lb) = leader_border {
+            format!("; border-bottom: {lb}")
+        } else if let Some(u_css) = &t.underline {
+            format!("; border-bottom: {u_css}")
+        } else {
+            String::new()
+        };
+        let underline_attr = if let Some(u_css) = &t.underline {
+            let mut e = String::new();
+            esc_attr(u_css, &mut e);
+            format!(r#" data-docx-tab-underline="true" data-docx-tab-underline-style="{e}""#)
+        } else {
+            String::new()
         };
         let leader_attr = match leader.as_deref() {
             Some(l) if l != "none" => format!(r#" data-docx-tab-leader="{}""#, {
@@ -1781,7 +2144,7 @@ fn resolve_segment_tabs(
         let width_in = gap_pt / 72.0;
         let ptab_attr = if t.is_ptab { r#" data-docx-ptab="true""# } else { "" };
         let replacement = format!(
-            r#"<span data-docx-tab-wrap="true" style="display: inline-flex; align-items: baseline; text-indent: 0; width: {}pt" class="{}"><span data-docx-tab="{align_esc}" data-docx-tab-pos="{}" data-docx-tab-width="{width_in:.3}"{ptab_attr}{leader_attr} style="width: 100%; height: 0{leader_css}"></span></span>"#,
+            r#"<span data-docx-tab-wrap="true" style="display: inline-flex; align-items: baseline; text-indent: 0; width: {}pt" class="{}"><span data-docx-tab="{align_esc}" data-docx-tab-pos="{}" data-docx-tab-width="{width_in:.3}"{ptab_attr}{leader_attr}{underline_attr} style="width: 100%; height: 0{leader_css}"></span></span>"#,
             fmt_pt(gap_pt),
             t.run_cls,
             fmt_pt(target_pos),
@@ -2189,6 +2552,7 @@ pub fn emit_para_inlines(
                                         is_ptab,
                                         ptab_align,
                                         ptab_leader,
+                                        underline: underline_border_css(&run_style),
                                         w_before_pt: st.cur_chunk_w,
                                         w_after_pt: 0.0,
                                         w_after_dec_pt: 0.0,

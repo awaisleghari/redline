@@ -30,6 +30,12 @@ export interface ViewerBlockSnapshot {
   customMark?: boolean;
   sourceAnchor?: string;
   fragmentIndex?: number;
+  boxId?: string;
+}
+
+export interface ViewerOffPageText {
+  text: string;
+  side: 'top' | 'bottom' | 'left' | 'right';
 }
 
 export interface ViewerPageSnapshot {
@@ -39,6 +45,8 @@ export interface ViewerPageSnapshot {
   pageInSection?: number;
   displayedPageNumber?: string;
   isSectionFiller?: boolean;
+  underlinedTabs?: number;
+  offPageTexts?: ViewerOffPageText[];
 }
 
 export interface ViewerCheckInput {
@@ -63,7 +71,7 @@ function normalizeText(raw: string): string {
     .replace(/\u00ad/g, '');
 }
 
-const TOKEN_RE = /[\p{L}\p{N}]+(?:[.,'/-][\p{L}\p{N}]+)*|[$£€%¶]/gu;
+const TOKEN_RE = /[\p{L}\p{N}]+(?:[.,'/][\p{L}\p{N}]+)*|[$£€%¶-]/gu;
 
 function tokenize(raw: string): string[] {
   const norm = normalizeText(raw);
@@ -134,28 +142,31 @@ function mapExpectedSymbol(font: string, charHex: string): string {
       0x69: 'ι', 0x6a: 'ϕ', 0x6b: 'κ', 0x6c: 'λ', 0x6d: 'μ', 0x6e: 'ν', 0x6f: 'ο', 0x70: 'π',
       0x71: 'θ', 0x72: 'ρ', 0x73: 'σ', 0x74: 'τ', 0x75: 'υ', 0x76: 'ϖ', 0x77: 'ω', 0x78: 'ξ',
       0x79: 'ψ', 0x7a: 'ζ', 0x7b: '{', 0x7c: '|', 0x7d: '}', 0x7e: '∼',
-      0xa3: '≤', 0xa4: '⁄', 0xa5: '∞', 0xa6: 'ƒ', 0xa7: '♣', 0xa8: '♦', 0xa9: '♥', 0xaa: '♠',
+      0xa1: 'ϒ', 0xa2: '′', 0xa3: '≤', 0xa4: '⁄', 0xa5: '∞', 0xa6: 'ƒ', 0xa7: '♣', 0xa8: '♦', 0xa9: '♥', 0xaa: '♠',
       0xab: '↔', 0xac: '←', 0xad: '↑', 0xae: '→', 0xaf: '↓', 0xb0: '°', 0xb1: '±', 0xb2: '″',
       0xb3: '≥', 0xb4: '×', 0xb5: '∝', 0xb6: '∂', 0xb7: '•', 0xb8: '÷', 0xb9: '≠', 0xba: '≡',
-      0xbb: '≈', 0xbc: '…', 0xbe: '—', 0xc0: 'ℵ', 0xc4: '⊗', 0xc5: '⊕', 0xc6: '∅', 0xc7: '∩',
+      0xbb: '≈', 0xbc: '…', 0xbd: '⏐', 0xbe: '⎯', 0xbf: '↵', 0xc0: 'ℵ', 0xc1: 'ℑ', 0xc2: 'ℜ', 0xc3: '℘', 0xc4: '⊗', 0xc5: '⊕', 0xc6: '∅', 0xc7: '∩',
       0xc8: '∪', 0xc9: '⊃', 0xca: '⊇', 0xcb: '⊄', 0xcc: '⊂', 0xcd: '⊆', 0xce: '∈', 0xcf: '∉',
       0xd0: '∠', 0xd1: '∇', 0xd2: '®', 0xd3: '©', 0xd4: '™', 0xd5: '∏', 0xd6: '√', 0xd7: '⋅',
       0xd8: '¬', 0xd9: '∧', 0xda: '∨', 0xdb: '⇔', 0xdc: '⇐', 0xdd: '⇑', 0xde: '⇒', 0xdf: '⇓',
-      0xe0: '◊', 0xe1: '〈', 0xe2: '®', 0xe3: '©', 0xe4: '™', 0xe5: '∑',
-      0xe6: '⎛', 0xe7: '⎜', 0xe8: '⎝', 0xe9: '⎡', 0xea: '⎢', 0xeb: '⎣', 0xec: '⎧', 0xed: '⎨', 0xee: '⎩',
-      0xf1: '〉', 0xf2: '∫', 0xf6: '⎞', 0xf7: '⎟', 0xf8: '⎠', 0xf9: '⎤', 0xfa: '⎥', 0xfb: '⎦', 0xfc: '⎫', 0xfd: '⎬', 0xfe: '⎭',
+      0xe0: '◊', 0xe1: '⟨', 0xe2: '®', 0xe3: '©', 0xe4: '™', 0xe5: '∑',
+      0xe6: '⎛', 0xe7: '⎜', 0xe8: '⎝', 0xe9: '⎡', 0xea: '⎢', 0xeb: '⎣', 0xec: '⎧', 0xed: '⎨', 0xee: '⎩', 0xef: '⎪',
+      0xf1: '⟩', 0xf2: '∫', 0xf3: '⌠', 0xf4: '⎮', 0xf5: '⌡', 0xf6: '⎞', 0xf7: '⎟', 0xf8: '⎠', 0xf9: '⎤', 0xfa: '⎥', 0xfb: '⎦', 0xfc: '⎫', 0xfd: '⎬', 0xfe: '⎭',
     };
     return tbl[low] ?? '□';
   }
   if (fl === 'webdings') {
-    const tbl: Record<number, string> = { 0x61: '✓', 0x63: '☐', 0x72: '✗', 0x67: '■', 0x6e: '●' };
+    const tbl: Record<number, string> = {
+      0x33: '◀', 0x34: '▶', 0x35: '▲', 0x36: '▼', 0x37: '⏪', 0x38: '⏩', 0x3d: '●',
+      0x61: '✓', 0x63: '☐', 0x67: '■', 0x6e: '●', 0x72: '✗',
+    };
     return tbl[low] ?? '□';
   }
   if (raw >= 0x20 && raw <= 0xd7ff && !(raw >= 0xf000 && raw <= 0xf0ff)) return String.fromCodePoint(raw);
   return '□';
 }
 
-function visibleParaText(para: Para): { text: string; symbols: string[] } {
+function visibleParaText(para: Para): { text: string; symbols: string[]; underlinedTabs: number } {
   const txt = para.text;
   // Pre-scan field markers to identify interleaved frames (begin1, begin2, sep1, res1, sep2, res2, end1, end2)
   // vs strictly nested fields (IF containing MERGEFIELD).
@@ -193,6 +204,7 @@ function visibleParaText(para: Para): { text: string; symbols: string[] } {
   }
 
   let out = '';
+  let underlinedTabs = 0;
   const symbols: string[] = [];
   const fieldStack: {
     inResult: boolean;
@@ -250,7 +262,13 @@ function visibleParaText(para: Para): { text: string; symbols: string[] } {
     }
     const spaceMarker = SPACE_MARKERS.find((m) => txt.startsWith(m, i));
     if (spaceMarker) {
-      if (!fieldStack.some((f) => (!f.inResult && !f.interleaved) || f.skipResult)) out += ' ';
+      if (!fieldStack.some((f) => (!f.inResult && !f.interleaved) || f.skipResult)) {
+        out += ' ';
+        if (spaceMarker === '⟦alignment tab⟧') {
+          const tCode = para.meta.charCodeAt(i);
+          if ((tCode & FORMAT.hidden) === 0 && (tCode & FORMAT.underline) !== 0) underlinedTabs += 1;
+        }
+      }
       i += spaceMarker.length;
       continue;
     }
@@ -274,6 +292,7 @@ function visibleParaText(para: Para): { text: string; symbols: string[] } {
       out += ch;
       if (ch.trim() && top) top.hasResultText = true;
     } else if (ch === '\t' || ch === '\n' || ch === ' ') {
+      if (ch === '\t' && (code & FORMAT.underline) !== 0) underlinedTabs += 1;
       out += ' ';
     } else if (ch === '\u2011') {
       out += '-';
@@ -294,7 +313,7 @@ function visibleParaText(para: Para): { text: string; symbols: string[] } {
     }
     i++;
   }
-  return { text: out, symbols };
+  return { text: out, symbols, underlinedTabs };
 }
 
 interface NotePrSpec {
@@ -389,17 +408,44 @@ function isRunHidden(rEl: XmlElement): boolean {
   return val !== '0' && val !== 'false' && val !== 'off';
 }
 
-/** Extract visible text from a header/footer XML part, omitting PAGE/NUMPAGES/SECTIONPAGES cached results. */
-function hfVisibleTextWithoutPageFields(root: XmlElement): string {
+/** Extract visible text from a header/footer XML part, omitting PAGE/NUMPAGES/SECTIONPAGES cached results and off-paper anchors. */
+function hfVisibleTextWithoutPageFields(root: XmlElement, pageWidthPt?: number, marginLeftPt = 72, marginRightPt = 72): string {
   const out: string[] = [];
   const stack: { inResult: boolean; instr: string; skipResult: boolean }[] = [];
   const isPageField = (instr: string): boolean => {
     const kw = instr.trim().split(/\s+/)[0]?.toUpperCase() ?? '';
     return kw === 'PAGE' || kw === 'NUMPAGES' || kw === 'SECTIONPAGES';
   };
+  const isOffPaperAnchor = (el: XmlElement): boolean => {
+    if (pageWidthPt === undefined) return false;
+    if (!el.ns.includes('wordprocessingDrawing') || el.name !== 'anchor') return false;
+    const posH = el.children.find((c) => c.ns.includes('wordprocessingDrawing') && c.name === 'positionH');
+    if (!posH) return false;
+    const align = posH.children.find((c) => c.ns.includes('wordprocessingDrawing') && c.name === 'align');
+    if (align) return false;
+    const offEl = posH.children.find((c) => c.ns.includes('wordprocessingDrawing') && c.name === 'posOffset');
+    if (!offEl) return false;
+    const emu = Number(offEl.text.trim());
+    if (!Number.isFinite(emu)) return false;
+    const offPt = emu / 12700;
+    const rel = [...posH.attributes].find(([k]) => k === 'relativeFrom' || k.endsWith('|relativeFrom'))?.[1] ?? 'column';
+    const effX =
+      rel === 'page'
+        ? offPt
+        : rel === 'rightMargin'
+          ? pageWidthPt - marginRightPt + offPt
+          : marginLeftPt + offPt;
+    if (effX >= pageWidthPt) return true;
+    const ext = el.children.find((c) => c.ns.includes('wordprocessingDrawing') && c.name === 'extent');
+    const cxRaw = ext ? [...ext.attributes].find(([k]) => k === 'cx' || k.endsWith('|cx'))?.[1] : undefined;
+    const cx = cxRaw !== undefined ? Number(cxRaw) : NaN;
+    if (Number.isFinite(cx) && cx > 0 && effX + cx / 12700 <= 0) return true;
+    return false;
+  };
   const walk = (el: XmlElement): void => {
     if (el.ns === W && ['rPr', 'pPr', 'tblPr', 'trPr', 'tcPr', 'bookmarkStart', 'bookmarkEnd'].includes(el.name)) return;
     if (el.ns === V_NS && el.name === 'shapetype') return;
+    if (isOffPaperAnchor(el)) return;
     if (el.ns === MC_NS && el.name === 'AlternateContent') {
       const choice = el.children.find((c) => c.ns === MC_NS && c.name === 'Choice');
       const fallback = el.children.find((c) => c.ns === MC_NS && c.name === 'Fallback');
@@ -550,8 +596,8 @@ function rejoinFragmentBlocks(blocks: ViewerBlockSnapshot[]): MergedBlock[] {
         !joined.hyphenJoined &&
         !/\s$/.test(prevRaw) &&
         !/^\s/.test(blk.text) &&
-        /[\p{L}\p{N}]$/u.test(prevRaw) &&
-        /^[\p{L}\p{N}]/u.test(blk.text)
+        /[\p{L}\p{N}.,'/]$/u.test(prevRaw) &&
+        /^[\p{L}\p{N}.,'/]/u.test(blk.text)
       ) {
         const prevToks = tokenize(prevRaw);
         const tail = prevRaw.match(/\S+$/)?.[0] ?? '';
@@ -769,7 +815,7 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
 
   try {
     const pkg = await DocxPackage.open(input.staticRedline);
-    const reading = readStories(pkg, 'all', 'static');
+    const reading = readStories(pkg, 'all', 'static', undefined, true);
 
     const main = pkg.mainDocumentPart();
     const docXml = pkg.xml(main);
@@ -781,10 +827,12 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     const expBodyWithNums: string[] = [];
     const expBodyWordCount = { count: 0 };
     const textboxParts: string[] = [];
-    const footnoteParts: string[] = [];
-    const endnoteParts: string[] = [];
+    const expectedTextboxGroups: string[][] = [];
+    const footnoteStories: { id: string; text: string }[] = [];
+    const endnoteStories: { id: string; text: string }[] = [];
     const expectedNumbers: string[] = [];
     const expectedSymbols: string[] = [];
+    let expectedUnderlinedTabs = 0;
     const fnStoryCount = { count: 0 };
     const enStoryCount = { count: 0 };
 
@@ -802,27 +850,48 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
           expBodyWithNums.push(...toks);
           expBodyWordCount.count += toks.length;
           expectedSymbols.push(...vis.symbols);
+          expectedUnderlinedTabs += vis.underlinedTabs;
         }
       } else if (story.kind === 'text box' && story.key.startsWith('body')) {
+        let curBox: string[] = [];
+        const flushExpBox = (): void => {
+          if (curBox.length > 0) expectedTextboxGroups.push(curBox);
+          curBox = [];
+        };
         for (const para of story.details) {
+          if (para.text === MARK.textBox) {
+            flushExpBox();
+            continue;
+          }
           const vis = visibleParaText(para);
           textboxParts.push(vis.text);
+          curBox.push(...tokenize(vis.text));
           expectedSymbols.push(...vis.symbols);
+          expectedUnderlinedTabs += vis.underlinedTabs;
         }
+        flushExpBox();
       } else if (story.kind === 'footnote' && story.key.startsWith('footnote/')) {
         fnStoryCount.count += 1;
+        const noteId = story.key.slice('footnote/'.length);
+        const parts: string[] = [];
         for (const para of story.details) {
           const vis = visibleParaText(para);
-          footnoteParts.push(vis.text);
+          parts.push(vis.text);
           expectedSymbols.push(...vis.symbols);
+          expectedUnderlinedTabs += vis.underlinedTabs;
         }
+        footnoteStories.push({ id: noteId, text: parts.join(' ') });
       } else if (story.kind === 'endnote' && story.key.startsWith('endnote/')) {
         enStoryCount.count += 1;
+        const noteId = story.key.slice('endnote/'.length);
+        const parts: string[] = [];
         for (const para of story.details) {
           const vis = visibleParaText(para);
-          endnoteParts.push(vis.text);
+          parts.push(vis.text);
           expectedSymbols.push(...vis.symbols);
+          expectedUnderlinedTabs += vis.underlinedTabs;
         }
+        endnoteStories.push({ id: noteId, text: parts.join(' ') });
       }
     }
 
@@ -850,6 +919,9 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     const fndBodyWithNums: string[] = [];
     const bodySplitRejoins = new Map<number, SplitRejoin>();
     const domTextboxParts: string[] = [];
+    const domTextboxGroupsMap = new Map<string, string[]>();
+    const domTextboxGroups: string[][] = [];
+    let nextDomTbKey = 0;
     const domFootnoteParts: string[] = [];
     const domEndnoteParts: string[] = [];
     const domNumbers: string[] = [];
@@ -888,9 +960,21 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
           fndBodyWithNums.push(...toks);
           break;
         }
-        case 'textbox':
+        case 'textbox': {
           domTextboxParts.push(blk.text);
+          const toks = tokenize(blk.text);
+          if (toks.length > 0) {
+            const key = blk.boxId ?? `__idx_${nextDomTbKey++}`;
+            let grp = domTextboxGroupsMap.get(key);
+            if (!grp) {
+              grp = [];
+              domTextboxGroupsMap.set(key, grp);
+              domTextboxGroups.push(grp);
+            }
+            grp.push(...toks);
+          }
           break;
+        }
         case 'footnote': {
           const pg = domFnPages[fnSeenIdx++] ?? -1;
           domFootnoteParts.push(blk.text);
@@ -938,6 +1022,11 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
     ): CheckFailure | undefined => {
       const expAuto: string[] = [];
       const fndAuto: string[] = [];
+      const byId = new Map<string, { blk: ViewerBlockSnapshot; page: number }>();
+      for (let i = 0; i < domBlocks.length; i++) {
+        const b = domBlocks[i]!;
+        if (b.noteId) byId.set(b.noteId, { blk: b, page: domPages[i] ?? -1 });
+      }
       const baseFmt = basePr.numFmt ?? defaultFmt;
       const baseStart = basePr.numStart ?? 1;
       const baseRestart = basePr.numRestart ?? 'continuous';
@@ -950,8 +1039,9 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
         const fmt = sp.numFmt ?? baseFmt;
         const start = sp.numStart ?? baseStart;
         const restart = sp.numRestart ?? baseRestart;
-        const page = domPages[idx] ?? -1;
-        const blk = domBlocks[idx];
+        const matched = byId.get(ref.id);
+        const page = matched ? matched.page : (domPages[idx] ?? -1);
+        const blk = matched ? matched.blk : domBlocks[idx];
         if (ref.sectionIndex !== prevSec) {
           for (let s = prevSec + 1; s <= ref.sectionIndex; s++) {
             const ssp = secPrs[s] ?? {};
@@ -993,10 +1083,33 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
       return firstSequenceMismatch(expAuto, fndAuto, `${label} numbers`);
     };
 
-    const expFn = tokenize(footnoteParts.join(' '));
-    const fndFn = tokenize(domFootnoteParts.join(' '));
-    const expEn = tokenize(endnoteParts.join(' '));
-    const fndEn = tokenize(domEndnoteParts.join(' '));
+    const compareNoteTexts = (
+      stories: { id: string; text: string }[],
+      domParts: string[],
+      blockById: Map<string, ViewerBlockSnapshot>,
+      label: string,
+    ): CheckFailure | undefined => {
+      if (
+        stories.length > 0 &&
+        stories.length === blockById.size &&
+        stories.every((s) => blockById.has(s.id))
+      ) {
+        for (const s of stories) {
+          const domText = blockById.get(s.id)!.text;
+          const fail = firstSequenceMismatch(tokenize(s.text), tokenize(domText), label);
+          if (fail) return fail;
+        }
+        return undefined;
+      }
+      return firstSequenceMismatch(
+        tokenize(stories.map((s) => s.text).join(' ')),
+        tokenize(domParts.join(' ')),
+        label,
+      );
+    };
+
+    const expFn = tokenize(footnoteStories.map((s) => s.text).join(' '));
+    const expEn = tokenize(endnoteStories.map((s) => s.text).join(' '));
     const expTb = tokenize(textboxParts.join(' '));
     const fndTb = tokenize(domTextboxParts.join(' '));
 
@@ -1004,9 +1117,9 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
       firstSequenceMismatch(expBodyWithNums, fndBodyWithNums, 'main text', bodySplitRejoins) ??
       firstSequenceMismatch(expectedNumbers, domNumbers, 'clause numbers') ??
       resolveNoteLabels(fnRefs.slice(0, fnStoryCount.count), secFnPr, settingsNotePr.fn, 'decimal', domFnPagesMerged, domFnBlocks, 'footnotes', 'footnote') ??
-      firstSequenceMismatch(expFn, fndFn, 'footnotes') ??
+      compareNoteTexts(footnoteStories, domFootnoteParts, fnBlockById, 'footnotes') ??
       resolveNoteLabels(enRefs.slice(0, enStoryCount.count), secEnPr, settingsNotePr.en, 'lowerRoman', domEnPagesMerged, domEnBlocks, 'endnotes', 'endnote') ??
-      firstSequenceMismatch(expEn, fndEn, 'endnotes');
+      compareNoteTexts(endnoteStories, domEndnoteParts, enBlockById, 'endnotes');
 
     if (!failure) {
       if (expectedSymbols.length !== domSymbolCount) {
@@ -1056,13 +1169,59 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
       }
     }
 
-    // Body-anchored text boxes.
+    // Body-anchored text boxes (order-independent across boxes; words within each box stay in order).
     if (!failure && expTb.length > 0) {
-      if (fndTb.length > 0 && fndTb.length === expTb.length) {
-        failure = firstSequenceMismatch(expTb, fndTb, 'text boxes');
+      if (expectedTextboxGroups.length > 0 && domTextboxGroups.length > 0) {
+        const used = new Set<number>();
+        const unmatched: string[][] = [];
+        const arrEq = (a: string[], b: string[]): boolean => a.length === b.length && a.every((v, idx) => v === b[idx]);
+        for (const expBox of expectedTextboxGroups) {
+          const exactIdx = domTextboxGroups.findIndex((db, di) => !used.has(di) && arrEq(db, expBox));
+          if (exactIdx >= 0) {
+            used.add(exactIdx);
+          } else {
+            unmatched.push(expBox);
+          }
+        }
+        if (unmatched.length > 0) {
+          // Fall back to token-bag check against remaining textbox/body pool when a grouped box combines multiple shapes.
+          const pool = new Map<string, number>();
+          for (let di = 0; di < domTextboxGroups.length; di++) {
+            if (used.has(di)) continue;
+            for (const t of domTextboxGroups[di]!) pool.set(t, (pool.get(t) ?? 0) + 1);
+          }
+          for (const t of fndBodyWithNums) {
+            if (!t.startsWith(NUM_SENTINEL_PREFIX)) pool.set(t, (pool.get(t) ?? 0) + 1);
+          }
+          const missing: string[] = [];
+          for (const expBox of unmatched) {
+            for (const t of expBox) {
+              const left = pool.get(t) ?? 0;
+              if (left > 0) pool.set(t, left - 1);
+              else missing.push(t);
+            }
+          }
+          if (missing.length > 0) {
+            failure = {
+              message: 'Text box words on screen do not match the Word file.',
+              where: 'text boxes',
+              expected: unmatched[0]!.slice(0, 8).join(' '),
+              found: missing.slice(0, 8).join(' '),
+            };
+          }
+        }
       } else {
-        const renderedPool = new Set<string>([...fndTb, ...fndBodyWithNums.filter((t) => !t.startsWith(NUM_SENTINEL_PREFIX))]);
-        const missing = expTb.filter((t) => !renderedPool.has(t));
+        const renderedPool = new Map<string, number>();
+        for (const t of fndTb) renderedPool.set(t, (renderedPool.get(t) ?? 0) + 1);
+        for (const t of fndBodyWithNums) {
+          if (!t.startsWith(NUM_SENTINEL_PREFIX)) renderedPool.set(t, (renderedPool.get(t) ?? 0) + 1);
+        }
+        const missing: string[] = [];
+        for (const t of expTb) {
+          const left = renderedPool.get(t) ?? 0;
+          if (left > 0) renderedPool.set(t, left - 1);
+          else missing.push(t);
+        }
         if (missing.length > 0) {
           failure = {
             message: 'Text box words on screen do not match the Word file.',
@@ -1070,6 +1229,35 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
             expected: expTb.slice(0, 8).join(' '),
             found: missing.slice(0, 8).join(' '),
           };
+        }
+      }
+    }
+
+    // Item 1: underlined tabs must render with a visible bottom line.
+    if (!failure && expectedUnderlinedTabs > 0 && input.pages.some((p) => p.underlinedTabs !== undefined)) {
+      const domUnderlinedTabs = input.pages.reduce((sum, p) => sum + (p.underlinedTabs ?? 0), 0);
+      if (domUnderlinedTabs < expectedUnderlinedTabs) {
+        failure = {
+          message: 'Underlined tabs did not render with a visible line.',
+          where: 'underlined tabs',
+          expected: `${expectedUnderlinedTabs} underlined tab${expectedUnderlinedTabs === 1 ? '' : 's'}`,
+          found: `${domUnderlinedTabs} underlined tab${domUnderlinedTabs === 1 ? '' : 's'}`,
+        };
+      }
+    }
+
+    // Item 2: fail if any visible text falls outside the page boundary.
+    if (!failure) {
+      for (const page of input.pages) {
+        const first = page.offPageTexts?.[0];
+        if (first) {
+          failure = {
+            message: `Text falls outside the page boundary on page ${page.page}.`,
+            where: `page ${page.page} (${first.side})`,
+            expected: 'inside page bounds',
+            found: first.text,
+          };
+          break;
         }
       }
     }
@@ -1105,13 +1293,28 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
       }
 
       type HfSlots = { default?: string; first?: string; even?: string };
-      const sectionStates: { titlePg: boolean; header: HfSlots; footer: HfSlots }[] = [];
+      const sectionStates: {
+        titlePg: boolean;
+        header: HfSlots;
+        footer: HfSlots;
+        pageWidthPt: number;
+        marginLeftPt: number;
+        marginRightPt: number;
+      }[] = [];
       const curHeader: HfSlots = {};
       const curFooter: HfSlots = {};
       for (const s of sectEls) {
         const titlePgEl = child(s, W, 'titlePg');
         const tpVal = titlePgEl ? (attribute(titlePgEl, W, 'val') ?? '1') : '0';
         const titlePg = titlePgEl !== undefined && tpVal !== '0' && tpVal !== 'false';
+        const pgSz = child(s, W, 'pgSz');
+        const pgW = pgSz ? Number(attribute(pgSz, W, 'w')) : NaN;
+        const pageWidthPt = Number.isFinite(pgW) && pgW > 0 ? pgW / 20 : 612;
+        const pgMar = child(s, W, 'pgMar');
+        const mL = pgMar ? Number(attribute(pgMar, W, 'left')) : NaN;
+        const mR = pgMar ? Number(attribute(pgMar, W, 'right')) : NaN;
+        const marginLeftPt = Number.isFinite(mL) ? mL / 20 : 72;
+        const marginRightPt = Number.isFinite(mR) ? mR / 20 : 72;
         for (const ref of s.children) {
           if (!is(ref, W, 'headerReference') && !is(ref, W, 'footerReference')) continue;
           const ty = attribute(ref, W, 'type') ?? 'default';
@@ -1122,16 +1325,20 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
           if (ref.name === 'headerReference') curHeader[ty] = target;
           else curFooter[ty] = target;
         }
-        sectionStates.push({ titlePg, header: { ...curHeader }, footer: { ...curFooter } });
+        sectionStates.push({ titlePg, header: { ...curHeader }, footer: { ...curFooter }, pageWidthPt, marginLeftPt, marginRightPt });
       }
 
       const tokenCache = new Map<string, string[]>();
-      const partTokens = (partName: string | undefined): string[] => {
+      const partTokens = (
+        partName: string | undefined,
+        sec: { pageWidthPt: number; marginLeftPt: number; marginRightPt: number },
+      ): string[] => {
         if (!partName || !pkg.has(partName)) return [];
-        let cached = tokenCache.get(partName);
+        const key = `${partName}@${Math.round(sec.pageWidthPt)}:${Math.round(sec.marginLeftPt)}:${Math.round(sec.marginRightPt)}`;
+        let cached = tokenCache.get(key);
         if (!cached) {
-          cached = tokenize(hfVisibleTextWithoutPageFields(pkg.xml(partName)));
-          tokenCache.set(partName, cached);
+          cached = tokenize(hfVisibleTextWithoutPageFields(pkg.xml(partName), sec.pageWidthPt, sec.marginLeftPt, sec.marginRightPt));
+          tokenCache.set(key, cached);
         }
         return cached;
       };
@@ -1166,7 +1373,7 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
           for (const kind of ['header', 'footer'] as const) {
             const slots = kind === 'header' ? sec.header : sec.footer;
             const slot: keyof HfSlots = isFirst && sec.titlePg ? 'first' : evenAndOdd && isEven ? 'even' : 'default';
-            const expected = partTokens(slots[slot]);
+            const expected = partTokens(slots[slot], sec);
             const found = tokenize(page.blocks.filter((b) => b.kind === kind).map((b) => b.text).join(' '));
             const { missing, extra } = diffBags(expected, found);
             if (missing.length > 0 || extra.length > 0) {
@@ -1199,7 +1406,7 @@ export async function checkViewerPages(input: ViewerCheckInput): Promise<CheckRe
           }
         }
         for (const [kind, part] of required) {
-          const toks = partTokens(part);
+          const toks = partTokens(part, lastSec);
           const pool = kind === 'header' ? domHeaderTokens : domFooterTokens;
           const missing = toks.filter((t) => !pool.has(t));
           if (missing.length > 0 && toks.length > 0) {

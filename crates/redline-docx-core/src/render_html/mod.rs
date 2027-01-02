@@ -401,11 +401,12 @@ fn render_paragraph(
         (None, None)
     };
 
+    // Word still advances list counters on vanished numbered paragraphs (and Checker mirrors this).
+    let marker = numbering.next_marker(eff_num_id.as_deref(), eff_ilvl);
+
     if is_para_fully_vanished(ctx.styles, p, &base_run, &mark_rs) && !pctx.is_section_mark {
         return;
     }
-
-    let marker = numbering.next_marker(eff_num_id.as_deref(), eff_ilvl);
 
     // Item 8 precedence:
     // - Direct numbering: style -> list level -> direct pPr
@@ -564,9 +565,13 @@ fn render_paragraph(
 
         let emit_p = !seg.html.is_empty() || has_marker || is_sec_seg || is_col_break || seg.hoisted.is_empty();
         if emit_p {
-            out.push_str(r#"<p dir=""#);
+            let p_tag = if ctx.in_textbox_anchor { "span" } else { "p" };
+            out.push_str(&format!(r#"<{p_tag} dir=""#));
             out.push_str(if ps.bidi == Some(true) { "rtl" } else { "ltr" });
             out.push('"');
+            if ctx.in_textbox_anchor {
+                out.push_str(r#" data-docx-textbox-paragraph="true" style="display: block;""#);
+            }
             if let Some(scope) = &ctx.anchor_scope {
                 ctx.next_anchor_id += 1;
                 out.push_str(&format!(r#" data-source-anchor-id="p:{scope}:{}""#, ctx.next_anchor_id));
@@ -649,7 +654,7 @@ fn render_paragraph(
             } else {
                 out.push_str(&seg.html);
             }
-            out.push_str("</p>");
+            out.push_str(&format!("</{p_tag}>"));
         }
 
         for block in seg.hoisted {
@@ -792,8 +797,16 @@ fn emit_cell_children(
 struct HfTarget<'a> {
     part_path: &'a str,
     content_width_pt: f64,
+    content_height_pt: f64,
+    page_width_pt: f64,
+    page_height_pt: f64,
     margin_left_pt: f64,
+    margin_right_pt: f64,
     margin_top_pt: f64,
+    margin_bottom_pt: f64,
+    header_dist_pt: f64,
+    footer_dist_pt: f64,
+    hf_kind: &'static str,
     notes: NoteDisplayMaps<'a>,
     default_tab_stop_pt: f64,
     section_idx: usize,
@@ -823,9 +836,17 @@ fn emit_hf_part(
         render_isolated_block,
     );
     ctx.default_tab_stop_pt = target.default_tab_stop_pt;
+    ctx.content_height_pt = target.content_height_pt;
+    ctx.page_width_pt = target.page_width_pt;
+    ctx.page_height_pt = target.page_height_pt;
     ctx.margin_left_pt = target.margin_left_pt;
+    ctx.margin_right_pt = target.margin_right_pt;
     ctx.margin_top_pt = target.margin_top_pt;
+    ctx.margin_bottom_pt = target.margin_bottom_pt;
+    ctx.header_dist_pt = target.header_dist_pt;
+    ctx.footer_dist_pt = target.footer_dist_pt;
     ctx.in_hf = true;
+    ctx.hf_kind = Some(target.hf_kind);
     out.push_str(&format!(
         r#"<div data-section="{}" data-hf-type="{}">"#,
         target.section_idx, target.hf_type
@@ -960,8 +981,9 @@ fn assign_section_note_labels(
 
     let mut counter: i64 = doc_pr.num_start.unwrap_or(1);
     for (idx, sec) in sections.iter().enumerate() {
-        let (eff_fmt, eff_start, eff_restart) = get_sec_pr(&sec.geom).resolve(doc_pr, default_fmt);
-        if idx == 0 || eff_restart == "eachSect" || eff_restart == "eachPage" {
+        let sec_pr = get_sec_pr(&sec.geom);
+        let (eff_fmt, eff_start, eff_restart) = sec_pr.resolve(doc_pr, default_fmt);
+        if idx == 0 || eff_restart == "eachSect" || eff_restart == "eachPage" || sec_pr.num_start.is_some() {
             counter = eff_start;
         }
         let mut refs = Vec::new();
@@ -1111,8 +1133,16 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
                     HfTarget {
                         part_path: path,
                         content_width_pt: cw,
+                        content_height_pt: sec.geom.content_height_pt(),
+                        page_width_pt: sec.geom.page_width_pt,
+                        page_height_pt: sec.geom.page_height_pt,
                         margin_left_pt: sec.geom.margin_left_pt,
-                        margin_top_pt: sec.geom.header_dist_pt,
+                        margin_right_pt: sec.geom.margin_right_pt,
+                        margin_top_pt: sec.geom.margin_top_pt,
+                        margin_bottom_pt: sec.geom.margin_bottom_pt,
+                        header_dist_pt: sec.geom.header_dist_pt,
+                        footer_dist_pt: sec.geom.footer_dist_pt,
+                        hf_kind: if slot.starts_with("footer") { "footer" } else { "header" },
                         notes,
                         default_tab_stop_pt,
                         section_idx: idx,
@@ -1209,8 +1239,15 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
             render_isolated_block,
         );
         ctx.default_tab_stop_pt = default_tab_stop_pt;
+        ctx.content_height_pt = sec.geom.content_height_pt();
+        ctx.page_width_pt = sec.geom.page_width_pt;
+        ctx.page_height_pt = sec.geom.page_height_pt;
         ctx.margin_left_pt = sec.geom.margin_left_pt;
+        ctx.margin_right_pt = sec.geom.margin_right_pt;
         ctx.margin_top_pt = sec.geom.margin_top_pt;
+        ctx.margin_bottom_pt = sec.geom.margin_bottom_pt;
+        ctx.header_dist_pt = sec.geom.header_dist_pt;
+        ctx.footer_dist_pt = sec.geom.footer_dist_pt;
         ctx.is_multi_column = sec.geom.cols.is_some_and(|n| n > 1);
         ctx.anchor_scope = Some(format!("body-s{idx}"));
         render_block_list(
@@ -1300,7 +1337,7 @@ pub fn render_docx_to_html_bytes(bytes: &[u8]) -> Result<String, String> {
     html.push_str("</style></head><body data-docx-compatibility-mode=\"");
     esc_attr(&compat_mode, &mut html);
     html.push_str(&format!(
-        r#""><div id="pagination-staging" class="page-staging" data-docx-compatibility-mode="{}" data-docx-default-tab="{}">"#,
+        r#""><div id="pagination-staging" class="page-staging" data-docx-renderer="rust" data-docx-compatibility-mode="{}" data-docx-default-tab="{}">"#,
         {
             let mut e = String::new();
             esc_attr(&compat_mode, &mut e);

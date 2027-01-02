@@ -851,6 +851,7 @@ pub struct TableStyleDef {
     pub borders: Borders,
     pub cell_margins: CellMargins,
     pub tbl_ind_pt: Option<f64>,
+    pub tbl_layout: Option<String>,
     pub bg_color: Option<String>,
     pub first_row_bg: Option<String>,
     pub first_row_rpr: Option<XmlElement>,
@@ -933,6 +934,11 @@ impl RenderStyles {
                         if let Some(pt) = ind.get_w_attr("w").and_then(parse_twips_pt) {
                             tbl_style.tbl_ind_pt = Some(pt);
                         }
+                    }
+                }
+                if let Some(lay) = tp.first_child("tblLayout") {
+                    if let Some(ty) = lay.get_w_attr("type") {
+                        tbl_style.tbl_layout = Some(ty.to_string());
                     }
                 }
             }
@@ -1207,6 +1213,9 @@ impl RenderStyles {
             }
             if ts.tbl_ind_pt.is_some() {
                 out.tbl_ind_pt = ts.tbl_ind_pt;
+            }
+            if ts.tbl_layout.is_some() {
+                out.tbl_layout = ts.tbl_layout.clone();
             }
             if ts.bg_color.is_some() {
                 out.bg_color = ts.bg_color.clone();

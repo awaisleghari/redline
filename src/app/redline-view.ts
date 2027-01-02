@@ -539,7 +539,7 @@ function resolveTabsInContainer(container: HTMLElement, defaultTabPx: number, sc
         tabEl.setAttribute('data-docx-tab-pos', (stopX / pxPerPt).toFixed(2));
         if (leader && leader !== 'none') tabEl.setAttribute('data-docx-tab-leader', leader);
         else tabEl.removeAttribute('data-docx-tab-leader');
-        tabEl.style.borderBottom = leaderBorder(leader);
+        tabEl.style.borderBottom = leaderBorder(leader) || tabEl.dataset.docxTabUnderlineStyle || '';
       }
 
       let gapPx: number;
@@ -667,7 +667,7 @@ export interface PagesView {
 }
 
 /** The parts of a page that run from page to page. */
-const RUNNING = '.page-header, .page-footer';
+const RUNNING = '.page-header, .page-footer, [data-docx-anchor-origin="header"], [data-docx-anchor-origin="footer"]';
 
 /**
  * What a page's header and footer show as changed: for each that holds a mark, its wording (numbers apart, since a
@@ -679,7 +679,8 @@ function runningChanges(box: HTMLElement): string[] {
     const marks = Array.from(part.querySelectorAll<HTMLElement>(`:is(${MARKS}):not([data-legend])`));
     if (marks.length === 0) return [];
     const marked = marks.map((mark) => `${Array.from(mark.classList).filter((name) => name.startsWith('rl-')).sort().join('.')}:${mark.textContent ?? ''}`);
-    return [`${part.classList.contains('page-footer') ? 'footer' : 'header'}|${(part.textContent ?? '').replace(/\d+/g, '#')}|${marked.join('|')}`];
+    const isFooter = part.classList.contains('page-footer') || part.getAttribute('data-docx-anchor-origin') === 'footer';
+    return [`${isFooter ? 'footer' : 'header'}|${(part.textContent ?? '').replace(/\d+/g, '#')}|${marked.join('|')}`];
   });
 }
 
@@ -754,14 +755,44 @@ export async function layOut(host: HTMLElement, model: RedlineModel): Promise<Pa
     const fmt = sec.dataset.fnFmt || 'decimal';
     fnRestartEachPage.set(idx, { start, fmt });
   }
+  const isRustRenderer = staging.dataset.docxRenderer === 'rust';
+  container.dataset.docxRenderer = isRustRenderer ? 'rust' : 'docxodus';
   container.dataset.docxDefaultTab = staging.dataset.docxDefaultTab ?? '36';
-  resolveBrowserTabs(staging);
-  staging.querySelectorAll('tr').forEach((tr, i) => tr.setAttribute('data-rl-row', String(i + 1)));
+  if (isRustRenderer) resolveBrowserTabs(staging);
+  staging.querySelectorAll('tr').forEach((tr, i) => {
+    tr.setAttribute('data-rl-row', String(i + 1));
+    let col = 0;
+    for (const cell of Array.from(tr.children)) {
+      if (cell.localName === 'td' || cell.localName === 'th') {
+        cell.setAttribute('data-rl-col', String(col));
+        const cs = Number(cell.getAttribute('colspan')) || 1;
+        col += Math.max(1, cs);
+      }
+    }
+  });
   new PaginationEngine(staging, container, { showPageNumbers: false, fragmentParagraphs: true, alignBaselinesToWord: true, commentColumnPlacement: 'outside' }).paginate();
   // The pages now hold everything; what they were made from is no longer needed.
   staging.remove();
 
   const boxes = pageBoxes(root);
+  if (isRustRenderer) {
+    for (const box of boxes) {
+      if (typeof box.getBoundingClientRect !== 'function') break;
+      const boxRect = box.getBoundingClientRect();
+      if (boxRect.height <= 1 || boxRect.width <= 1) continue;
+      const scale = box.offsetWidth > 0 ? boxRect.width / box.offsetWidth : 1;
+      for (const anc of Array.from(box.querySelectorAll<HTMLElement>(':scope > [data-docx-drawing-anchor="true"]'))) {
+        const vRel = anc.dataset.docxAnchorVRelative;
+        if (vRel !== 'paragraph' && vRel !== 'line') continue;
+        const ancRect = anc.getBoundingClientRect();
+        if (ancRect.bottom > boxRect.bottom + 2 && ancRect.height < boxRect.height) {
+          const shiftPx = (ancRect.bottom - boxRect.bottom) / scale;
+          const curTopPx = parseFloat(anc.style.top) || (ancRect.top - boxRect.top) / scale;
+          anc.style.top = `${Math.max(0, curTopPx - shiftPx).toFixed(2)}px`;
+        }
+      }
+    }
+  }
   if (fnRestartEachPage.size > 0) {
     for (const box of boxes) {
       const cfg = fnRestartEachPage.get(box.dataset.sectionIndex ?? '');
@@ -843,15 +874,17 @@ export function fit(host: HTMLElement, userZoom = 1): void {
   const zoom = Math.max(0.4, Math.min(2.5, base * userZoom));
   host.style.setProperty('--rl-zoom', zoom.toFixed(4));
   const container = root.querySelector<HTMLElement>('#pagination-container');
-  const defaultTabPt = Number(container?.dataset.docxDefaultTab) || 36;
-  const defaultTabPx = defaultTabPt * (96 / 72);
-  for (const box of boxes) {
-    if (box.hidden) continue;
-    const natW = naturalWidth(box, zoom);
-    const rectW = box.getBoundingClientRect().width;
-    if (rectW <= 1) continue;
-    const scale = natW > 0 ? rectW / natW : zoom;
-    resolveTabsInContainer(box, defaultTabPx, scale);
+  if (container?.dataset.docxRenderer === 'rust') {
+    const defaultTabPt = Number(container.dataset.docxDefaultTab) || 36;
+    const defaultTabPx = defaultTabPt * (96 / 72);
+    for (const box of boxes) {
+      if (box.hidden) continue;
+      const natW = naturalWidth(box, zoom);
+      const rectW = box.getBoundingClientRect().width;
+      if (rectW <= 1) continue;
+      const scale = natW > 0 ? rectW / natW : zoom;
+      resolveTabsInContainer(box, defaultTabPx, scale);
+    }
   }
 }
 
@@ -912,6 +945,12 @@ export interface ViewerBlockSnap {
   customMark?: boolean;
   sourceAnchor?: string;
   fragmentIndex?: number;
+  boxId?: string;
+}
+
+export interface ViewerOffPageText {
+  text: string;
+  side: 'top' | 'bottom' | 'left' | 'right';
 }
 
 export interface ViewerPageSnap {
@@ -921,6 +960,8 @@ export interface ViewerPageSnap {
   pageInSection?: number;
   displayedPageNumber?: string;
   isSectionFiller?: boolean;
+  underlinedTabs?: number;
+  offPageTexts?: ViewerOffPageText[];
 }
 
 const SKIP_INLINE_SELECTOR =
@@ -946,7 +987,7 @@ function cleanBlockText(el: Element): string {
       out.push(' ');
       return;
     }
-    const isBlock = child !== el && BLOCK_SEP_TAGS.has(child.localName);
+    const isBlock = child !== el && (BLOCK_SEP_TAGS.has(child.localName) || child.hasAttribute('data-docx-textbox-paragraph'));
     if (isBlock) out.push(' ');
     for (let c = child.firstChild; c; c = c.nextSibling) walk(c);
     if (isBlock) out.push(' ');
@@ -990,19 +1031,112 @@ function attachFragmentMeta(snap: ViewerBlockSnap, el: Element): void {
   }
 }
 
+function collectTextboxParas(tb: Element): Element[] {
+  const all = Array.from(tb.querySelectorAll('[data-docx-textbox-paragraph="true"], p, li, td, th'));
+  return all.filter((el) => {
+    let p = el.parentElement;
+    while (p && p !== tb) {
+      if (p.matches('[data-docx-textbox-paragraph="true"], p, li, td, th')) return false;
+      p = p.parentElement;
+    }
+    return true;
+  });
+}
+
+function measureOffPageTexts(box: HTMLElement): ViewerOffPageText[] {
+  if (typeof box.getBoundingClientRect !== 'function' || typeof document === 'undefined') return [];
+  const pageRect = box.getBoundingClientRect();
+  if (pageRect.width < 10 || pageRect.height < 10) return [];
+  const tol = 4;
+  const out: ViewerOffPageText[] = [];
+  const containers = Array.from(
+    box.querySelectorAll<HTMLElement>(
+      ':scope > .page-header, :scope > .page-footer, :scope > .page-content, :scope > .page-footnotes, :scope > [data-docx-drawing-anchor="true"]',
+    ),
+  );
+  const range = document.createRange();
+  for (const container of containers) {
+    if (out.length >= 5) break;
+    const cRect = container.getBoundingClientRect();
+    if (cRect.width === 0 && cRect.height === 0) continue;
+    if (
+      cRect.left >= pageRect.left - tol &&
+      cRect.right <= pageRect.right + tol &&
+      cRect.top >= pageRect.top - tol &&
+      cRect.bottom <= pageRect.bottom + tol
+    ) {
+      continue;
+    }
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node && out.length < 5; node = walker.nextNode()) {
+      const txt = node.nodeValue?.trim() ?? '';
+      if (!txt) continue;
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (parent.closest('[data-docx-repeated-header-row="true"], [data-footnote-separator], [hidden]')) continue;
+      const pRect = parent.getBoundingClientRect();
+      if (pRect.width === 0 && pRect.height === 0) continue;
+      if (
+        pRect.left >= pageRect.left - tol &&
+        pRect.right <= pageRect.right + tol &&
+        pRect.top >= pageRect.top - tol &&
+        pRect.bottom <= pageRect.bottom + tol
+      ) {
+        continue;
+      }
+      const cs = getComputedStyle(parent);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+      range.selectNodeContents(node);
+      const inFixedTable = !!parent.closest('table[data-docx-fixed-width="true"]');
+      for (const r of Array.from(range.getClientRects())) {
+        if (r.width <= 0.5 || r.height <= 0.5) continue;
+        let side: ViewerOffPageText['side'] | undefined;
+        if (r.bottom > pageRect.bottom + tol) side = 'bottom';
+        else if (r.top < pageRect.top - tol) side = 'top';
+        else if (r.left < pageRect.left - tol) side = 'left';
+        else if (!inFixedTable && r.right > pageRect.right + tol) side = 'right';
+        if (side) {
+          out.push({ text: txt.slice(0, 40), side });
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Extract an ordered text & automatic clause-number snapshot from laid-out `.page-box` elements
  * for the independent Checker (`src/checker/viewer-check.ts`).
  */
 export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
   const boxes = Array.from(root.querySelectorAll<HTMLElement>('.page-container > .page-box'));
-  let openRow: { id: string; targetBlocks: ViewerBlockSnap[]; cells: ViewerBlockSnap[][] } | null = null;
-  const flushOpenRow = (): void => {
-    if (!openRow) return;
-    for (const cellBlocks of openRow.cells) {
-      for (const blk of cellBlocks) openRow.targetBlocks.push(blk);
+  interface OpenRow {
+    id: string;
+    targetBlocks: ViewerBlockSnap[];
+    cells: Map<number, ViewerBlockSnap[]>;
+    childScopes: Set<string>;
+  }
+  const openRowByScope = new Map<string, OpenRow>();
+  let nextBoxSeq = 1;
+  const flushScope = (scope: string | null): void => {
+    if (!scope) return;
+    const row = openRowByScope.get(scope);
+    if (!row) return;
+    openRowByScope.delete(scope);
+    const cols = [...row.cells.keys()].sort((a, b) => a - b);
+    for (const col of cols) {
+      const childScope = `${row.id}:${col}`;
+      if (row.childScopes.has(childScope)) {
+        flushScope(childScope);
+        row.childScopes.delete(childScope);
+      }
+      for (const blk of row.cells.get(col)!) row.targetBlocks.push(blk);
     }
-    openRow = null;
+    for (const childScope of row.childScopes) {
+      flushScope(childScope);
+    }
+    row.childScopes.clear();
   };
 
   const pages = boxes.map((box, index) => {
@@ -1020,6 +1154,7 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
       noteNumber?: string,
       customMark?: boolean,
       noteId?: string,
+      boxId?: string,
     ): void => {
       if (el.closest('[data-docx-repeated-header-row="true"], [data-footnote-separator]')) return;
       const listMarker = kind === 'body' ? listMarkerText(el) : undefined;
@@ -1035,33 +1170,39 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
         if (noteNumber) snap.noteNumber = noteNumber;
         if (noteId) snap.noteId = noteId;
         if (customMark) snap.customMark = true;
+        if (boxId) snap.boxId = boxId;
         attachFragmentMeta(snap, el);
         target.push(snap);
       }
     };
 
-    for (const header of Array.from(box.querySelectorAll(':scope > .page-header'))) {
+    const pushTextbox = (tb: Element, target: ViewerBlockSnap[]): void => {
+      const boxId = `tb:${nextBoxSeq++}`;
+      for (const p of collectTextboxParas(tb)) pushEl(p, 'textbox', target, undefined, undefined, undefined, boxId);
+    };
+
+    for (const header of Array.from(box.querySelectorAll(':scope > .page-header, :scope > [data-docx-anchor-origin="header"]'))) {
       const text = cleanBlockText(header);
       if (text.trim()) blocks.push({ kind: 'header', text });
     }
 
     const content = box.querySelector(':scope > .page-content');
     if (content) {
-      const walkContent = (parent: Element, target: ViewerBlockSnap[], inCell: boolean): void => {
+      const walkContent = (parent: Element, target: ViewerBlockSnap[], scope: string | null): void => {
         for (let c = parent.firstElementChild; c; c = c.nextElementSibling) {
           if (c.matches('[data-docx-repeated-header-row="true"], [data-footnote-separator], .page-break, [data-page-break="true"]')) continue;
           if (c.matches('[data-docx-math="true"]')) {
-            if (!inCell) flushOpenRow();
+            flushScope(scope);
             pushEl(c, 'body', target);
             continue;
           }
           if (c.matches('[data-docx-textbox]')) {
-            if (!inCell) flushOpenRow();
-            for (const p of Array.from(c.querySelectorAll('p, li, td, th'))) pushEl(p, 'textbox', target);
+            flushScope(scope);
+            pushTextbox(c, target);
             continue;
           }
           if (c.matches('section.endnotes, [data-pagination-safe-endnote="true"]')) {
-            if (!inCell) flushOpenRow();
+            flushScope(scope);
             if (c.localName === 'p') {
               const isCustom = c.getAttribute('data-custom-mark') === 'true';
               const enEl = c.querySelector('.endnote-number');
@@ -1085,7 +1226,7 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
             continue;
           }
           if (c.matches('p, h1, h2, h3, h4, h5, h6')) {
-            if (!inCell) flushOpenRow();
+            flushScope(scope);
             // Check inline textboxes nested inside a paragraph separately.
             const nestedBoxes = Array.from(c.querySelectorAll('[data-docx-textbox]'));
             if (nestedBoxes.length === 0) {
@@ -1120,9 +1261,7 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
                 attachFragmentMeta(snap, c);
                 target.push(snap);
               }
-              for (const tb of nestedBoxes) {
-                for (const tp of Array.from(tb.querySelectorAll('p, li, td, th'))) pushEl(tp, 'textbox', target);
-              }
+              for (const tb of nestedBoxes) pushTextbox(tb, target);
             }
             continue;
           }
@@ -1131,30 +1270,44 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
               if (row.closest('table') !== c) continue;
               if (row.matches('[data-docx-repeated-header-row="true"]')) continue;
               const cells = Array.from(row.children).filter((cell) => cell.localName === 'td' || cell.localName === 'th');
-              if (inCell) {
-                for (const cell of cells) walkContent(cell, target, true);
-                continue;
-              }
               const rowId = row.getAttribute('data-rl-row');
-              if (rowId && openRow && openRow.id === rowId && openRow.cells.length === cells.length) {
-                cells.forEach((cell, ci) => walkContent(cell, openRow!.cells[ci]!, true));
-              } else {
-                flushOpenRow();
-                if (rowId) {
-                  const rowState = { id: rowId, targetBlocks: target, cells: cells.map(() => [] as ViewerBlockSnap[]) };
-                  openRow = rowState;
-                  cells.forEach((cell, ci) => walkContent(cell, rowState.cells[ci]!, true));
-                } else {
-                  for (const cell of cells) walkContent(cell, target, true);
+              if (scope && rowId) {
+                let openRow = openRowByScope.get(scope);
+                if (!openRow || openRow.id !== rowId) {
+                  flushScope(scope);
+                  openRow = { id: rowId, targetBlocks: target, cells: new Map<number, ViewerBlockSnap[]>(), childScopes: new Set<string>() };
+                  openRowByScope.set(scope, openRow);
                 }
+                cells.forEach((cell, ci) => {
+                  const rawCol = cell.getAttribute('data-rl-col');
+                  const colKey = rawCol !== null && rawCol !== '' ? Number(rawCol) : ci;
+                  let bucket = openRow!.cells.get(colKey);
+                  if (!bucket) {
+                    bucket = [];
+                    openRow!.cells.set(colKey, bucket);
+                  }
+                  const childScope = `${openRow!.id}:${colKey}`;
+                  openRow!.childScopes.add(childScope);
+                  walkContent(cell, bucket, childScope);
+                });
+              } else {
+                flushScope(scope);
+                for (const cell of cells) walkContent(cell, target, null);
               }
             }
             continue;
           }
-          walkContent(c, target, inCell);
+          walkContent(c, target, scope);
         }
       };
-      walkContent(content, blocks, false);
+      walkContent(content, blocks, 'root');
+    }
+
+    // Walk promoted body drawing anchors (textboxes lifted directly onto pageBox by PaginationEngine).
+    for (const anchor of Array.from(box.querySelectorAll(':scope > [data-docx-drawing-anchor="true"]:not([data-docx-anchor-origin])'))) {
+      for (const tb of Array.from(anchor.querySelectorAll('[data-docx-textbox]'))) {
+        pushTextbox(tb, blocks);
+      }
     }
 
     for (const fnItem of Array.from(box.querySelectorAll(':scope > .page-footnotes .footnote-item'))) {
@@ -1177,12 +1330,30 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
       }
     }
 
-    for (const footer of Array.from(box.querySelectorAll(':scope > .page-footer'))) {
+    for (const footer of Array.from(box.querySelectorAll(':scope > .page-footer, :scope > [data-docx-anchor-origin="footer"]'))) {
       const text = cleanBlockText(footer);
       if (text.trim()) blocks.push({ kind: 'footer', text });
     }
 
-    const pageSnap: ViewerPageSnap = { page, blocks };
+    let underlinedTabs = 0;
+    if (typeof getComputedStyle === 'function') {
+      const isRust = root.querySelector('#pagination-container')?.getAttribute('data-docx-renderer') === 'rust';
+      const uSelector = isRust ? '[data-docx-tab-underline="true"]' : '[data-docx-tab]';
+      for (const uTab of Array.from(box.querySelectorAll<HTMLElement>(uSelector))) {
+        if (uTab.closest('.page-header, .page-footer, [data-docx-anchor-origin="header"], [data-docx-anchor-origin="footer"], [data-docx-repeated-header-row="true"]')) continue;
+        if (typeof uTab.getBoundingClientRect !== 'function') continue;
+        const cs = getComputedStyle(uTab);
+        const hasLine = cs.borderBottomStyle !== 'none' || (!isRust && cs.textDecorationLine.includes('underline'));
+        if (hasLine && uTab.getBoundingClientRect().width >= 2) {
+          underlinedTabs += 1;
+        }
+      }
+    }
+
+    const offPageTexts = measureOffPageTexts(box);
+
+    const pageSnap: ViewerPageSnap = { page, blocks, underlinedTabs };
+    if (offPageTexts.length > 0) pageSnap.offPageTexts = offPageTexts;
     if (sectionIndexRaw !== undefined && sectionIndexRaw !== '') {
       const n = Number(sectionIndexRaw);
       if (Number.isFinite(n)) pageSnap.sectionIndex = n;
@@ -1196,6 +1367,6 @@ export function extractViewerSnapshot(root: ParentNode): ViewerPageSnap[] {
     return pageSnap;
   });
 
-  flushOpenRow();
+  flushScope('root');
   return pages;
 }

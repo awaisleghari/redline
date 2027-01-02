@@ -392,7 +392,7 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     expect(html).toContain('style="height: 36.0pt;"');
   });
 
-  it('suppresses fully-vanished numbered paragraphs without advancing numbering', async () => {
+  it('suppresses fully-vanished numbered paragraphs while advancing numbering like Word', async () => {
     const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
       <w:abstractNum w:abstractNumId="1">
         <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
@@ -408,8 +408,8 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     const html = renderHtml(docx);
     expect(html).not.toContain('HiddenItem');
     expect(html).toContain('FirstVisible');
-    expect(html).toMatch(/data-list-marker="true"[^>]*>1\.</);
-    expect(html).not.toMatch(/data-list-marker="true"[^>]*>2\.</);
+    expect(html).toMatch(/data-list-marker="true"[^>]*>2\.</);
+    expect(html).not.toMatch(/data-list-marker="true"[^>]*>1\.</);
   });
 
   it('emits unique data-source-anchor-id attributes on body paragraphs for PaginationEngine fragment tracking', async () => {
@@ -978,9 +978,9 @@ describe('Rust DOCX->HTML viewer renderer', () => {
       `<wps:txbx><w:txbxContent><w:p><w:r><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:t>Have you:</w:t></w:r></w:p></w:txbxContent></wps:txbx>` +
       `<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
     const html = renderHtml(await buildDocx(body));
-    const tbMatch = html.match(/<div[^>]*data-docx-textbox="true"[^>]*class="[^"]*\b(docx-tb\d+)\b[^"]*"/);
-    expect(tbMatch, 'expected styled textbox div').toBeTruthy();
-    const css = html.match(new RegExp(`div\\.${tbMatch![1]!}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    const tbMatch = html.match(/<(?:div|span)[^>]*data-docx-textbox="true"[^>]*class="[^"]*\b(docx-tb\d+)\b[^"]*"/);
+    expect(tbMatch, 'expected styled textbox element').toBeTruthy();
+    const css = html.match(new RegExp(`(?:div|span)\\.${tbMatch![1]!}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
     expect(css).toContain('background-color: #193D64');
     expect(css).toContain('EF4056');
   });
@@ -1064,19 +1064,19 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     expect(html).toContain('Buyer tip text');
   });
 
-  it('Follow-up 15: places wp:anchor floating pictures out of text flow in body and headers', async () => {
+  it('Follow-up 15: places wrapNone wp:anchor floating pictures out of text flow in body and headers', async () => {
     const body =
       `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
       `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>254000</wp:posOffset></wp:positionV>` +
-      `<wp:extent cx="1270000" cy="635000"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="FloatLogo"/>` +
+      `<wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><wp:docPr id="1" name="FloatLogo"/>` +
       `<a:graphic><a:graphicData uri="${PIC}"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="a.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImgBody"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>` +
       `</wp:anchor></w:drawing></w:r><w:r><w:t>BodyText</w:t></w:r></w:p>` +
       `<w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>`;
     const header =
-      `<w:p xmlns:wp="${WP}" xmlns:a="${A}" xmlns:pic="${PIC}"><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<w:p xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}"><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
       `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
-      `<wp:extent cx="1270000" cy="635000"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="2" name="HdrLogo"/>` +
-      `<a:graphic><a:graphicData uri="${PIC}"><pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="b.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImgBody"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>` +
+      `<wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><wp:docPr id="2" name="HdrBox"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>HdrBoxText</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
       `</wp:anchor></w:drawing></w:r><w:r><w:t>HdrText</w:t></w:r></w:p>`;
     const docx = await buildDocx(body, {
       headers: { rH1: header },
@@ -1084,11 +1084,11 @@ describe('Rust DOCX->HTML viewer renderer', () => {
       extraRels: `<Relationship Id="rImgBody" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>`,
     });
     const html = renderHtml(docx);
-    expect(html).toContain('data-docx-floating="true"');
+    expect(html).toContain('data-docx-drawing-anchor="true"');
+    expect(html).toContain('data-docx-anchor-origin="header"');
     expect(html).toContain('position: absolute');
-    expect(html).toContain('height: 0');
-    expect(html).toContain('left: 10.0pt');
-    expect(html).toContain('top: 20.0pt');
+    expect(html).toContain('data-docx-anchor-h-offset="10.0"');
+    expect(html).toContain('data-docx-anchor-v-offset="20.0"');
   });
 
   it('Follow-up 16: formats cardinalText, ordinalText, and ordinal numbering', async () => {
@@ -1128,5 +1128,228 @@ describe('Rust DOCX->HTML viewer renderer', () => {
     const html = renderHtml(docx);
     expect(html).toContain('data-page-break="true"');
     expect(html).not.toContain('data-column-break-before="true"');
+  });
+
+  it('Review2 Item 1: draws a bottom line across underlined tabs in the run color', async () => {
+    const body =
+      `<w:p><w:r><w:t>Signature:</w:t></w:r>` +
+      `<w:r><w:rPr><w:color w:val="0033AA"/><w:u w:val="single"/></w:rPr><w:tab/></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('data-docx-tab-underline="true"');
+    expect(html).toContain('border-bottom:');
+    expect(html).toContain('currentColor');
+    expect(html).toContain('#0033AA');
+  });
+
+  it('Review2 Item 2: positions footer page-relative boxes from the footer origin, not header distance', async () => {
+    const footer =
+      `<w:p xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}"><w:r><w:drawing>` +
+      `<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="page"><wp:posOffset>9525000</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="2540000" cy="254000"/><wp:wrapNone/><wp:docPr id="1" name="FtrBox"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>OFFICIAL</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r></w:p>`;
+    const body =
+      `<w:p><w:r><w:t>Body</w:t></w:r></w:p>` +
+      `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="0" w:footer="720"/>` +
+      `<w:footerReference w:type="default" r:id="rF1"/></w:sectPr>`;
+    const html = renderHtml(await buildDocx(body, { footers: { rF1: footer } }));
+    expect(html).toContain('data-docx-drawing-anchor="true"');
+    expect(html).toContain('data-docx-anchor-origin="footer"');
+    expect(html).toContain('data-docx-anchor-v-relative="page"');
+    expect(html).toContain('data-docx-anchor-v-offset="750.0"');
+  });
+
+  it('Review2 Item 3: keeps room for wrapSquare/wrapTopAndBottom/wrapTight/wrapThrough and lets only wrapNone float out of flow', async () => {
+    const mkPic = (id: string, wrapXml: string) =>
+      `<w:r><w:drawing><wp:anchor distT="0" distB="127000" distL="0" distR="127000" simplePos="0" relativeHeight="${id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="635000"/>${wrapXml}<wp:docPr id="${id}" name="P${id}"/>` +
+      `<a:graphic><a:graphicData uri="${PIC}"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="p.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r>`;
+    const body =
+      `<w:p>${mkPic('1', '<wp:wrapSquare wrapText="bothSides"/>')}<w:r><w:t>Sq</w:t></w:r></w:p>` +
+      `<w:p>${mkPic('2', '<wp:wrapTopAndBottom/>')}<w:r><w:t>TB</w:t></w:r></w:p>` +
+      `<w:p>${mkPic('3', '<wp:wrapNone/>')}<w:r><w:t>None</w:t></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body, {
+      media: { 'p.png': PNG_1X1 },
+      extraRels: `<Relationship Id="rImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/p.png"/>`,
+    }));
+    expect(html).toContain('data-docx-shape-exclusion="true"');
+    expect(html).toContain('data-docx-shape-clearance="true"');
+    expect(html).toContain('data-docx-anchor-wrap="wrapNone"');
+  });
+
+  it('Review2 Item 4: preserves horizontal and vertical wp:align for page/margin-relative anchors', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="1" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:align>right</wp:align></wp:positionH>` +
+      `<wp:positionV relativeFrom="margin"><wp:align>bottom</wp:align></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><wp:docPr id="1" name="W"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>DRAFT</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('data-docx-anchor-h-relative="page"');
+    expect(html).toContain('data-docx-anchor-h-align="right"');
+    expect(html).toContain('data-docx-anchor-v-relative="margin"');
+    expect(html).toContain('data-docx-anchor-v-align="bottom"');
+  });
+
+  it('Review2 Item 5 & 6: emits body textboxes and wrapNone images inline inside their paragraph with anchor attrs', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>254000</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="page"><wp:posOffset>127000</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="635000"/><wp:wrapNone/><wp:docPr id="1" name="TopBox"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>CoverBanner</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r><w:r><w:t>KeepWithMe</w:t></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('data-docx-textbox-paragraph="true"');
+    // Must NOT sit outside <p> in hoisted_before (so page breaks move anchor with paragraph).
+    const pIdx = html.indexOf('<p ');
+    const anchorIdx = html.indexOf('data-docx-drawing-anchor="true"');
+    expect(anchorIdx).toBeGreaterThan(pIdx);
+    expect(html).not.toContain('data-docx-floating="true"');
+  });
+
+  it('Review2 Item 7: tags Rust renderer staging root with data-docx-renderer="rust"', async () => {
+    const html = renderHtml(await buildDocx(`<w:p><w:r><w:t>Hello</w:t></w:r></w:p><w:sectPr/>`));
+    expect(html).toContain('data-docx-renderer="rust"');
+  });
+
+  it('Review2 Item 8: honors section footnote/endnote numStart even without numRestart', async () => {
+    const body =
+      `<w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p>` +
+      `<w:p><w:pPr><w:sectPr><w:footnotePr><w:numStart w:val="2"/></w:footnotePr><w:endnotePr><w:numStart w:val="4"/></w:endnotePr></w:sectPr></w:pPr></w:p>` +
+      `<w:p><w:r><w:t>Sec2</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p>` +
+      `<w:sectPr><w:footnotePr><w:numStart w:val="2"/></w:footnotePr><w:endnotePr><w:numStart w:val="4"/></w:endnotePr></w:sectPr>`;
+    const footnotes =
+      `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>FnA</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>FnB</w:t></w:r></w:p></w:footnote>`;
+    const endnotes =
+      `<w:endnote w:id="1"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>EnA</w:t></w:r></w:p></w:endnote>` +
+      `<w:endnote w:id="2"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>EnB</w:t></w:r></w:p></w:endnote>`;
+    const html = renderHtml(await buildDocx(body, { footnotes, endnotes }));
+    // Sec 0 footnote starts at 2; Sec 1 also states numStart=2 -> resets to 2!
+    expect(html).toContain('data-footnote-id="1" data-display-number="2"');
+    expect(html).toContain('data-footnote-id="2" data-display-number="2"');
+    // Sec 0 endnote starts at iv (4); Sec 1 also states numStart=4 -> resets to iv!
+    expect(html).toContain('id="en-1" value="4" data-endnote-number="iv"');
+    expect(html).toContain('id="en-2" value="4" data-endnote-number="iv"');
+  });
+
+  it('Review2 Item 9: preserves fixed-width over-wide table widths and marks data-docx-fixed-width="true"', async () => {
+    const body =
+      `<w:tbl><w:tblPr><w:tblW w:w="16645" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>` +
+      `<w:tblGrid><w:gridCol w:w="8038"/><w:gridCol w:w="8607"/></w:tblGrid>` +
+      `<w:tr><w:tc><w:tcPr><w:tcW w:w="8038" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Left</w:t></w:r></w:p></w:tc>` +
+      `<w:tc><w:tcPr><w:tcW w:w="8607" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('data-docx-fixed-width="true"');
+    expect(html).toContain('width: 832.2pt');
+  });
+
+  it('Review2 Item 10: maps Webdings 0x63 to empty box ☐ and 0x67 to filled square ■', async () => {
+    const body =
+      `<w:p><w:r><w:sym w:font="Webdings" w:char="F063"/></w:r>` +
+      `<w:r><w:sym w:font="Webdings" w:char="F067"/></w:r>` +
+      `<w:r><w:sym w:font="Webdings" w:char="F06E"/></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('>☐</span>');
+    expect(html).toContain('>■</span>');
+    expect(html).toContain('>●</span>');
+  });
+
+  it('P4-1: emits data-docx-anchor-wrap="wrapTopAndBottom" when a wide wrapSquare anchor uses top/bottom clearance', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="5080000" cy="1270000"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="WideSq"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>WideBox</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r><w:r><w:t>After</w:t></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('data-docx-anchor-wrap="wrapTopAndBottom"');
+    expect(html).toContain('data-docx-shape-clearance="true"');
+  });
+
+  it('P4-2: positions grouped wpg:wgp textboxes absolutely inside a fixed-height anchor', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="3810000" cy="1270000"/><wp:wrapTopAndBottom/><wp:docPr id="1" name="GrpTB"/>` +
+      `<a:graphic><a:graphicData uri="${WPG}"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3810000" cy="1270000"/><a:chOff x="0" y="0"/><a:chExt cx="3000" cy="1000"/></a:xfrm></wpg:grpSpPr>` +
+      `<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1200" cy="400"/></a:xfrm></wps:spPr>` +
+      `<wps:txbx><w:txbxContent><w:p><w:r><w:t>BoxLeft</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>` +
+      `<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="1500" y="500"/><a:ext cx="1200" cy="400"/></a:xfrm></wps:spPr>` +
+      `<wps:txbx><w:txbxContent><w:p><w:r><w:t>BoxRight</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>` +
+      `</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('height: 100.0pt;');
+    expect(html).toContain('position: absolute; display: block; box-sizing: border-box; left: 0.0pt; top: 0.0pt;');
+    expect(html).toContain('position: absolute; display: block; box-sizing: border-box; left: 150.0pt; top: 50.0pt;');
+    expect(html).toContain('BoxLeft');
+    expect(html).toContain('BoxRight');
+  });
+
+  it('P4-3a: normalizes footer paragraph-relative page-top offset to relativeFrom="page"', async () => {
+    const footer =
+      `<w:p xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}"><w:r><w:drawing>` +
+      `<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>10210800</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="2540000" cy="254000"/><wp:wrapNone/><wp:docPr id="1" name="Label"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>OFFICIAL</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r></w:p>`;
+    const body =
+      `<w:p><w:r><w:t>Body</w:t></w:r></w:p>` +
+      `<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/>` +
+      `<w:footerReference w:type="default" r:id="rF1"/></w:sectPr>`;
+    const html = renderHtml(await buildDocx(body, { footers: { rF1: footer } }));
+    expect(html).toContain('data-docx-anchor-origin="footer"');
+    expect(html).toContain('data-docx-anchor-v-relative="page"');
+    expect(html).toContain('data-docx-anchor-v-offset="804.0"');
+  });
+
+  it('P4-4: preserves textboxes that contain only an underlined tab (no text characters)', async () => {
+    const body =
+      `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="2540000" cy="254000"/><wp:wrapNone/><wp:docPr id="1" name="SigLine"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent>` +
+      `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="2880"/></w:tabs></w:pPr><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r></w:p>` +
+      `</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r></w:p><w:sectPr/>`;
+    const html = renderHtml(await buildDocx(body));
+    expect(html).toContain('data-docx-textbox="true"');
+    expect(html).toContain('data-docx-tab-underline="true"');
+  });
+
+  it('omits header anchors placed completely off-paper while keeping on-page header anchors', async () => {
+    const header =
+      `<w:p xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}">` +
+      `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>7355205</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="4438650" cy="1381125"/><wp:wrapNone/><wp:docPr id="1" name="OffPaper"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>OFF_PAPER_DRAFT</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r>` +
+      `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="254000"/><wp:wrapNone/><wp:docPr id="2" name="OnPaper"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>ON_PAPER_HDR</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r>` +
+      `</w:p>`;
+    const body =
+      `<w:p><w:r><w:t>Body</w:t></w:r></w:p>` +
+      `<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/>` +
+      `<w:headerReference w:type="default" r:id="rH1"/></w:sectPr>`;
+    const html = renderHtml(await buildDocx(body, { headers: { rH1: header } }));
+    expect(html).not.toContain('OFF_PAPER_DRAFT');
+    expect(html).toContain('ON_PAPER_HDR');
   });
 });

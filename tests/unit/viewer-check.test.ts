@@ -1175,4 +1175,365 @@ describe('independent viewer completeness check (checkViewerPages)', () => {
     ]);
     expect(bad.passed).toBe(false);
   });
+
+  it('Review2 Item 1: catches underlined tabs that did not render with a visible underline', async () => {
+    const body =
+      `<w:p><w:r><w:t>Signature: </w:t></w:r><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, underlinedTabs: 1, blocks: [{ kind: 'body', text: 'Signature: ' }] } as PageSnap,
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const missing = await callCheckViewer(docx, [
+      { page: 1, underlinedTabs: 0, blocks: [{ kind: 'body', text: 'Signature: ' }] } as PageSnap,
+    ]);
+    expect(missing.passed).toBe(false);
+  });
+
+  it('Review2 Item 2: fails when any text falls outside the page boundary', async () => {
+    const body = `<w:p><w:r><w:t>Hello world</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const bad = await callCheckViewer(docx, [
+      {
+        page: 1,
+        offPageTexts: [{ text: 'OFFICIAL', side: 'bottom' }],
+        blocks: [{ kind: 'body', text: 'Hello world' }],
+      } as PageSnap,
+    ]);
+    expect(bad.passed).toBe(false);
+    expect(bad.checks[0]?.failure?.message).toMatch(/outside the page/i);
+  });
+
+  it('Review2 Item 5: matches body textboxes regardless of box order while still catching missing words', async () => {
+    const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+    const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+    const WPS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+    const body =
+      `<w:p><w:r><w:drawing xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}"><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1000000" cy="500000"/><wp:wrapNone/><wp:docPr id="1" name="B1"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>Alpha Box</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r><w:r><w:drawing xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}"><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>600000</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1000000" cy="500000"/><wp:wrapNone/><wp:docPr id="2" name="B2"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>Beta Box</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r><w:r><w:t>Main</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const swapped = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'Main' },
+          { kind: 'textbox', text: 'Beta Box', boxId: 'tb:2' } as Block,
+          { kind: 'textbox', text: 'Alpha Box', boxId: 'tb:1' } as Block,
+        ],
+      },
+    ]);
+    expect(swapped.passed).toBe(true);
+
+    const missing = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'Main' },
+          { kind: 'textbox', text: 'Beta Box', boxId: 'tb:2' } as Block,
+        ],
+      },
+    ]);
+    expect(missing.passed).toBe(false);
+  });
+
+  it('Review2 Item 10: maps Symbol 0xBE to ⎯ and Webdings 0x63 to ☐ independently', async () => {
+    const body =
+      `<w:p><w:r><w:sym w:font="Symbol" w:char="F0BE"/></w:r><w:r><w:sym w:font="Webdings" w:char="F063"/></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '⎯☐', symbolCount: 2, symbols: ['⎯', '☐'] } as Block] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const wrong = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '—▪', symbolCount: 2, symbols: ['—', '▪'] } as Block] },
+    ]);
+    expect(wrong.passed).toBe(false);
+  });
+
+  it('Review2 Item 11: treats minus beside a bracket as its own token in formulas', async () => {
+    const body =
+      `<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">` +
+      `<m:r><m:t>0.0011-</m:t></m:r><m:d><m:e><m:r><m:t>BI</m:t></m:r></m:e></m:d></m:oMath></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const spacedOk = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '0.0011 - (BI)' }] },
+    ]);
+    expect(spacedOk.passed).toBe(true);
+
+    const missingMinus = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '0.0011 (BI)' }] },
+    ]);
+    expect(missingMinus.passed).toBe(false);
+  });
+
+  it('Review2 Item 12: hides numbered paragraphs in covered vMerge continue cells without breaking later numbers', async () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="${W}">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body =
+      `<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>` +
+      `<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p></w:tc>` +
+      `<w:tc><w:p><w:r><w:t>Row1</w:t></w:r></w:p></w:tc></w:tr>` +
+      `<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p></w:tc>` +
+      `<w:tc><w:p><w:r><w:t>Row2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>After</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body, { numbering });
+
+    const ok = await callCheckViewer(docx, [
+      {
+        page: 1,
+        blocks: [
+          { kind: 'body', text: 'First', listMarker: '1.' },
+          { kind: 'body', text: 'Row1' },
+          { kind: 'body', text: 'Row2' },
+          { kind: 'body', text: 'After', listMarker: '2.' },
+        ],
+      },
+    ]);
+    expect(ok.passed).toBe(true);
+  });
+
+  it('Review2 Item 13: rejoins a clause number split at a full stop across page fragments ("1." + "8.1")', async () => {
+    const body = `<w:p><w:r><w:t>(Para 1.8.1 applies)</w:t></w:r></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const split = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '(Para 1.', sourceAnchor: 'p:1', fragmentIndex: 0 }] },
+      { page: 2, blocks: [{ kind: 'body', text: '8.1 applies)', sourceAnchor: 'p:1', fragmentIndex: 1 }] },
+    ]);
+    expect(split.passed).toBe(true);
+  });
+
+  it('P4-6: keeps m:d delimiters separate from adjacent math runs so "(MP-SD)x 100" does not glue into "SDx"', async () => {
+    const body =
+      `<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">` +
+      `<m:d><m:e><m:r><m:t>MP-SD</m:t></m:r></m:e></m:d><m:r><m:t>x 100</m:t></m:r></m:oMath></w:p><w:sectPr/>`;
+    const docx = await makeSimpleStaticDocx(body);
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '(MP-SD)x 100' }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const wrong = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: '(MP-SD)x 200' }] },
+    ]);
+    expect(wrong.passed).toBe(false);
+  });
+
+  it('P4-8: matches footnotes by noteId when a split table row reorders footnotes across pages', async () => {
+    const body =
+      `<w:p><w:r><w:t>Main</w:t></w:r>` +
+      `<w:r><w:footnoteReference w:id="1"/></w:r>` +
+      `<w:r><w:footnoteReference w:id="2"/></w:r>` +
+      `<w:r><w:footnoteReference w:id="3"/></w:r>` +
+      `</w:p><w:sectPr/>`;
+    const footnotes =
+      `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Alpha note.</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Beta note.</w:t></w:r></w:p></w:footnote>` +
+      `<w:footnote w:id="3"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t> Gamma note.</w:t></w:r></w:p></w:footnote>`;
+    const docx = await makeSimpleStaticDocx(body, { footnotes });
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Main' }, { kind: 'footnote', text: 'Gamma note.', noteNumber: '3', noteId: '3' } as Block] },
+      { page: 2, blocks: [{ kind: 'footnote', text: 'Alpha note.', noteNumber: '1', noteId: '1' } as Block, { kind: 'footnote', text: 'Beta note.', noteNumber: '2', noteId: '2' } as Block] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const wrongNum = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Main' }, { kind: 'footnote', text: 'Gamma note.', noteNumber: '2', noteId: '3' } as Block] },
+      { page: 2, blocks: [{ kind: 'footnote', text: 'Alpha note.', noteNumber: '1', noteId: '1' } as Block, { kind: 'footnote', text: 'Beta note.', noteNumber: '2', noteId: '2' } as Block] },
+    ]);
+    expect(wrongNum.passed).toBe(false);
+
+    const wrongWord = await callCheckViewer(docx, [
+      { page: 1, blocks: [{ kind: 'body', text: 'Main' }, { kind: 'footnote', text: 'Delta note.', noteNumber: '3', noteId: '3' } as Block] },
+      { page: 2, blocks: [{ kind: 'footnote', text: 'Alpha note.', noteNumber: '1', noteId: '1' } as Block, { kind: 'footnote', text: 'Beta note.', noteNumber: '2', noteId: '2' } as Block] },
+    ]);
+    expect(wrongWord.passed).toBe(false);
+  });
+
+  it('P4-5: re-stitches nested split table rows across pages in extractViewerSnapshot', async () => {
+    const { extractViewerSnapshot } = await import('../../src/app/redline-view');
+    const prevNode = (globalThis as { Node?: unknown }).Node;
+    (globalThis as { Node?: unknown }).Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
+    try {
+      const makeText = (value: string) => ({ nodeType: 3, nodeValue: value, firstChild: null, nextSibling: null, parentElement: null as unknown });
+      const makeEl = (tag: string, attrs: Record<string, string> = {}, children: Array<Record<string, unknown>> = []) => {
+        const el: Record<string, unknown> = {
+          nodeType: 1,
+          localName: tag,
+          attributes: attrs,
+          parentElement: null,
+          dataset: Object.fromEntries(
+            Object.entries(attrs)
+              .filter(([k]) => k.startsWith('data-'))
+              .map(([k, v]) => [k.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()), v]),
+          ),
+          getAttribute: (name: string) => (name in attrs ? attrs[name]! : null),
+          hasAttribute: (name: string) => name in attrs,
+          matches: (selector: string) =>
+            selector.split(',').some((raw) => {
+              const s = raw.trim();
+              if (s === tag) return true;
+              if (s.startsWith('.') && (attrs.class ?? '').split(/\s+/).includes(s.slice(1))) return true;
+              const attrM = /^\[([a-z0-9-]+)(?:="([^"]*)")?\]$/i.exec(s);
+              if (attrM) {
+                const val = attrs[attrM[1]!];
+                return val !== undefined && (attrM[2] === undefined || val === attrM[2]);
+              }
+              return false;
+            }),
+          closest: (selector: string) => {
+            let cur: Record<string, unknown> | null = el;
+            while (cur) {
+              if ((cur.matches as (s: string) => boolean)(selector)) return cur;
+              cur = cur.parentElement as Record<string, unknown> | null;
+            }
+            return null;
+          },
+          get firstChild() {
+            return children[0] ?? null;
+          },
+          get firstElementChild() {
+            return children.find((c) => c.nodeType === 1) ?? null;
+          },
+          get children() {
+            return children.filter((c) => c.nodeType === 1);
+          },
+          get textContent() {
+            return children.map((c) => (c.nodeType === 3 ? String(c.nodeValue ?? '') : String(c.textContent ?? ''))).join('');
+          },
+          querySelector: (selector: string) => (el.querySelectorAll as (s: string) => Array<Record<string, unknown>>)(selector)[0] ?? null,
+          querySelectorAll: (selector: string) => {
+            const out: Array<Record<string, unknown>> = [];
+            const visit = (node: Record<string, unknown>, depth: number) => {
+              if (node.nodeType !== 1) return;
+              if (selector.startsWith(':scope > ')) {
+                if (depth === 1 && (node.matches as (s: string) => boolean)(selector.slice(9))) out.push(node);
+                if (depth === 0) {
+                  for (const ch of children) visit(ch, 1);
+                }
+                return;
+              }
+              if (selector.includes(' > ')) {
+                const [parSel, chSel] = selector.split(' > ').map((s) => s.trim());
+                if (depth > 0 && (node.matches as (s: string) => boolean)(parSel!)) {
+                  for (const ch of node.children as Array<Record<string, unknown>>) {
+                    if ((ch.matches as (s: string) => boolean)(chSel!)) out.push(ch);
+                  }
+                }
+                for (const ch of (node.children as Array<Record<string, unknown>>)) visit(ch, depth + 1);
+                return;
+              }
+              if (depth > 0 && (node.matches as (s: string) => boolean)(selector)) out.push(node);
+              for (const ch of (node.children as Array<Record<string, unknown>>)) visit(ch, depth + 1);
+            };
+            visit(el, 0);
+            return out;
+          },
+        };
+        children.forEach((ch, idx) => {
+          ch.parentElement = el;
+          ch.nextSibling = children[idx + 1] ?? null;
+          ch.nextElementSibling = children.slice(idx + 1).find((n) => n.nodeType === 1) ?? null;
+        });
+        return el;
+      };
+      const mkP = (text: string) => makeEl('p', {}, [makeText(text)]);
+      const page1 = makeEl('div', { class: 'page-box', 'data-page': '1' }, [
+        makeEl('div', { class: 'page-content' }, [
+          makeEl('table', {}, [
+            makeEl('tr', { 'data-rl-row': '10' }, [
+              makeEl('td', { 'data-rl-col': '0' }, [
+                makeEl('table', {}, [
+                  makeEl('tr', { 'data-rl-row': '20' }, [
+                    makeEl('td', { 'data-rl-col': '0' }, [mkP('InnerL1')]),
+                    makeEl('td', { 'data-rl-col': '1' }, [mkP('InnerR1')]),
+                  ]),
+                ]),
+              ]),
+              makeEl('td', { 'data-rl-col': '1' }, [mkP('OuterR1')]),
+            ]),
+          ]),
+        ]),
+      ]);
+      const page2 = makeEl('div', { class: 'page-box', 'data-page': '2' }, [
+        makeEl('div', { class: 'page-content' }, [
+          makeEl('table', {}, [
+            makeEl('tr', { 'data-rl-row': '10' }, [
+              makeEl('td', { 'data-rl-col': '0' }, [
+                makeEl('table', {}, [
+                  makeEl('tr', { 'data-rl-row': '20' }, [
+                    makeEl('td', { 'data-rl-col': '0' }, [mkP('InnerL2')]),
+                    makeEl('td', { 'data-rl-col': '1' }, [mkP('InnerR2')]),
+                  ]),
+                ]),
+              ]),
+              makeEl('td', { 'data-rl-col': '1' }, [mkP('OuterR2')]),
+            ]),
+          ]),
+        ]),
+      ]);
+      const root = makeEl('div', { class: 'page-container' }, [page1, page2]);
+      const snap = extractViewerSnapshot(makeEl('div', {}, [root]) as unknown as ParentNode);
+      const texts = snap.flatMap((pg) => pg.blocks.map((b) => b.text));
+      expect(texts).toEqual(['InnerL1', 'InnerL2', 'InnerR1', 'InnerR2', 'OuterR1', 'OuterR2']);
+    } finally {
+      (globalThis as { Node?: unknown }).Node = prevNode;
+    }
+  });
+
+  it('ignores off-paper header pasteboard anchors while keeping on-page header anchors', async () => {
+    const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+    const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+    const WPS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+    const header =
+      `<w:p xmlns:wp="${WP}" xmlns:a="${A}" xmlns:wps="${WPS}">` +
+      `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>7355205</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="4438650" cy="1381125"/><wp:wrapNone/><wp:docPr id="1" name="OffPaper"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>OFF_PAPER_DRAFT</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r>` +
+      `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">` +
+      `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+      `<wp:extent cx="1270000" cy="254000"/><wp:wrapNone/><wp:docPr id="2" name="OnPaper"/>` +
+      `<a:graphic><a:graphicData uri="${WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>ON_PAPER_HDR</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>` +
+      `</wp:anchor></w:drawing></w:r>` +
+      `</w:p>`;
+    const body =
+      `<w:p><w:r><w:t>Body</w:t></w:r></w:p>` +
+      `<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>` +
+      `<w:headerReference w:type="default" r:id="rH1"/></w:sectPr>`;
+    const docx = await makeSimpleStaticDocx(body, { headers: { rH1: header } });
+
+    const ok = await callCheckViewer(docx, [
+      { page: 1, sectionIndex: 0, pageInSection: 1, blocks: [{ kind: 'header', text: 'ON_PAPER_HDR' }, { kind: 'body', text: 'Body' }] },
+    ]);
+    expect(ok.passed).toBe(true);
+
+    const missingOnPaper = await callCheckViewer(docx, [
+      { page: 1, sectionIndex: 0, pageInSection: 1, blocks: [{ kind: 'body', text: 'Body' }] },
+    ]);
+    expect(missingOnPaper.passed).toBe(false);
+  });
 });

@@ -1890,7 +1890,16 @@ async function show(result: FlowResult, names: { originalName: string; modifiedN
     };
     const safeCheckViewer = async (): Promise<{ passed: boolean; crashed: boolean }> => {
       try {
-        const report = await checker.checkViewerPages({ staticRedline: file, pages: extractViewerSnapshot(contentOf(doc)) });
+        let pagesSnap: ReturnType<typeof extractViewerSnapshot>;
+        viewer.hidden = false;
+        viewer.classList.add('is-measuring');
+        try {
+          pagesSnap = extractViewerSnapshot(contentOf(doc));
+        } finally {
+          viewer.classList.remove('is-measuring');
+          viewer.hidden = true;
+        }
+        const report = await checker.checkViewerPages({ staticRedline: file, pages: pagesSnap });
         return { passed: report.passed, crashed: false };
       } catch {
         return { passed: false, crashed: true };

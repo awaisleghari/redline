@@ -93,9 +93,11 @@ pub fn emit_table(
     let mut borders = tbl_style.borders.clone();
     let mut cell_margins = tbl_style.cell_margins.clone();
     let mut tbl_ind_pt = tbl_style.tbl_ind_pt;
+    let mut tbl_layout = tbl_style.tbl_layout.clone();
     let mut align = "left";
     let mut bidi = false;
     let mut tbl_width_pt: Option<f64> = None;
+    let mut tbl_width_is_dxa = false;
     let mut tbl_look_first_row = false;
 
     if let Some(tp) = tbl_pr {
@@ -113,6 +115,11 @@ pub fn emit_table(
                 }
             }
         }
+        if let Some(lay) = tp.first_child("tblLayout") {
+            if let Some(ty) = lay.get_w_attr("type") {
+                tbl_layout = Some(ty.to_string());
+            }
+        }
         if let Some(jc) = tp.first_child("jc").and_then(|x| x.get_w_attr("val")) {
             align = match jc {
                 "center" => "center",
@@ -127,6 +134,7 @@ pub fn emit_table(
             let ty = tw.get_w_attr("type").unwrap_or("dxa");
             if let Some(w_str) = tw.get_w_attr("w") {
                 if ty == "dxa" {
+                    tbl_width_is_dxa = true;
                     tbl_width_pt = parse_twips_pt(w_str).filter(|&v| v > 0.0);
                 } else if ty == "pct" {
                     if let Ok(pct) = w_str.trim().parse::<f64>() {
@@ -246,14 +254,32 @@ pub fn emit_table(
         }
     }
 
-    // Scale grid widths if they exceed content width slightly? Keep Word's widths so PaginationEngine fits tables faithfully.
+    let tbl_width_pct = tbl_pr
+        .and_then(|tp| tp.first_child("tblW"))
+        .is_some_and(|tw| tw.get_w_attr("type") == Some("pct"));
+    let sum_cols: f64 = grid_cols_pt.iter().sum();
+    let is_fixed_width = tbl_layout.as_deref() == Some("fixed")
+        || (tbl_width_is_dxa && tbl_width_pt.is_some_and(|w| w > ctx.content_width_pt + 2.0))
+        || (sum_cols > ctx.content_width_pt + 2.0
+            && !tbl_width_pct
+            && tbl_layout.as_deref() != Some("autofit"));
+
     let mut tbl_decls = vec![
         "border-collapse: collapse".to_string(),
         "table-layout: fixed".to_string(),
         "box-sizing: border-box".to_string(),
     ];
-    let sum_cols: f64 = grid_cols_pt.iter().sum();
-    if let Some(tw) = tbl_width_pt.or(if sum_cols > 0.0 { Some(sum_cols) } else { None }) {
+    let eff_width = if is_fixed_width {
+        let w = sum_cols.max(tbl_width_pt.unwrap_or(0.0));
+        if w > 0.0 {
+            Some(w)
+        } else {
+            tbl_width_pt
+        }
+    } else {
+        tbl_width_pt.or(if sum_cols > 0.0 { Some(sum_cols) } else { None })
+    };
+    if let Some(tw) = eff_width {
         tbl_decls.push(format!("width: {}pt", fmt_pt(tw)));
     }
     if align == "left" {
@@ -269,7 +295,11 @@ pub fn emit_table(
     out.push_str(align);
     out.push_str(r#""><table dir=""#);
     out.push_str(if bidi { "rtl" } else { "ltr" });
-    out.push_str(r#"" class=""#);
+    out.push('"');
+    if is_fixed_width {
+        out.push_str(r#" data-docx-fixed-width="true""#);
+    }
+    out.push_str(r#" class=""#);
     out.push_str(&tbl_cls);
     out.push_str(r#"">"#);
 
